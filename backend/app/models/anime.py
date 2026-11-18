@@ -1,0 +1,146 @@
+from datetime import date, datetime
+from typing import TYPE_CHECKING, List, Optional
+from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.db.database import Base
+from app.models.base import TimestampMixin
+
+if TYPE_CHECKING:
+    from app.models.character import Character
+    from app.models.episode import Episode
+    from app.models.rating import AnimeRating
+    from app.models.streaming import StreamingLink
+    from app.models.watchlist import Watchlist
+
+
+class Anime(Base, TimestampMixin):
+    __tablename__ = "anime"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    anilist_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    mal_id: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)
+
+    title_romaji: Mapped[str] = mapped_column(String(500), index=True, nullable=False)
+    title_english: Mapped[Optional[str]] = mapped_column(String(500), index=True, nullable=True)
+    title_native: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    cover_image_large: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    cover_image_medium: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    banner_image: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    status: Mapped[Optional[str]] = mapped_column(String(50), index=True, nullable=True)  # RELEASING, FINISHED, etc.
+    format: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # TV, MOVIE, OVA, ONA, SPECIAL
+    episodes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    duration: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # minutes per episode
+    season: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # SPRING, SUMMER, FALL, WINTER
+    season_year: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)
+    start_date: Mapped[Optional[date]] = mapped_column(Date, index=True, nullable=True)
+    end_date: Mapped[Optional[date]] = mapped_column(Date, index=True, nullable=True)
+
+    avg_score: Mapped[Optional[float]] = mapped_column(Float, index=True, nullable=True)
+    popularity: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)
+    trending: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+
+    imdb_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    imdb_rating: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
+    imdb_votes: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
+    source: Mapped[str] = mapped_column(String(50), default="anilist", nullable=False)  # "anilist", "jikan", "custom"
+    is_custom: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
+    # Cached JSON payloads for Franchise Relations & Theme Songs (Zero external hit guarantee)
+    relations_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    themes_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    # Manga / Light Novel Adaptation Source Bridge ("Where the Anime Left Off")
+    manga_source_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # "Manga", "Light Novel", "Webtoon"
+    manga_start_chapter: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # e.g. "102"
+    manga_start_volume: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # e.g. "12"
+    manga_adaptation_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    manga_read_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    # Relationships
+    genres: Mapped[List["AnimeGenre"]] = relationship("AnimeGenre", back_populates="anime", cascade="all, delete-orphan")
+    tags: Mapped[List["AnimeTag"]] = relationship("AnimeTag", back_populates="anime", cascade="all, delete-orphan")
+    characters: Mapped[List["Character"]] = relationship("Character", back_populates="anime", cascade="all, delete-orphan")
+    episodes_list: Mapped[List["Episode"]] = relationship("Episode", back_populates="anime", cascade="all, delete-orphan")
+    streaming_links: Mapped[List["StreamingLink"]] = relationship("StreamingLink", back_populates="anime", cascade="all, delete-orphan")
+    studios: Mapped[List["AnimeStudio"]] = relationship("AnimeStudio", back_populates="anime", cascade="all, delete-orphan")
+    watchlist_entries: Mapped[List["Watchlist"]] = relationship("Watchlist", back_populates="anime", cascade="all, delete-orphan")
+    anitrack_ratings: Mapped[List["AnimeRating"]] = relationship("AnimeRating", back_populates="anime", cascade="all, delete-orphan")
+    images: Mapped[List["AnimeImage"]] = relationship("AnimeImage", back_populates="anime", cascade="all, delete-orphan", lazy="selectin")
+
+    __table_args__ = (
+        Index("idx_anime_status_popularity", "status", "popularity"),
+        Index("idx_anime_season_year_pop", "season_year", "season", "popularity"),
+    )
+
+
+class AnimeGenre(Base):
+    __tablename__ = "anime_genres"
+
+    anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True)
+    genre: Mapped[str] = mapped_column(String(100), primary_key=True, index=True)
+
+    anime: Mapped["Anime"] = relationship("Anime", back_populates="genres")
+
+
+class AnimeTag(Base):
+    __tablename__ = "anime_tags"
+
+    anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), primary_key=True, index=True)
+    rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    is_spoiler: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    anime: Mapped["Anime"] = relationship("Anime", back_populates="tags")
+
+
+class Studio(Base):
+    __tablename__ = "studios"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(255), unique=True, index=True, nullable=False)
+    is_animation_studio: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    anime_associations: Mapped[List["AnimeStudio"]] = relationship("AnimeStudio", back_populates="studio")
+
+
+class AnimeStudio(Base):
+    __tablename__ = "anime_studios"
+
+    anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True)
+    studio_id: Mapped[int] = mapped_column(Integer, ForeignKey("studios.id", ondelete="CASCADE"), primary_key=True)
+    is_main: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    anime: Mapped["Anime"] = relationship("Anime", back_populates="studios")
+    studio: Mapped["Studio"] = relationship("Studio", back_populates="anime_associations")
+
+
+class AnimeRelation(Base):
+    __tablename__ = "anime_relations"
+
+    anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True)
+    related_anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True)
+    relation_type: Mapped[str] = mapped_column(String(50), nullable=False)  # SEQUEL, PREQUEL, SIDE_STORY, etc.
+
+
+class AnimeImage(Base, TimestampMixin):
+    __tablename__ = "anime_images"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), index=True, nullable=False)
+    image_url: Mapped[str] = mapped_column(String(1024), nullable=False)
+    image_type: Mapped[str] = mapped_column(String(50), default="screenshot", nullable=False)  # screenshot, still, banner, cover, custom
+    source: Mapped[str] = mapped_column(String(50), default="admin", nullable=False)           # admin, kitsu, jikan, imdb, user, upload
+    caption: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+    is_custom: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    anime: Mapped["Anime"] = relationship("Anime", back_populates="images")
+
+    __table_args__ = (
+        Index("idx_anime_images_anime_type", "anime_id", "image_type"),
+        Index("idx_anime_images_url", "anime_id", "image_url"),
+    )

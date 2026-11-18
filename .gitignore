@@ -1,0 +1,140 @@
+# Byte-compiled / optimized / DLL files
+__pycache__/
+*.py[cod]
+*$py.class
+
+# C extensions
+*.so
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+/lib/
+/lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Virtual Environments
+.env
+.venv
+env/
+venv/
+ENV/
+env.bak/
+venv.bak/
+
+# Environment variables & secrets
+.env.development
+.env.production
+.env.local
+.env.*.local
+*.pem
+*.key
+*.cert
+secrets/
+ADMIN_CREDENTIALS.md
+docs/ADMIN_CREDENTIALS.md
+*credentials*.md
+
+# Databases
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+
+# Unit test / coverage reports
+htmlcov/
+.tox/
+.nox/
+.coverage
+.coverage.*
+.cache
+nosetests.xml
+coverage.xml
+*.cover
+*.py,cover
+.hypothesis/
+.pytest_cache/
+cover/
+
+# Flutter / Dart
+.dart_tool/
+.flutter-plugins
+.flutter-plugins-dependencies
+.packages
+frontend/.dart_tool/
+frontend/.flutter-plugins
+frontend/.flutter-plugins-dependencies
+frontend/.packages
+frontend/build/
+*.g.dart
+*.freezed.dart
+
+# IDEs & Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.sublime-project
+*.sublime-workspace
+
+# Operating System
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+[Dd]esktop.ini
+*.lnk
+
+# Native Windows build binaries
+*.exe
+*.dll
+*.pdb
+*.obj
+*.lib
+
+# Logs & scratch
+*.log
+logs/
+.specs/scratchpad/
+scratch/
+
+# Admin WebUI (Vite / React / Node)
+node_modules/
+admin-web/node_modules/
+admin-web/dist/
+admin-web/.vite/
+*.tsbuildinfo
+
+# Database snapshots & backups
+backups/
+*.bak
+*.dump
+
+# User-uploaded media & post attachments
+backend/media/
+media/
+uploads/
+
+# Gradle
+.gradle/
+android/.gradle/
+frontend/android/.gradle/
+

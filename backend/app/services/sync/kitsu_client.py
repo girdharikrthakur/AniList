@@ -1,0 +1,386 @@
+import asyncio
+import logging
+from typing import Any, Dict, List, Optional, Tuple
+import httpx
+from app.services.sync.http_pool import http_pool
+
+logger = logging.getLogger(__name__)
+
+KITSU_BASE_URL = "https://kitsu.io/api/edge"
+
+_KITSU_HEADERS = {
+    "Accept": "application/vnd.api+json",
+    "Content-Type": "application/vnd.api+json",
+}
+
+_KITSU_FORMAT_TO_SUBTYPE = {
+    "TV": "TV",
+    "TV_SHORT": "TV",
+    "MOVIE": "movie",
+    "OVA": "OVA",
+    "ONA": "ONA",
+    "SPECIAL": "special",
+    "MUSIC": "music",
+}
+
+_KITSU_STATUS_TO_PARAM = {
+    "RELEASING": "current",
+    "FINISHED": "finished",
+    "NOT_YET_RELEASED": "upcoming",
+}
+
+_KITSU_REV_STATUS = {
+    "current": "RELEASING",
+    "finished": "FINISHED",
+    "upcoming": "NOT_YET_RELEASED",
+    "tba": "NOT_YET_RELEASED",
+}
+
+_KITSU_REV_SUBTYPE = {
+    "TV": "TV",
+    "movie": "MOVIE",
+    "OVA": "OVA",
+    "ONA": "ONA",
+    "special": "SPECIAL",
+    "music": "MUSIC",
+}
+
+
+def _normalize_kitsu_anime(item: Dict[str, Any]) -> Dict[str, Any]:
+    attrs = item.get("attributes") or {}
+    titles = attrs.get("titles") or {}
+    poster = attrs.get("posterImage") or {}
+    cover = attrs.get("coverImage") or {}
+
+    raw_rating = attrs.get("averageRating")
+    avg_score: Optional[float] = None
+    if raw_rating is not None:
+        try:
+            avg_score = round(float(raw_rating) / 10.0, 2)
+        except (TypeError, ValueError):
+            avg_score = None
+
+    start_date = attrs.get("startDate")
+    season_year: Optional[int] = None
+    if isinstance(start_date, str) and len(start_date) >= 4 and start_date[:4].isdigit():
+        season_year = int(start_date[:4])
+
+    return {
+        "mal_id": None,
+        "title_romaji": titles.get("en_jp") or attrs.get("canonicalTitle") or titles.get("en") or "Unknown",
+        "title_english": titles.get("en") or titles.get("en_us"),
+        "title_native": titles.get("ja_jp"),
+        "description": attrs.get("synopsis"),
+        "cover_image_large": poster.get("large") or poster.get("original") or poster.get("medium"),
+        "cover_image_medium": poster.get("medium") or poster.get("small") or poster.get("large"),
+        "banner_image": cover.get("original") or cover.get("large"),
+        "status": _KITSU_REV_STATUS.get((attrs.get("status") or "").lower()),
+        "format": _KITSU_REV_SUBTYPE.get(attrs.get("subtype") or ""),
+        "episodes": attrs.get("episodeCount"),
+        "duration": attrs.get("episodeLength"),
+        "season": None,
+        "season_year": season_year,
+        "avg_score": avg_score,
+        "popularity": attrs.get("userCount"),
+        "source": "kitsu",
+        "genres": [],
+        "tags": [],
+    }
+
+
+class KitsuClient:
+    """Async client for querying the Kitsu Anime API for age ratings and episode thumbnails."""
+
+    def __init__(self, base_url: str = KITSU_BASE_URL):
+        self.base_url = base_url.rstrip("/")
+
+    async def get_anime_info(self, title: str) -> Optional[Dict[str, Any]]:
+        """Fetch supplemental anime metadata (ageRating, episodeLength, poster) by title."""
+        if not title or len(title.strip()) < 2:
+            return None
+
+        url = f"{self.base_url}/anime"
+        headers = {
+            "Accept": "application/vnd.api+json",
+            "Content-Type": "application/vnd.api+json",
+        }
+        params = {
+            "filter[text]": title.strip(),
+            "page[limit]": 1,
+        }
+
+        breaker = http_pool.breaker("kitsu")
+        if breaker.is_open:
+            return None
+
+        try:
+            client = http_pool.get_client("kitsu", timeout=10.0)
+            res = await client.get(url, params=params, headers=headers)
+            if res.status_code == 200:
+                breaker.record_success()
+                data = res.json().get("data", [])
+                if data:
+                    attrs = data[0].get("attributes", {})
+                    return {
+                        "age_rating": attrs.get("ageRating"),
+                        "age_rating_guide": attrs.get("ageRatingGuide"),
+                        "episode_length": attrs.get("episodeLength"),
+                        "cover_image": (attrs.get("coverImage") or {}).get("large"),
+                        "poster_image": (attrs.get("posterImage") or {}).get("large"),
+                        "youtube_video_id": attrs.get("youtubeVideoId"),
+                    }
+            elif res.status_code >= 429:
+                breaker.record_failure(res.status_code)
+            return None
+        except Exception as e:
+            breaker.record_failure()
+            logger.debug(f"Kitsu lookup failed for '{title}': {e}")
+            return None
+
+    async def get_screenshots(self, title: str) -> List[str]:
+        """Fetch real high-resolution episode screenshots and stills from Kitsu."""
+        if not title or len(title.strip()) < 2:
+            return []
+
+        url = f"{self.base_url}/anime"
+        headers = {
+            "Accept": "application/vnd.api+json",
+            "Content-Type": "application/vnd.api+json",
+        }
+        params = {
+            "filter[text]": title.strip(),
+            "include": "episodes",
+            "page[limit]": 1,
+        }
+
+        screenshots: List[str] = []
+        breaker = http_pool.breaker("kitsu")
+        if breaker.is_open:
+            return screenshots
+        try:
+            client = http_pool.get_client("kitsu", timeout=10.0)
+            res = await client.get(url, params=params, headers=headers)
+            if res.status_code == 200:
+                breaker.record_success()
+                body = res.json()
+                included = body.get("included", [])
+                for item in included:
+                    if item.get("type") == "episodes":
+                        thumb = item.get("attributes", {}).get("thumbnail")
+                        if isinstance(thumb, dict):
+                            img = thumb.get("original") or thumb.get("large") or thumb.get("medium")
+                            if img and img not in screenshots:
+                                screenshots.append(img)
+
+                # Also check cover image as supplemental still
+                data = body.get("data", [])
+                if data:
+                    cover = data[0].get("attributes", {}).get("coverImage")
+                    if isinstance(cover, dict):
+                        cover_orig = cover.get("original") or cover.get("large")
+                        if cover_orig and cover_orig not in screenshots:
+                            screenshots.append(cover_orig)
+            elif res.status_code >= 429:
+                breaker.record_failure(res.status_code)
+        except Exception as e:
+            breaker.record_failure()
+            logger.debug(f"Kitsu screenshots fetch failed for '{title}': {e}")
+
+        return screenshots
+
+    @staticmethod
+    def _pick_best_kitsu_match(
+        candidates: List[Dict[str, Any]],
+        search_titles: List[str],
+        expected_episodes: Optional[int] = None,
+    ) -> Optional[str]:
+        """Select the best matching Kitsu anime ID across candidate results."""
+        if not candidates:
+            return None
+        normalized_queries = {t.strip().lower() for t in search_titles if t and t.strip()}
+        best_id = candidates[0].get("id")
+        best_score = -1
+
+        for item in candidates:
+            attrs = item.get("attributes") or {}
+            titles_map = attrs.get("titles") or {}
+            cand_titles = [
+                attrs.get("canonicalTitle") or "",
+                titles_map.get("en") or "",
+                titles_map.get("en_us") or "",
+                titles_map.get("en_jp") or "",
+                titles_map.get("ja_jp") or "",
+            ]
+            cand_lower = [c.strip().lower() for c in cand_titles if c and c.strip()]
+
+            score = 0
+            for q in normalized_queries:
+                if q in cand_lower:
+                    score += 10
+                elif any(q in c or c in q for c in cand_lower):
+                    score += 4
+
+            ep_count = attrs.get("episodeCount")
+            if expected_episodes and ep_count == expected_episodes:
+                score += 6
+            elif ep_count and ep_count > 1:
+                score += 1
+
+            if score > best_score:
+                best_score = score
+                best_id = item.get("id")
+
+        return str(best_id) if best_id else None
+
+    async def get_episodes_data(
+        self,
+        title: str,
+        limit: int = 50,
+        alt_titles: Optional[List[str]] = None,
+        expected_episodes: Optional[int] = None,
+    ) -> List[Dict[str, Any]]:
+        """Fetch detailed episode records (number, title, air_date, synopsis, thumbnail_url) from Kitsu."""
+        search_candidates = [t.strip() for t in [title, *(alt_titles or [])] if t and len(t.strip()) >= 2]
+        if not search_candidates:
+            return []
+
+        headers = {
+            "Accept": "application/vnd.api+json",
+            "Content-Type": "application/vnd.api+json",
+        }
+        episodes_out: List[Dict[str, Any]] = []
+        breaker = http_pool.breaker("kitsu")
+        if breaker.is_open:
+            return episodes_out
+        try:
+            client = http_pool.get_client("kitsu", timeout=10.0)
+            if True:
+                kitsu_id: Optional[str] = None
+                for query_title in dict.fromkeys(search_candidates):
+                    res = await client.get(
+                        f"{self.base_url}/anime",
+                        params={"filter[text]": query_title, "page[limit]": 5},
+                        headers=headers,
+                    )
+                    if res.status_code != 200:
+                        continue
+                    data = res.json().get("data", [])
+                    kitsu_id = self._pick_best_kitsu_match(
+                        data,
+                        search_candidates,
+                        expected_episodes=expected_episodes,
+                    )
+                    if kitsu_id:
+                        break
+
+                if not kitsu_id:
+                    return []
+
+                # Fetch up to 3 pages of 20 episodes (60 episodes) concurrently
+                page_size = 20
+                max_pages = max(1, (limit + page_size - 1) // page_size)
+                max_pages = min(max_pages, 3)
+
+                async def _fetch_page(offset: int):
+                    return await client.get(
+                        f"{self.base_url}/anime/{kitsu_id}/episodes",
+                        params={"page[limit]": page_size, "page[offset]": offset, "sort": "number"},
+                        headers=headers,
+                    )
+
+                responses = await asyncio.gather(
+                    *[_fetch_page(i * page_size) for i in range(max_pages)],
+                    return_exceptions=True,
+                )
+                for r in responses:
+                    if isinstance(r, Exception) or r.status_code != 200:
+                        continue
+                    for ep in r.json().get("data", []):
+                        attrs = ep.get("attributes", {})
+                        ep_num = attrs.get("number")
+                        if not ep_num:
+                            continue
+                        titles_map = attrs.get("titles") or {}
+                        ep_title = (
+                            attrs.get("canonicalTitle")
+                            or titles_map.get("en_us")
+                            or titles_map.get("en_jp")
+                        )
+                        thumb = attrs.get("thumbnail")
+                        thumb_url = None
+                        if isinstance(thumb, dict):
+                            thumb_url = (
+                                thumb.get("original")
+                                or thumb.get("large")
+                                or thumb.get("medium")
+                                or thumb.get("small")
+                            )
+                        episodes_out.append({
+                            "number": int(ep_num),
+                            "title": ep_title,
+                            "air_date": attrs.get("airdate"),
+                            "synopsis": attrs.get("synopsis"),
+                            "thumbnail_url": thumb_url,
+                        })
+        except Exception as e:
+            logger.debug(f"Kitsu episodes fetch failed for '{title}': {e}")
+
+        episodes_out.sort(key=lambda e: e["number"])
+        return episodes_out[:limit]
+
+    async def search_anime(
+        self,
+        query: Optional[str] = None,
+        page: int = 1,
+        per_page: int = 20,
+        format: Optional[str] = None,
+        status: Optional[str] = None,
+        season: Optional[str] = None,
+        year: Optional[int] = None,
+    ) -> Tuple[List[Dict[str, Any]], bool]:
+        """Search Kitsu catalog and return normalized anime payloads."""
+        limit = min(max(per_page, 1), 20)
+        offset = (max(1, page) - 1) * limit
+        params: Dict[str, Any] = {
+            "page[limit]": limit,
+            "page[offset]": offset,
+        }
+        if query and query.strip():
+            params["filter[text]"] = query.strip()
+        if format:
+            subtype = _KITSU_FORMAT_TO_SUBTYPE.get(format.upper())
+            if subtype:
+                params["filter[subtype]"] = subtype
+        if status:
+            kitsu_status = _KITSU_STATUS_TO_PARAM.get(status.upper())
+            if kitsu_status:
+                params["filter[status]"] = kitsu_status
+        if season and season.strip():
+            params["filter[season]"] = season.strip().lower()
+        if year is not None:
+            params["filter[seasonYear]"] = year
+
+        url = f"{self.base_url}/anime"
+        breaker = http_pool.breaker("kitsu")
+        if breaker.is_open:
+            return [], False
+        try:
+            client = http_pool.get_client("kitsu", timeout=10.0)
+            res = await client.get(url, params=params, headers=_KITSU_HEADERS)
+            if res.status_code != 200:
+                if res.status_code >= 429:
+                    breaker.record_failure(res.status_code)
+                logger.warning(f"Kitsu search responded with {res.status_code} for q={query}")
+                return [], False
+            breaker.record_success()
+            body = res.json()
+            raw_items = body.get("data", []) or []
+            has_next = bool((body.get("links") or {}).get("next"))
+            return [_normalize_kitsu_anime(item) for item in raw_items], has_next
+        except Exception as e:
+            breaker.record_failure()
+            logger.warning(f"Failed to search anime via Kitsu (q={query}): {e}")
+            return [], False
+
+
+kitsu_client = KitsuClient()

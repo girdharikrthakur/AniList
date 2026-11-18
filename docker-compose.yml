@@ -1,0 +1,107 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: anitrack_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-anitrack}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-anitrack_password}
+      POSTGRES_DB: ${POSTGRES_DB:-anitrack}
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-anitrack} -d ${POSTGRES_DB:-anitrack}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: anitrack_redis
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory", "512mb", "--maxmemory-policy", "allkeys-lru"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: anitrack_backend
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DEBUG=${DEBUG:-False}
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://anitrack:anitrack_password@postgres:5432/anitrack}
+      - DATABASE_READ_URL=${DATABASE_READ_URL:-}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - ENABLE_IN_PROCESS_SCHEDULER=false
+      - RUN_SCHEMA_CHECK_ON_STARTUP=false
+      - ANALYTICS_ASYNC_BUFFER=true
+      - MEDIA_CDN_BASE_URL=${MEDIA_CDN_BASE_URL:-}
+      - SECRET_KEY=${SECRET_KEY:-anitrack-change-me-in-production-32chars-min}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - media_uploads:/app/media
+    command: >
+      sh -c "alembic upgrade head &&
+             uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4 --no-access-log"
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: anitrack_worker
+    restart: unless-stopped
+    environment:
+      - APP_ENV=${APP_ENV:-production}
+      - DEBUG=False
+      - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://anitrack:anitrack_password@postgres:5432/anitrack}
+      - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
+      - SECRET_KEY=${SECRET_KEY:-anitrack-change-me-in-production-32chars-min}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./backend:/app
+      - media_uploads:/app/media
+    command: ["python", "worker.py"]
+
+  gateway:
+    image: nginx:1.27-alpine
+    container_name: anitrack_nginx
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    depends_on:
+      - backend
+    volumes:
+      - ./infra/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./backend/logs:/var/log/anitrack:ro
+      - nginx_cache:/var/cache/nginx/anitrack
+
+volumes:
+  postgres_data:
+  redis_data:
+  nginx_cache:
+  media_uploads:

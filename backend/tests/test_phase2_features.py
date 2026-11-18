@@ -1,0 +1,148 @@
+import uuid
+import pytest
+from httpx import ASGITransport, AsyncClient
+from app.auth.jwt import create_access_token
+from app.db.database import async_session_factory
+from app.main import app
+from app.models.anime import Anime
+from app.models.user import User
+
+
+@pytest.mark.asyncio
+async def test_anime_compare_endpoint():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        uid = uuid.uuid4().hex[:8]
+        async with async_session_factory() as db:
+            a1 = Anime(
+                title_romaji=f"Attack on Titan {uid}",
+                title_english="Attack on Titan",
+                avg_score=90.0,
+                popularity=450000,
+                episodes=25,
+                duration=24,
+                status="FINISHED",
+                format="TV",
+                is_custom=True,
+            )
+            a2 = Anime(
+                title_romaji=f"Vinland Saga {uid}",
+                title_english="Vinland Saga",
+                avg_score=88.0,
+                popularity=320000,
+                episodes=24,
+                duration=24,
+                status="FINISHED",
+                format="TV",
+                is_custom=True,
+            )
+            db.add_all([a1, a2])
+            await db.commit()
+            await db.refresh(a1)
+            await db.refresh(a2)
+            id1, id2 = a1.id, a2.id
+
+        resp = await client.get(f"/api/v1/anime/compare?id1={id1}&id2={id2}")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["anime1"]["id"] == id1
+        assert data["anime2"]["id"] == id2
+        assert data["score_winner_id"] == id1
+        assert data["popularity_winner_id"] == id1
+        assert "Attack on Titan" in data["verdict"]
+
+
+@pytest.mark.asyncio
+async def test_tournaments_and_voting_flow():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        uid = uuid.uuid4().hex[:8]
+        async with async_session_factory() as db:
+            user = User(
+                email=f"voter_{uid}@anitrack.com",
+                username=f"voter_{uid}",
+                role="user",
+                is_active=True,
+            )
+            db.add(user)
+            await db.commit()
+            await db.refresh(user)
+            token = create_access_token({"sub": str(user.id), "role": "user"})
+            auth_headers = {"Authorization": f"Bearer {token}"}
+
+        # 1. Fetch current tournament
+        t_resp = await client.get("/api/v1/community/tournaments/current", headers=auth_headers)
+        assert t_resp.status_code == 200
+        t_data = t_resp.json()
+        assert t_data["status"] == "active"
+        assert len(t_data["matchups"]) >= 4
+
+        first_matchup = t_data["matchups"][0]
+        matchup_id = first_matchup["id"]
+        voted_anime = first_matchup["competitor1"]["anime_id"]
+
+        # 2. Vote in matchup
+        vote_payload = {
+            "matchup_id": matchup_id,
+            "anime_id": voted_anime,
+        }
+        vote_resp = await client.post(
+            "/api/v1/community/tournaments/matchups/vote",
+            headers=auth_headers,
+            json=vote_payload,
+        )
+        assert vote_resp.status_code == 200
+        assert vote_resp.json()["status"] == "voted"
+
+        # 3. Verify user vote reflected
+        after_resp = await client.get("/api/v1/community/tournaments/current", headers=auth_headers)
+        after_data = after_resp.json()
+        target_m = next(m for m in after_data["matchups"] if m["id"] == matchup_id)
+        assert target_m["user_voted_id"] == voted_anime
+
+
+@pytest.mark.asyncio
+async def test_community_tier_lists_flow():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        uid = uuid.uuid4().hex[:8]
+        async with async_session_factory() as db:
+            user = User(
+                email=f"ranker_{uid}@anitrack.com",
+                username=f"ranker_{uid}",
+                role="user",
+                is_active=True,
+            )
+            db.add(user)
+            await db.commit()
+            await db.refresh(user)
+            token = create_access_token({"sub": str(user.id), "role": "user"})
+            auth_headers = {"Authorization": f"Bearer {token}"}
+
+        # 1. List existing tier lists
+        list_resp = await client.get("/api/v1/community/tier-lists")
+        assert list_resp.status_code == 200
+        assert isinstance(list_resp.json(), list)
+
+        # 2. Create tier list
+        create_payload = {
+            "title": f"My 2024 Tier List {uid}",
+            "description": "Ranked based on plot depth and animation",
+            "rows": [
+                {"tier": "S", "anime_ids": [101, 102]},
+                {"tier": "A", "anime_ids": [103]},
+            ],
+        }
+        create_resp = await client.post(
+            "/api/v1/community/tier-lists",
+            headers=auth_headers,
+            json=create_payload,
+        )
+        assert create_resp.status_code == 200
+        created = create_resp.json()
+        assert created["title"] == create_payload["title"]
+        assert created["user_handle"] == user.username
+        assert len(created["rows"]) == 2

@@ -1,0 +1,95 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    color-scheme: light dark;
+    --canvas: #f8fafc;
+    --surface-lowest: #ffffff;
+    --surface-low: #f1f5f9;
+    --surface: #ffffff;
+    --surface-high: #f8fafc;
+    --surface-highest: #e2e8f0;
+    --border-subtle: #e2e8f0;
+    --brand-primary: #ea580c;
+    --brand-container: rgba(234, 88, 12, 0.12);
+    --scrollbar-thumb: rgba(148, 163, 184, 0.35);
+    --scrollbar-track: transparent;
+  }
+
+  .dark {
+    --canvas: #090d14;
+    --surface-lowest: #0b0f17;
+    --surface-low: #0f141f;
+    --surface: #141b29;
+    --surface-high: #1c2436;
+    --surface-highest: #243048;
+    --border-subtle: rgba(255, 255, 255, 0.08);
+    --brand-primary: #f97316;
+    --brand-container: rgba(249, 115, 22, 0.15);
+    --scrollbar-thumb: rgba(255, 255, 255, 0.2);
+    --scrollbar-track: transparent;
+  }
+
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  body {
+    background-color: var(--canvas);
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  .dark body {
+    color: #f8fafc;
+  }
+
+  ::selection {
+    background-color: rgba(234, 88, 12, 0.3);
+    color: #ffffff;
+  }
+}
+
+/* Fallback for legacy WebKit browsers that do not support standard scrollbar-color */
+@supports not (scrollbar-color: auto) {
+  ::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  ::-webkit-scrollbar-thumb {
+    background: rgba(148, 163, 184, 0.28);
+    border-radius: 999px;
+  }
+
+  ::-webkit-scrollbar-thumb:hover {
+    background: rgba(234, 88, 12, 0.5);
+  }
+}
+
+/* GPU Hardware Acceleration for buttery-smooth 60/120fps transitions */
+.gpu-layer {
+  transform: translateZ(0);
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+}
+
+/* Accessibility: respect user preferences for reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

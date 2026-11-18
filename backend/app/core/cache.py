@@ -1,0 +1,467 @@
+import asyncio
+import json
+import logging
+import time
+from collections import deque
+from typing import Any, Awaitable, Callable, Optional, Tuple
+from app.config import settings
+
+logger = logging.getLogger("anitrack.cache")
+
+try:
+    import redis.asyncio as aioredis  # type: ignore
+except ImportError:  # pragma: no cover - optional in lightweight local test venv
+    aioredis = None  # type: ignore
+
+
+class CacheService:
+    """
+    Unified distributed cache, singleflight stampede-guard, and rate-limiter.
+
+    Uses Redis (`settings.REDIS_URL`) when available and automatically degrades to a
+    process-local bounded TTL store in single-node/test environments without Redis.
+    """
+
+    def __init__(self, max_local_entries: int = 4096) -> None:
+        self._redis: Any = None
+        self._redis_url: Optional[str] = None
+        self._enabled: bool = True
+        self._key_prefix: str = "anitrack:"
+        self._default_ttl: int = 300
+        self._redis_init_attempted = False
+        self._local_store: dict[str, Tuple[float, str]] = {}
+        self._local_rate_windows: dict[str, deque[float]] = {}
+        self._singleflight_locks: dict[str, asyncio.Lock] = {}
+        self._max_local_entries = max_local_entries
+        self._hits = 0
+        self._misses = 0
+        self._start_time = time.monotonic()
+
+    @property
+    def hits(self) -> int:
+        return self._hits
+
+    @property
+    def misses(self) -> int:
+        return self._misses
+
+    @property
+    def effective_redis_url(self) -> Optional[str]:
+        if self._redis_url is not None:
+            return self._redis_url.strip() if self._redis_url else None
+        return settings.REDIS_URL.strip() if settings.REDIS_URL else None
+
+    @property
+    def is_enabled(self) -> bool:
+        return self._enabled
+
+    @property
+    def key_prefix(self) -> str:
+        return self._key_prefix
+
+    @property
+    def default_ttl(self) -> int:
+        return self._default_ttl
+
+    async def is_connected(self) -> bool:
+        client = await self._get_redis()
+        if client is None:
+            return False
+        try:
+            res = await client.ping()
+            return bool(res)
+        except Exception:
+            return False
+
+    async def reconfigure(
+        self,
+        redis_url: Optional[str],
+        enabled: bool = True,
+        key_prefix: str = "anitrack:",
+        default_ttl: int = 300,
+    ) -> bool:
+        """Safely reconfigure and hot-reload the Redis connection pool."""
+        await self.close()
+        self._redis_url = redis_url
+        self._enabled = enabled
+        self._key_prefix = key_prefix or "anitrack:"
+        self._default_ttl = max(1, default_ttl)
+        self._redis_init_attempted = False
+        if enabled and self.effective_redis_url:
+            client = await self._get_redis()
+            return client is not None
+        return True
+
+    async def _get_redis(self) -> Any:
+        if not self._enabled:
+            return None
+        url = self.effective_redis_url
+        if not url or aioredis is None:
+            return None
+        if self._redis is None and not self._redis_init_attempted:
+            self._redis_init_attempted = True
+            try:
+                client = aioredis.from_url(
+                    url,
+                    encoding="utf-8",
+                    decode_responses=True,
+                    socket_connect_timeout=2.0,
+                    socket_timeout=2.0,
+                    health_check_interval=30,
+                )
+                await client.ping()
+                self._redis = client
+                logger.info("Connected distributed Redis cache at %s", url)
+            except Exception as exc:
+                logger.warning("Redis unavailable (%s); using local cache fallback.", exc)
+                self._redis = None
+        return self._redis
+
+    def _evict_if_needed(self) -> None:
+        if len(self._local_store) < self._max_local_entries:
+            return
+        now = time.monotonic()
+        expired = [k for k, (exp, _) in self._local_store.items() if exp <= now]
+        for k in expired:
+            self._local_store.pop(k, None)
+        while len(self._local_store) >= self._max_local_entries:
+            oldest_key = next(iter(self._local_store))
+            self._local_store.pop(oldest_key, None)
+
+    async def get_raw(self, key: str) -> Optional[str]:
+        redis_client = await self._get_redis()
+        if redis_client is not None:
+            try:
+                val = await redis_client.get(key)
+                if val is not None:
+                    self._hits += 1
+                    return val
+                self._misses += 1
+                return None
+            except Exception:
+                pass
+
+        entry = self._local_store.get(key)
+        if entry is None:
+            self._misses += 1
+            return None
+        expires_at, value = entry
+        if expires_at <= time.monotonic():
+            self._local_store.pop(key, None)
+            self._misses += 1
+            return None
+        self._hits += 1
+        return value
+
+    async def set_raw(self, key: str, value: str, ttl_seconds: int = 60) -> None:
+        redis_client = await self._get_redis()
+        if redis_client is not None:
+            try:
+                await redis_client.set(key, value, ex=max(1, ttl_seconds))
+            except Exception:
+                pass
+
+        self._evict_if_needed()
+        self._local_store[key] = (time.monotonic() + max(1, ttl_seconds), value)
+
+    def set_raw_sync(self, key: str, value: str, ttl_seconds: int = 3600) -> None:
+        """Fast non-blocking local write for sync SQLAlchemy hooks; schedules Redis sync."""
+        self._evict_if_needed()
+        self._local_store[key] = (time.monotonic() + max(1, ttl_seconds), value)
+        if settings.REDIS_URL and self._redis is not None:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self.set_raw(key, value, ttl_seconds))
+            except RuntimeError:
+                pass
+
+    async def delete(self, *keys: str) -> None:
+        for key in keys:
+            self._local_store.pop(key, None)
+        redis_client = await self._get_redis()
+        if redis_client is not None and keys:
+            try:
+                await redis_client.delete(*keys)
+            except Exception:
+                pass
+
+    def delete_sync(self, *keys: str) -> None:
+        for key in keys:
+            self._local_store.pop(key, None)
+        if settings.REDIS_URL and self._redis is not None and keys:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self.delete(*keys))
+            except RuntimeError:
+                pass
+
+    async def delete_prefix(self, prefix: str) -> None:
+        """Evict all keys starting with prefix from process memory and Redis."""
+        matching = [k for k in list(self._local_store.keys()) if k.startswith(prefix)]
+        for k in matching:
+            self._local_store.pop(k, None)
+        redis_client = await self._get_redis()
+        if redis_client is not None:
+            try:
+                cursor = 0
+                while True:
+                    cursor, keys = await redis_client.scan(cursor, match=f"{prefix}*", count=200)
+                    if keys:
+                        await redis_client.delete(*keys)
+                    if cursor == 0:
+                        break
+            except Exception:
+                pass
+
+    def delete_prefix_sync(self, prefix: str) -> None:
+        """Thread-safe synchronous eviction of all keys starting with prefix."""
+        matching = [k for k in list(self._local_store.keys()) if k.startswith(prefix)]
+        for k in matching:
+            self._local_store.pop(k, None)
+        if settings.REDIS_URL and self._redis is not None:
+            try:
+                loop = asyncio.get_running_loop()
+                loop.create_task(self.delete_prefix(prefix))
+            except RuntimeError:
+                pass
+
+    async def get_json(self, key: str) -> Optional[Any]:
+        raw = await self.get_raw(key)
+        if raw is None:
+            return None
+        try:
+            return json.loads(raw)
+        except Exception:
+            return None
+
+    async def set_json(self, key: str, value: Any, ttl_seconds: int = 60) -> None:
+        await self.set_raw(
+            key,
+            json.dumps(value, default=str, separators=(",", ":")),
+            ttl_seconds=ttl_seconds,
+        )
+
+    async def get_or_set_singleflight(
+        self,
+        key: str,
+        ttl_seconds: int,
+        factory: Callable[[], Awaitable[Any]],
+    ) -> Any:
+        """Fetch cached JSON or coalesce concurrent misses into a single origin compute."""
+        cached = await self.get_json(key)
+        if cached is not None:
+            return cached
+
+        lock = self._singleflight_locks.setdefault(key, asyncio.Lock())
+        async with lock:
+            cached_after_wait = await self.get_json(key)
+            if cached_after_wait is not None:
+                return cached_after_wait
+            fresh = await factory()
+            if fresh is not None:
+                await self.set_json(key, fresh, ttl_seconds=ttl_seconds)
+            if len(self._singleflight_locks) > 4096:
+                self._singleflight_locks.clear()
+            return fresh
+
+    async def check_rate_limit(
+        self,
+        key: str,
+        limit: int,
+        window_seconds: int = 60,
+    ) -> Tuple[bool, int, int]:
+        """
+        Sliding/fixed window rate limit check.
+        Returns (allowed, remaining, retry_after_seconds).
+        """
+        redis_client = await self._get_redis()
+        if redis_client is not None:
+            try:
+                pipe = redis_client.pipeline()
+                pipe.incr(key)
+                pipe.ttl(key)
+                count, ttl = await pipe.execute()
+                if ttl is None or ttl < 0:
+                    await redis_client.expire(key, window_seconds)
+                    ttl = window_seconds
+                remaining = max(0, limit - int(count))
+                return int(count) <= limit, remaining, max(1, int(ttl))
+            except Exception:
+                pass
+
+        now = time.monotonic()
+        bucket = self._local_rate_windows.setdefault(key, deque())
+        cutoff = now - window_seconds
+        while bucket and bucket[0] <= cutoff:
+            bucket.popleft()
+        if len(bucket) >= limit:
+            retry_after = max(1, int(bucket[0] + window_seconds - now))
+            return False, 0, retry_after
+        bucket.append(now)
+        if len(self._local_rate_windows) > 8192:
+            self._local_rate_windows.clear()
+        return True, max(0, limit - len(bucket)), window_seconds
+
+    def clear_local_rate_limits(self) -> None:
+        self._local_rate_windows.clear()
+
+    async def test_connection(self, candidate_url: Optional[str] = None) -> dict:
+        """Execute a 4-phase non-destructive probe to test Redis connectivity and throughput."""
+        url = candidate_url.strip() if candidate_url else self.effective_redis_url
+        if not url:
+            return {
+                "success": False,
+                "latency_ms": None,
+                "server_version": None,
+                "used_memory_human": None,
+                "connected_clients": None,
+                "read_write_verified": False,
+                "message": "No Redis connection URL provided.",
+                "error_detail": "Please enter a valid redis:// or rediss:// connection string.",
+            }
+        if aioredis is None:
+            return {
+                "success": False,
+                "latency_ms": None,
+                "server_version": None,
+                "used_memory_human": None,
+                "connected_clients": None,
+                "read_write_verified": False,
+                "message": "redis-py dependency is not installed in the backend environment.",
+                "error_detail": "Install redis with: pip install redis",
+            }
+
+        probe_client = None
+        try:
+            probe_client = aioredis.from_url(
+                url,
+                encoding="utf-8",
+                decode_responses=True,
+                socket_connect_timeout=3.0,
+                socket_timeout=3.0,
+            )
+            # Phase 1: Ping & measure latency
+            t0 = time.monotonic()
+            pong = await probe_client.ping()
+            latency_ms = (time.monotonic() - t0) * 1000.0
+            if not pong:
+                raise RuntimeError("Redis PING did not return PONG")
+
+            # Phase 2: Read / Write / Delete verification
+            probe_key = f"{self._key_prefix}probe:{int(time.time())}"
+            probe_value = f"probe_{time.monotonic()}"
+            await probe_client.set(probe_key, probe_value, ex=15)
+            read_back = await probe_client.get(probe_key)
+            if read_back != probe_value:
+                raise RuntimeError(f"Read-after-write mismatch: expected '{probe_value}', got '{read_back}'")
+            await probe_client.delete(probe_key)
+
+            # Phase 3: Server metadata inspection
+            info_server = {}
+            info_memory = {}
+            info_clients = {}
+            try:
+                info_server = await probe_client.info("server")
+                info_memory = await probe_client.info("memory")
+                info_clients = await probe_client.info("clients")
+            except Exception:
+                pass
+
+            version = str(info_server.get("redis_version") or "unknown")
+            used_mem = str(info_memory.get("used_memory_human") or "N/A")
+            clients = int(info_clients.get("connected_clients") or 1)
+
+            return {
+                "success": True,
+                "latency_ms": round(latency_ms, 2),
+                "server_version": version,
+                "used_memory_human": used_mem,
+                "connected_clients": clients,
+                "read_write_verified": True,
+                "message": f"Connection verified. Redis v{version} responded in {round(latency_ms, 1)}ms with full write/read/delete cycle confirmed.",
+                "error_detail": None,
+            }
+        except Exception as exc:
+            logger.error("Redis connection probe failed for %s: %s", url, exc)
+            return {
+                "success": False,
+                "latency_ms": None,
+                "server_version": None,
+                "used_memory_human": None,
+                "connected_clients": None,
+                "read_write_verified": False,
+                "message": "Failed to connect to Redis server.",
+                "error_detail": str(exc),
+            }
+        finally:
+            if probe_client is not None:
+                try:
+                    await probe_client.aclose()
+                except Exception:
+                    pass
+
+    async def get_stats(self) -> dict:
+        total_requests = self._hits + self._misses
+        hit_ratio = (self._hits / total_requests * 100.0) if total_requests > 0 else 0.0
+
+        client = await self._get_redis()
+        if client is not None:
+            try:
+                info_server = await client.info("server")
+                info_memory = await client.info("memory")
+                info_stats = await client.info("stats")
+
+                uptime_days = float(info_server.get("uptime_in_days", 0))
+                used_memory_human = str(info_memory.get("used_memory_human", "N/A"))
+                version = str(info_server.get("redis_version", "unknown"))
+
+                total_keys = 0
+                try:
+                    dbsize = await client.dbsize()
+                    total_keys = int(dbsize)
+                except Exception:
+                    pass
+
+                r_hits = int(info_stats.get("keyspace_hits", self._hits))
+                r_misses = int(info_stats.get("keyspace_misses", self._misses))
+                r_total = r_hits + r_misses
+                if r_total > 0:
+                    hit_ratio = (r_hits / r_total) * 100.0
+
+                return {
+                    "connected": True,
+                    "engine": "redis",
+                    "server_version": version,
+                    "uptime_days": round(uptime_days, 1),
+                    "used_memory_human": used_memory_human,
+                    "total_keys": total_keys,
+                    "hits": self._hits,
+                    "misses": self._misses,
+                    "hit_ratio_percent": round(hit_ratio, 1),
+                }
+            except Exception as exc:
+                logger.warning("Error fetching Redis stats: %s", exc)
+
+        uptime_days = (time.monotonic() - self._start_time) / 86400.0
+        return {
+            "connected": False,
+            "engine": "in_memory_fallback",
+            "server_version": "Local-Memory-TTL",
+            "uptime_days": round(uptime_days, 2),
+            "used_memory_human": f"{round(len(self._local_store) * 0.5, 1)} KB (est)",
+            "total_keys": len(self._local_store),
+            "hits": self._hits,
+            "misses": self._misses,
+            "hit_ratio_percent": round(hit_ratio, 1),
+        }
+
+    async def close(self) -> None:
+        if self._redis is not None:
+            try:
+                await self._redis.aclose()
+            except Exception:
+                pass
+            self._redis = None
+
+
+cache_service = CacheService()

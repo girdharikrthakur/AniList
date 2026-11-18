@@ -1,0 +1,76 @@
+import os
+from pathlib import Path
+import pytest_asyncio
+
+# Configure isolated test database BEFORE app initialization
+TEST_DB_PATH = Path(__file__).resolve().parent / "test_anitrack.db"
+TEST_DB_URL = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
+
+os.environ["DATABASE_URL"] = TEST_DB_URL
+os.environ["APP_ENV"] = "test"
+os.environ["ENABLE_IN_PROCESS_SCHEDULER"] = "false"
+
+from app.config import settings
+settings.DATABASE_URL = TEST_DB_URL
+settings.APP_ENV = "test"
+settings.ENABLE_IN_PROCESS_SCHEDULER = False
+
+import app.db.database as db_module
+
+# Build isolated engine and session factory for all tests
+test_engine = db_module._build_engine(TEST_DB_URL)
+test_session_factory = db_module.async_sessionmaker(
+    bind=test_engine,
+    class_=db_module.AsyncSession,
+    expire_on_commit=False,
+    autocommit=False,
+    autoflush=False,
+)
+
+# Rebind module-level objects so tests and app dependencies use test database
+db_module.async_engine = test_engine
+db_module.read_async_engine = test_engine
+db_module.async_session_factory = test_session_factory
+db_module.read_session_factory = test_session_factory
+
+from app.core.cache import cache_service
+from app.db.database import Base, ensure_schema_columns, get_db, get_read_db
+from app.main import app as fastapi_app
+import app.models  # noqa: F401
+
+
+async def _override_get_db():
+    async with test_session_factory() as session:
+        try:
+            yield session
+        except Exception:
+            await session.rollback()
+            raise
+        finally:
+            await session.close()
+
+
+fastapi_app.dependency_overrides[get_db] = _override_get_db
+fastapi_app.dependency_overrides[get_read_db] = _override_get_db
+
+
+@pytest_asyncio.fixture(scope="session", autouse=True)
+async def setup_test_database():
+    """Ensure all database tables exist in the isolated test database."""
+    async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+    await ensure_schema_columns()
+    yield
+    await test_engine.dispose()
+    if TEST_DB_PATH.exists():
+        try:
+            TEST_DB_PATH.unlink(missing_ok=True)
+        except Exception:
+            pass
+
+
+@pytest_asyncio.fixture(autouse=True)
+def reset_rate_limit_windows():
+    """Keep per-test IP rate-limit windows isolated across test functions."""
+    cache_service.clear_local_rate_limits()
+    yield

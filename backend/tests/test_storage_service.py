@@ -1,0 +1,169 @@
+import pytest
+from app.services.storage.local_provider import LocalStorageProvider
+from app.services.storage.s3_provider import S3StorageProvider
+from app.services.storage.manager import is_already_cached, DEFAULT_STORAGE_CONFIG
+from app.services.admin_service import mask_secret
+
+
+def test_mask_secret():
+    assert mask_secret("") == ""
+    assert mask_secret(None) == ""
+    assert mask_secret("123") == "••••"
+    assert mask_secret("my_secret_token_1234") == "••••••••1234"
+
+
+def test_is_already_cached():
+    # Source URLs
+    assert not is_already_cached("https://s4.anilist.co/file/anilistcdn/media/anime/cover/large/bx123.jpg")
+    assert not is_already_cached("https://cdn.myanimelist.net/images/anime/123.jpg")
+    assert not is_already_cached("https://media.kitsu.app/anime/poster_images/123/large.jpg")
+    assert not is_already_cached(None)
+
+    # Cached URLs
+    assert is_already_cached("https://pub-abc123def456.r2.dev/covers/123_large.jpg")
+    assert is_already_cached("https://123456.r2.cloudflarestorage.com/my-bucket/covers/123_large.jpg")
+    assert is_already_cached("/media/cached/covers/123_large.jpg")
+    assert is_already_cached("media/cached/covers/123_large.jpg")
+    assert is_already_cached("http://localhost:8000/media/cached/covers/123_large.jpg")
+    assert is_already_cached("https://cdn.anitrack.app/covers/123_large.jpg", public_base_url="https://cdn.anitrack.app")
+
+
+def test_normalize_media_url_and_schemas():
+    from app.schemas.anime import normalize_media_url, AnimeListItem
+    from app.schemas.admin import AdminAnimeRow
+
+    # Relative paths expanded
+    assert normalize_media_url("/media/cached/covers/875_large.jpg") == "http://localhost:8000/media/cached/covers/875_large.jpg"
+    assert normalize_media_url("media/cached/covers/875_large.jpg") == "http://localhost:8000/media/cached/covers/875_large.jpg"
+
+    # Absolute URLs untouched
+    assert normalize_media_url("https://s4.anilist.co/cover.jpg") == "https://s4.anilist.co/cover.jpg"
+    assert normalize_media_url(None) is None
+
+    # Schema validators
+    item = AnimeListItem(
+        id=875,
+        title_romaji="HeroAca",
+        cover_image_large="/media/cached/covers/875_large.jpg",
+        banner_image="/media/cached/banners/875.jpg",
+    )
+    assert item.cover_image_large == "http://localhost:8000/media/cached/covers/875_large.jpg"
+    assert item.banner_image == "http://localhost:8000/media/cached/banners/875.jpg"
+
+    row = AdminAnimeRow(
+        id=875,
+        title_romaji="HeroAca",
+        cover_image_large="/media/cached/covers/875_large.jpg",
+    )
+    assert row.cover_image_large == "http://localhost:8000/media/cached/covers/875_large.jpg"
+
+
+def test_local_storage_provider_lifecycle(tmp_path):
+    provider = LocalStorageProvider(base_dir=tmp_path, public_base_url="/media/cached")
+
+    # 1. Test diagnostics
+    diag = provider.test_connection()
+    assert diag.success is True
+    assert diag.checks["write_permission"] is True
+    assert diag.checks["read_permission"] is True
+    assert diag.checks["delete_permission"] is True
+    assert diag.latency_ms is not None
+
+    # 2. Upload
+    test_key = "covers/test_anime_1.jpg"
+    test_bytes = b"fake-jpeg-bytes-anitrack"
+    url = provider.upload_bytes(test_key, test_bytes, "image/jpeg")
+    assert url == "/media/cached/covers/test_anime_1.jpg"
+
+    # 3. Head & Download
+    meta = provider.head_object(test_key)
+    assert meta is not None
+    assert meta["content_length"] == len(test_bytes)
+
+    downloaded = provider.download_bytes(test_key)
+    assert downloaded == test_bytes
+
+    # 4. Delete
+    deleted = provider.delete_object(test_key)
+    assert deleted is True
+    assert provider.head_object(test_key) is None
+    assert provider.download_bytes(test_key) is None
+
+
+def test_s3_storage_provider_r2_endpoint_resolution():
+    provider = S3StorageProvider(
+        bucket_name="anitrack-media",
+        account_id="cf_account_12345",
+        access_key_id="key123",
+        secret_access_key="sec123",
+        public_base_url="https://cdn.anitrack.app",
+        provider_name="r2",
+    )
+    assert provider.endpoint_url == "https://cf_account_12345.r2.cloudflarestorage.com"
+    assert provider.get_public_url("covers/anime_1.jpg") == "https://cdn.anitrack.app/covers/anime_1.jpg"
+
+    # Custom endpoint (e.g. MinIO / Wasabi)
+    provider_minio = S3StorageProvider(
+        bucket_name="my-bucket",
+        endpoint_url="http://localhost:9000",
+        access_key_id="minioadmin",
+        secret_access_key="minioadmin",
+        provider_name="s3",
+    )
+    assert provider_minio.endpoint_url == "http://localhost:9000"
+
+
+def test_s3_storage_provider_missing_credentials_fails_gracefully():
+    provider = S3StorageProvider(
+        bucket_name="",
+        access_key_id="",
+        secret_access_key="",
+        provider_name="r2",
+    )
+    diag = provider.test_connection()
+    assert diag.success is False
+    assert "required" in diag.message.lower()
+
+
+def test_cache_audit_schemas():
+    from app.schemas.admin import (
+        AnimeArtworkCacheStatus,
+        AnimeCategoryCacheCount,
+        AnimeDynamicMetrics,
+        AnimeCacheAuditStatus,
+    )
+
+    audit = AnimeCacheAuditStatus(
+        anime_id=875,
+        title="My Hero Academia Season 4",
+        artwork=AnimeArtworkCacheStatus(
+            cover_large_cached=True,
+            cover_medium_cached=False,
+            banner_cached=True,
+            cover_large_url="http://localhost:8000/media/cached/covers/875_large.jpg",
+            cover_medium_url="https://s4.anilist.co/cover.jpg",
+            banner_url="http://localhost:8000/media/cached/banners/875.jpg",
+        ),
+        screenshots=AnimeCategoryCacheCount(total_cached=34, expected=34, is_cached=True),
+        episodes=AnimeCategoryCacheCount(total_cached=25, expected=25, is_cached=True),
+        characters=AnimeCategoryCacheCount(total_cached=12, expected=12, is_cached=True),
+        relations=AnimeCategoryCacheCount(total_cached=4, expected=4, is_cached=True),
+        streaming=AnimeCategoryCacheCount(total_cached=3, expected=3, is_cached=True),
+        dynamic_metrics=AnimeDynamicMetrics(
+            avg_score=7.8,
+            popularity=120000,
+            trending=12,
+            imdb_rating=8.2,
+            imdb_votes="45,000",
+            status="FINISHED",
+            next_airing_episode=None,
+        ),
+        is_fully_cached=False,
+    )
+
+    assert audit.anime_id == 875
+    assert audit.artwork.cover_large_cached is True
+    assert audit.screenshots.is_cached is True
+    assert audit.characters.total_cached == 12
+    assert audit.dynamic_metrics.imdb_rating == 8.2
+    assert audit.is_fully_cached is False
