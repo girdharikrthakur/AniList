@@ -16,7 +16,7 @@ import {
 import { adminApi } from '../lib/api';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { PermissionMatrix } from '../components/PermissionMatrix';
-import { IconUsers, IconTrophy } from '../components/MinimalistIcons';
+import { IconUsers } from '../components/MinimalistIcons';
 import { CustomSelect } from '../components/CustomDropdown';
 import { Tooltip } from '../components/CustomTooltip';
 import { EmptyState } from '../components/EmptyState';
@@ -39,16 +39,10 @@ function generateStrongPassword(): string {
 
 export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserId, onToast }) => {
   const qc = useQueryClient();
-  const [subTab, setSubTab] = useState<'users' | 'ratings'>('users');
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [userPage, setUserPage] = useState(1);
-
-  const [ratingSearch, setRatingSearch] = useState('');
-  const [ratingPage, setRatingPage] = useState(1);
-
   const [selectedUserIds, setSelectedUserIds] = useState<Set<number>>(new Set());
-  const [selectedRatingIds, setSelectedRatingIds] = useState<Set<number>>(new Set());
 
   // Create user modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -79,18 +73,6 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
         page: userPage,
         per_page: 20,
       }),
-    enabled: subTab === 'users',
-  });
-
-  const ratingsQuery = useQuery({
-    queryKey: ['admin-ratings', ratingSearch, ratingPage],
-    queryFn: () =>
-      adminApi.listRatings({
-        q: ratingSearch || undefined,
-        page: ratingPage,
-        per_page: 20,
-      }),
-    enabled: subTab === 'ratings',
   });
 
   const permCatalog = catalogQuery.data?.permissions ?? [];
@@ -165,37 +147,12 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
     onError: (err: unknown) => onToast(errMsg(err, 'Bulk user action failed'), 'err'),
   });
 
-  const deleteRatingMut = useMutation({
-    mutationFn: (id: number) => adminApi.deleteRating(id),
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin-ratings'] });
-      onToast('Removed community rating');
-    },
-  });
-
-  const bulkDeleteRatingsMut = useMutation({
-    mutationFn: (ids: number[]) => adminApi.bulkDeleteRatings(ids),
-    onSuccess: (res) => {
-      setSelectedRatingIds(new Set());
-      qc.invalidateQueries({ queryKey: ['admin-ratings'] });
-      onToast(res.message);
-    },
-    onError: (err: unknown) => onToast(errMsg(err, 'Bulk rating delete failed'), 'err'),
-  });
-
   const selectableUserIds = useMemo(
     () => (usersQuery.data?.items ?? []).filter((u) => u.id !== currentUserId).map((u) => u.id),
     [usersQuery.data?.items, currentUserId]
   );
   const allUsersSelected =
     selectableUserIds.length > 0 && selectableUserIds.every((id) => selectedUserIds.has(id));
-
-  const pageRatingIds = useMemo(
-    () => (ratingsQuery.data?.items ?? []).map((r) => r.id),
-    [ratingsQuery.data?.items]
-  );
-  const allRatingsSelected =
-    pageRatingIds.length > 0 && pageRatingIds.every((id) => selectedRatingIds.has(id));
 
   const openCreateModal = () => {
     setNewRole('user');
@@ -209,48 +166,22 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold tracking-tight">Users, Permissions &amp; Ratings Moderation</h2>
+          <h2 className="text-xl font-bold tracking-tight">Users &amp; RBAC Permissions</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Create staff/member accounts, delegate granular RBAC permissions, and bulk moderate accounts or scores.
+            Manage user accounts, assign roles, configure custom permission overrides, generate secure credentials, and enforce access controls.
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full sm:w-auto">
-          <button
-            type="button"
-            onClick={openCreateModal}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white px-3.5 py-2 text-xs font-semibold shadow-sm transition w-full sm:w-auto"
-          >
-            <UserPlus className="h-3.5 w-3.5" /> Create User
-          </button>
-
-          <div className="grid grid-cols-2 sm:inline-flex rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-1 text-xs w-full sm:w-auto">
-            <button
-              onClick={() => setSubTab('users')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-                subTab === 'users'
-                  ? 'bg-orange-600 text-white font-semibold shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" /> Users &amp; RBAC
-            </button>
-            <button
-              onClick={() => setSubTab('ratings')}
-              className={`inline-flex items-center justify-center gap-1.5 rounded-lg px-3 py-1.5 font-medium transition ${
-                subTab === 'ratings'
-                  ? 'bg-orange-600 text-white font-semibold shadow-xs'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
-              }`}
-            >
-              <IconTrophy className="h-3.5 w-3.5 text-amber-400" /> Ratings Feed
-            </button>
-          </div>
-        </div>
+        <button
+          type="button"
+          onClick={openCreateModal}
+          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white px-3.5 py-2 text-xs font-semibold shadow-sm transition self-start sm:self-auto"
+        >
+          <UserPlus className="h-3.5 w-3.5" /> Create User
+        </button>
       </div>
 
-      {subTab === 'users' ? (
-        <div className="space-y-3">
+      <div className="space-y-3">
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
             <div className="relative flex-1 w-full sm:max-w-sm">
               <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
@@ -509,169 +440,6 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
             )}
           </div>
         </div>
-      ) : (
-        <div className="space-y-3">
-          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3">
-            <div className="relative max-w-sm">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-              <input
-                value={ratingSearch}
-                onChange={(e) => {
-                  setRatingSearch(e.target.value);
-                  setRatingPage(1);
-                }}
-                placeholder="Filter by anime title or username..."
-                className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] pl-8 pr-3 py-1.5 text-xs outline-none focus:border-orange-500"
-              />
-            </div>
-          </div>
-
-          <BulkActionBar
-            selectedCount={selectedRatingIds.size}
-            entityLabel="community rating(s)"
-            onClear={() => setSelectedRatingIds(new Set())}
-            onBulkDelete={() => bulkDeleteRatingsMut.mutate(Array.from(selectedRatingIds))}
-            isDeleting={bulkDeleteRatingsMut.isPending}
-          />
-
-          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] overflow-hidden">
-            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Community ratings table">
-              <table className="w-full text-left border-collapse text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                  <th className="px-4 py-3 w-8">
-                    <input
-                      type="checkbox"
-                      checked={allRatingsSelected}
-                      onChange={() => {
-                        setSelectedRatingIds((prev) => {
-                          const next = new Set(prev);
-                          if (allRatingsSelected) pageRatingIds.forEach((id) => next.delete(id));
-                          else pageRatingIds.forEach((id) => next.add(id));
-                          return next;
-                        });
-                      }}
-                      aria-label="Select all ratings"
-                      className="h-3.5 w-3.5 rounded accent-orange-600 cursor-pointer"
-                    />
-                  </th>
-                  <th className="px-4 py-3">User</th>
-                  <th className="px-4 py-3">Anime Title</th>
-                  <th className="px-4 py-3">Rating</th>
-                  <th className="px-4 py-3">Submitted</th>
-                  <th className="px-4 py-3 text-right">Moderation</th>
-                </tr>
-              </thead>
-              <tbody
-                key={ratingPage}
-                className="divide-y divide-slate-100 dark:divide-white/5 animate-table-swap gpu-layer"
-              >
-                {ratingsQuery.isError ? (
-                  <tr>
-                    <td colSpan={6} className="p-6">
-                      <ErrorStateCard
-                        title="Failed to Load Ratings Feed"
-                        message="Unable to retrieve user ratings and community reviews from the database."
-                        onRetry={() => ratingsQuery.refetch()}
-                      />
-                    </td>
-                  </tr>
-                ) : ratingsQuery.isLoading ? (
-                  <tr>
-                    <td colSpan={6} className="py-12 text-center text-xs text-slate-400">
-                      Loading ratings stream...
-                    </td>
-                  </tr>
-                ) : (ratingsQuery.data?.items?.length ?? 0) === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="p-6">
-                      <EmptyState
-                        icon={IconTrophy}
-                        title="No Ratings Recorded"
-                        description={ratingSearch ? `No ratings matching "${ratingSearch}".` : 'No user ratings have been submitted yet.'}
-                        action={{
-                          label: 'Clear Search',
-                          onClick: () => {
-                            setRatingSearch('');
-                            setRatingPage(1);
-                          },
-                        }}
-                      />
-                    </td>
-                  </tr>
-                ) : (
-                  ratingsQuery.data?.items.map((r) => (
-                    <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02]">
-                      <td className="px-4 py-3">
-                        <input
-                          type="checkbox"
-                          checked={selectedRatingIds.has(r.id)}
-                          onChange={() =>
-                            setSelectedRatingIds((prev) => {
-                              const next = new Set(prev);
-                              if (next.has(r.id)) next.delete(r.id);
-                              else next.add(r.id);
-                              return next;
-                            })
-                          }
-                          className="h-3.5 w-3.5 rounded accent-orange-600 cursor-pointer"
-                        />
-                      </td>
-                      <td className="px-4 py-3">
-                        <div className="font-semibold">{r.username}</div>
-                        <div className="text-[11px] text-slate-400">{r.user_email}</div>
-                      </td>
-                      <td className="px-4 py-3 font-medium">
-                        {r.anime_title} <span className="text-slate-400">(#{r.anime_id})</span>
-                      </td>
-                      <td className="px-4 py-3">
-                        <span className="inline-flex items-center px-2 py-0.5 rounded-md font-mono text-xs font-bold bg-amber-500/15 text-amber-500 dark:text-amber-400 border border-amber-500/30">
-                          {r.rating}/10
-                        </span>
-                      </td>
-                      <td className="px-4 py-3 text-slate-400">
-                        {new Date(r.created_at).toLocaleString()}
-                      </td>
-                      <td className="px-4 py-3 text-right">
-                        <button
-                          onClick={() => deleteRatingMut.mutate(r.id)}
-                          className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 px-2.5 py-1"
-                        >
-                          <Trash2 className="h-3 w-3" /> Delete
-                        </button>
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
-          {ratingsQuery.data && (
-            <div className="border-t border-slate-200 dark:border-white/10 px-4 py-2.5 flex items-center justify-between text-xs text-slate-400">
-              <span>
-                Page {ratingsQuery.data.page} of {ratingsQuery.data.total_pages} ({ratingsQuery.data.total} ratings)
-              </span>
-              <div className="flex gap-1.5">
-                <button
-                  disabled={ratingPage <= 1}
-                  onClick={() => setRatingPage((p) => p - 1)}
-                  className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40"
-                >
-                  Prev
-                </button>
-                <button
-                  disabled={ratingPage >= ratingsQuery.data.total_pages}
-                  onClick={() => setRatingPage((p) => p + 1)}
-                  className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40"
-                >
-                  Next
-                </button>
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    )}
 
       {/* Create User + Permissions Modal */}
       {createOpen && (

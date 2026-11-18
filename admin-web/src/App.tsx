@@ -76,7 +76,7 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'curations', label: 'Spotlights & Pins', icon: IconSpotlights },
   { id: 'posts', label: 'Feed & Post Studio', icon: IconPosts },
   { id: 'users', label: 'Users & Permissions', icon: IconUsers },
-  { id: 'user-analytics', label: 'User Analytics', icon: IconTarget },
+  { id: 'user-analytics', label: 'User & Telemetry Analytics', icon: IconTarget },
   { id: 'reports', label: 'Issue Reports', icon: IconFlag },
   { id: 'sync', label: 'Sync & Backups', icon: IconSync },
   { id: 'audit', label: 'Audit Logs & Telemetry', icon: IconAudit },

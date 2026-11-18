@@ -178,6 +178,43 @@ export interface UserTimelineResponse {
   events: UserTimelineEventItem[];
 }
 
+export interface RawBehaviorEventItem {
+  id: number;
+  user_id?: number | null;
+  username?: string | null;
+  session_id: string;
+  device_id?: string | null;
+  event_name: string;
+  category: string;
+  screen?: string | null;
+  anime_id?: number | null;
+  anime_title?: string | null;
+  post_id?: number | null;
+  duration_ms?: number | null;
+  value?: number | null;
+  device_class?: string | null;
+  platform?: string | null;
+  properties_json?: string | null;
+  client_timestamp?: string | null;
+  created_at: string;
+}
+
+export interface RawBehaviorEventsResponse {
+  total: number;
+  page: number;
+  per_page: number;
+  total_pages: number;
+  items: RawBehaviorEventItem[];
+}
+
+export interface DeviceEnvironmentStats {
+  total_events_sample: number;
+  device_breakdown: Record<string, number>;
+  platform_breakdown: Record<string, number>;
+  hourly_distribution: Record<string, number>;
+  top_screens: { screen: string; count: number }[];
+}
+
 export interface CohortRetentionItem {
   cohort_week: string;
   start_date: string;

@@ -5,7 +5,7 @@ import math
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
-from sqlalchemy import delete, desc, func, select
+from sqlalchemy import and_, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -34,6 +34,9 @@ from app.schemas.analytics import (
     LearnedAffinityItem,
     PersonalizedRecommendationItem,
     PersonalizedRecommendationsResponse,
+    RawBehaviorEventItem,
+    RawBehaviorEventsResponse,
+    DeviceEnvironmentStatsResponse,
     SearchCtrItem,
     ShortFormScript,
     SocialThreadPack,
@@ -1524,6 +1527,165 @@ class AnalyticsService:
             ),
             anitrack_post_title=anitrack_post_title,
             anitrack_post_body=anitrack_post_body,
+        )
+
+    @staticmethod
+    async def get_raw_behavior_events(
+        db: AsyncSession,
+        q: Optional[str] = None,
+        category: Optional[str] = None,
+        event_name: Optional[str] = None,
+        device_class: Optional[str] = None,
+        platform: Optional[str] = None,
+        user_id: Optional[int] = None,
+        page: int = 1,
+        per_page: int = 25,
+    ) -> RawBehaviorEventsResponse:
+        stmt = select(BehaviorEvent).outerjoin(User, BehaviorEvent.user_id == User.id)
+        count_stmt = select(func.count(BehaviorEvent.id)).outerjoin(User, BehaviorEvent.user_id == User.id)
+
+        filters = []
+        if user_id:
+            filters.append(BehaviorEvent.user_id == user_id)
+        if category and category.upper() != "ALL":
+            filters.append(BehaviorEvent.category == category.lower())
+        if event_name and event_name.upper() != "ALL":
+            filters.append(BehaviorEvent.event_name == event_name.lower())
+        if device_class and device_class.upper() != "ALL":
+            filters.append(BehaviorEvent.device_class == device_class.lower())
+        if platform and platform.upper() != "ALL":
+            filters.append(BehaviorEvent.platform == platform.lower())
+        if q and q.strip():
+            term = f"%{q.strip().lower()}%"
+            filters.append(
+                or_(
+                    BehaviorEvent.event_name.ilike(term),
+                    BehaviorEvent.category.ilike(term),
+                    BehaviorEvent.screen.ilike(term),
+                    BehaviorEvent.properties_json.ilike(term),
+                    User.username.ilike(term),
+                    User.email.ilike(term),
+                )
+            )
+
+        if filters:
+            stmt = stmt.where(and_(*filters))
+            count_stmt = count_stmt.where(and_(*filters))
+
+        total = (await db.execute(count_stmt)).scalar() or 0
+        total_pages = max(1, (total + per_page - 1) // per_page)
+        offset = (max(1, page) - 1) * per_page
+
+        stmt = stmt.order_by(BehaviorEvent.created_at.desc()).offset(offset).limit(per_page)
+        res = await db.execute(stmt)
+        events = res.scalars().all()
+
+        anime_ids = {e.anime_id for e in events if e.anime_id}
+        user_ids = {e.user_id for e in events if e.user_id}
+
+        anime_map: Dict[int, str] = {}
+        if anime_ids:
+            a_res = await db.execute(
+                select(Anime.id, Anime.title_romaji, Anime.title_english).where(Anime.id.in_(anime_ids))
+            )
+            for row in a_res.all():
+                anime_map[row[0]] = row[1] or row[2] or f"Anime #{row[0]}"
+
+        user_map: Dict[int, str] = {}
+        if user_ids:
+            u_res = await db.execute(select(User.id, User.username).where(User.id.in_(user_ids)))
+            for row in u_res.all():
+                user_map[row[0]] = row[1]
+
+        items = []
+        for e in events:
+            items.append(
+                RawBehaviorEventItem(
+                    id=e.id,
+                    user_id=e.user_id,
+                    username=user_map.get(e.user_id) if e.user_id else None,
+                    session_id=e.session_id,
+                    device_id=e.device_id,
+                    event_name=e.event_name,
+                    category=e.category,
+                    screen=e.screen,
+                    anime_id=e.anime_id,
+                    anime_title=anime_map.get(e.anime_id) if e.anime_id else None,
+                    post_id=e.post_id,
+                    duration_ms=e.duration_ms,
+                    value=e.value,
+                    device_class=e.device_class,
+                    platform=e.platform,
+                    properties_json=e.properties_json,
+                    client_timestamp=e.client_timestamp,
+                    created_at=e.created_at,
+                )
+            )
+
+        return RawBehaviorEventsResponse(
+            total=total,
+            page=page,
+            per_page=per_page,
+            total_pages=total_pages,
+            items=items,
+        )
+
+    @staticmethod
+    async def get_device_and_environment_stats(
+        db: AsyncSession, window_days: int = 30
+    ) -> DeviceEnvironmentStatsResponse:
+        cutoff = _utc_now_naive() - timedelta(days=window_days)
+
+        total_sample = (
+            await db.execute(
+                select(func.count(BehaviorEvent.id)).where(BehaviorEvent.created_at >= cutoff)
+            )
+        ).scalar() or 0
+
+        d_stmt = (
+            select(BehaviorEvent.device_class, func.count(BehaviorEvent.id))
+            .where(BehaviorEvent.created_at >= cutoff)
+            .group_by(BehaviorEvent.device_class)
+        )
+        d_res = await db.execute(d_stmt)
+        device_breakdown = {
+            (row[0] or "unknown").lower(): row[1] for row in d_res.all()
+        }
+
+        p_stmt = (
+            select(BehaviorEvent.platform, func.count(BehaviorEvent.id))
+            .where(BehaviorEvent.created_at >= cutoff)
+            .group_by(BehaviorEvent.platform)
+        )
+        p_res = await db.execute(p_stmt)
+        platform_breakdown = {
+            (row[0] or "unknown").lower(): row[1] for row in p_res.all()
+        }
+
+        h_stmt = select(BehaviorEvent.created_at).where(BehaviorEvent.created_at >= cutoff).limit(5000)
+        h_res = await db.execute(h_stmt)
+        hourly_counts: Dict[str, int] = {str(h): 0 for h in range(24)}
+        for row in h_res.scalars().all():
+            if row:
+                hr_str = str(row.hour)
+                hourly_counts[hr_str] = hourly_counts.get(hr_str, 0) + 1
+
+        s_stmt = (
+            select(BehaviorEvent.screen, func.count(BehaviorEvent.id))
+            .where(and_(BehaviorEvent.created_at >= cutoff, BehaviorEvent.screen.is_not(None)))
+            .group_by(BehaviorEvent.screen)
+            .order_by(func.count(BehaviorEvent.id).desc())
+            .limit(10)
+        )
+        s_res = await db.execute(s_stmt)
+        top_screens = [{"screen": row[0], "count": row[1]} for row in s_res.all()]
+
+        return DeviceEnvironmentStatsResponse(
+            total_events_sample=total_sample,
+            device_breakdown=device_breakdown,
+            platform_breakdown=platform_breakdown,
+            hourly_distribution=hourly_counts,
+            top_screens=top_screens,
         )
 
 

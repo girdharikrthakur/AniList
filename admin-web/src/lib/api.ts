@@ -44,6 +44,8 @@ import type {
   UserProfile,
   UserBehaviorInsights,
   UserTimelineResponse,
+  RawBehaviorEventsResponse,
+  DeviceEnvironmentStats,
   AdminUserReportItem,
   AdminUserReportPagination,
   AnimeCacheAuditStatus,
@@ -345,6 +347,20 @@ export const adminApi = {
 
   getUserTimeline: async (userId: number, limit = 50) =>
     (await api.get<UserTimelineResponse>(`/admin/users/${userId}/timeline`, { params: { limit } })).data,
+
+  getRawBehaviorEvents: async (params: {
+    q?: string;
+    category?: string;
+    event_name?: string;
+    device_class?: string;
+    platform?: string;
+    user_id?: number;
+    page?: number;
+    per_page?: number;
+  }) => (await api.get<RawBehaviorEventsResponse>('/admin/analytics/raw-events', { params })).data,
+
+  getDeviceEnvironmentStats: async (window_days = 30) =>
+    (await api.get<DeviceEnvironmentStats>('/admin/analytics/device-stats', { params: { window_days } })).data,
 
   bulkUserAction: async (ids: number[], action: 'activate' | 'suspend' | 'delete') =>
     (await api.post<AdminBulkActionResponse>('/admin/users/bulk-action', { ids, action })).data,

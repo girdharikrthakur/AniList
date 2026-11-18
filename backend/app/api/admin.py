@@ -86,7 +86,12 @@ from app.schemas.anime import (
     StreamingLinkResponse,
     ThemeSongsItem,
 )
-from app.schemas.analytics import UserBehaviorInsightsResponse, UserTimelineResponse
+from app.schemas.analytics import (
+    DeviceEnvironmentStatsResponse,
+    RawBehaviorEventsResponse,
+    UserBehaviorInsightsResponse,
+    UserTimelineResponse,
+)
 from app.services.admin_service import AdminService
 from app.services.analytics_service import AnalyticsService
 from app.services.anime_service import AnimeService
@@ -687,6 +692,43 @@ async def get_user_activity_timeline(
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return await AnalyticsService.get_user_activity_timeline(db, user_id=user_id, limit=limit)
+
+
+@router.get("/analytics/raw-events", response_model=RawBehaviorEventsResponse)
+async def list_raw_behavior_events(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    q: Optional[str] = Query(None),
+    category: Optional[str] = Query(None),
+    event_name: Optional[str] = Query(None),
+    device_class: Optional[str] = Query(None),
+    platform: Optional[str] = Query(None),
+    user_id: Optional[int] = Query(None),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=1, le=100),
+):
+    """Query paginated raw telemetry event logs with multi-attribute filtering."""
+    return await AnalyticsService.get_raw_behavior_events(
+        db,
+        q=q,
+        category=category,
+        event_name=event_name,
+        device_class=device_class,
+        platform=platform,
+        user_id=user_id,
+        page=page,
+        per_page=per_page,
+    )
+
+
+@router.get("/analytics/device-stats", response_model=DeviceEnvironmentStatsResponse)
+async def get_device_and_environment_statistics(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    window_days: int = Query(30, ge=1, le=365),
+):
+    """Aggregate hardware, platform, hourly distribution and viewport statistics."""
+    return await AnalyticsService.get_device_and_environment_stats(db, window_days=window_days)
 
 
 @router.get("/ratings", response_model=AdminRatingPagination)

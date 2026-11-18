@@ -272,3 +272,41 @@ class ContentPackResponse(BaseModel):
     social: SocialThreadPack
     anitrack_post_title: str
     anitrack_post_body: str
+
+
+class RawBehaviorEventItem(BaseModel):
+    id: int
+    user_id: Optional[int] = None
+    username: Optional[str] = None
+    session_id: str
+    device_id: Optional[str] = None
+    event_name: str
+    category: str
+    screen: Optional[str] = None
+    anime_id: Optional[int] = None
+    anime_title: Optional[str] = None
+    post_id: Optional[int] = None
+    duration_ms: Optional[int] = None
+    value: Optional[float] = None
+    device_class: Optional[str] = None
+    platform: Optional[str] = None
+    properties_json: Optional[str] = None
+    client_timestamp: Optional[datetime] = None
+    created_at: datetime
+
+
+class RawBehaviorEventsResponse(BaseModel):
+    total: int
+    page: int
+    per_page: int
+    total_pages: int
+    items: List[RawBehaviorEventItem] = []
+
+
+class DeviceEnvironmentStatsResponse(BaseModel):
+    total_events_sample: int
+    device_breakdown: Dict[str, int]
+    platform_breakdown: Dict[str, int]
+    hourly_distribution: Dict[str, int]
+    top_screens: List[Dict[str, Any]]
+

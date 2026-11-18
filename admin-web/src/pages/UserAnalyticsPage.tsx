@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import React, { useState, useEffect, useMemo } from 'react';
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   IconSearchMinimal,
   IconRefresh,
@@ -16,57 +16,74 @@ import {
   IconLayers,
   IconCheck,
   IconX,
+  IconDownload,
+  IconTrash,
+  IconTable,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
-import type { AdminUserItem, UserBehaviorInsights, UserTimelineResponse } from '../types/admin';
+import { BulkActionBar } from '../components/BulkActionBar';
+import { EmptyState } from '../components/EmptyState';
+import { ErrorStateCard } from '../components/ErrorStateCard';
+import type {
+  AdminUserItem,
+  UserBehaviorInsights,
+  UserTimelineResponse,
+  RawBehaviorEventItem,
+} from '../types/admin';
 
 interface UserAnalyticsPageProps {
   onToast: (msg: string, tone?: 'ok' | 'err') => void;
   onNavigate?: (tab: string) => void;
 }
 
+type MainAnalyticsTab = 'behavior' | 'ratings' | 'telemetry';
+
 export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast }) => {
-  const [search, setSearch] = useState('');
+  const qc = useQueryClient();
+  const [mainTab, setMainTab] = useState<MainAnalyticsTab>('behavior');
+
+  // ==========================================
+  // TAB 1: User Behavioral Profiles State
+  // ==========================================
+  const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
-  const [page, setPage] = useState(1);
+  const [userPage, setUserPage] = useState(1);
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
   const [activeSubTab, setActiveSubTab] = useState<'profile' | 'timeline'>('profile');
   const [timelineFilter, setTimelineFilter] = useState<string>('ALL');
 
   // 1. Fetch user directory
   const usersQuery = useQuery({
-    queryKey: ['admin-analytics-users-list', search, roleFilter, page],
+    queryKey: ['admin-analytics-users-list', userSearch, roleFilter, userPage],
     queryFn: () =>
       adminApi.listUsers({
-        q: search.trim() || undefined,
+        q: userSearch.trim() || undefined,
         role: roleFilter || undefined,
-        page,
+        page: userPage,
         per_page: 15,
       }),
+    enabled: mainTab === 'behavior',
   });
 
   const usersList: AdminUserItem[] = usersQuery.data?.items ?? [];
 
-  // Auto-select first user if none is selected
   useEffect(() => {
     if (selectedUserId === null && usersList.length > 0) {
       setSelectedUserId(usersList[0].id);
     }
   }, [usersList, selectedUserId]);
 
-  // 2. Fetch selected user insights
   const insightsQuery = useQuery<UserBehaviorInsights>({
     queryKey: ['admin-user-insights', selectedUserId],
     queryFn: () => adminApi.getUserInsights(selectedUserId!),
-    enabled: selectedUserId !== null,
+    enabled: mainTab === 'behavior' && selectedUserId !== null,
     staleTime: 10_000,
   });
 
-  // 3. Fetch selected user activity timeline
   const timelineQuery = useQuery<UserTimelineResponse>({
     queryKey: ['admin-user-timeline', selectedUserId],
     queryFn: () => adminApi.getUserTimeline(selectedUserId!, 100),
-    enabled: selectedUserId !== null,
+    enabled: mainTab === 'behavior' && selectedUserId !== null,
     staleTime: 10_000,
   });
 
@@ -111,489 +128,1315 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
 
   const selectedUser = usersList.find((u) => u.id === selectedUserId);
 
+  // ==========================================
+  // TAB 2: Ratings & Reviews Moderation State
+  // ==========================================
+  const [ratingSearch, setRatingSearch] = useState('');
+  const [ratingPage, setRatingPage] = useState(1);
+  const [selectedRatingIds, setSelectedRatingIds] = useState<Set<number>>(new Set());
+
+  const ratingsQuery = useQuery({
+    queryKey: ['admin-ratings', ratingSearch, ratingPage],
+    queryFn: () =>
+      adminApi.listRatings({
+        q: ratingSearch.trim() || undefined,
+        page: ratingPage,
+        per_page: 20,
+      }),
+    enabled: mainTab === 'ratings',
+  });
+
+  const pageRatingIds = useMemo(
+    () => (ratingsQuery.data?.items ?? []).map((r) => r.id),
+    [ratingsQuery.data?.items]
+  );
+  const allRatingsSelected =
+    pageRatingIds.length > 0 && pageRatingIds.every((id) => selectedRatingIds.has(id));
+
+  const deleteRatingMut = useMutation({
+    mutationFn: (id: number) => adminApi.deleteRating(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-ratings'] });
+      onToast('Removed community rating.');
+    },
+    onError: () => onToast('Failed to delete rating.', 'err'),
+  });
+
+  const bulkDeleteRatingsMut = useMutation({
+    mutationFn: (ids: number[]) => adminApi.bulkDeleteRatings(ids),
+    onSuccess: (res) => {
+      setSelectedRatingIds(new Set());
+      qc.invalidateQueries({ queryKey: ['admin-ratings'] });
+      onToast(res.message);
+    },
+    onError: () => onToast('Bulk delete failed.', 'err'),
+  });
+
+  // Calculate rating score breakdown for the page
+  const scoreStats = useMemo(() => {
+    const items = ratingsQuery.data?.items ?? [];
+    if (items.length === 0) return { avg: 0, count: 0, buckets: Array(10).fill(0) };
+    let sum = 0;
+    const buckets = Array(10).fill(0);
+    items.forEach((r) => {
+      const score = Math.round(r.rating || 0);
+      sum += score;
+      if (score >= 1 && score <= 10) buckets[score - 1]++;
+    });
+    return {
+      avg: (sum / items.length).toFixed(1),
+      count: ratingsQuery.data?.total ?? items.length,
+      buckets,
+    };
+  }, [ratingsQuery.data]);
+
+  // ==========================================
+  // TAB 3: Device & Raw Telemetry Explorer State
+  // ==========================================
+  const [rawSearch, setRawSearch] = useState('');
+  const [rawCategory, setRawCategory] = useState('ALL');
+  const [rawDeviceClass, setRawDeviceClass] = useState('ALL');
+  const [rawPlatform, setRawPlatform] = useState('ALL');
+  const [rawPage, setRawPage] = useState(1);
+  const [inspectEventItem, setInspectEventItem] = useState<RawBehaviorEventItem | null>(null);
+
+  const rawEventsQuery = useQuery({
+    queryKey: ['admin-raw-events', rawSearch, rawCategory, rawDeviceClass, rawPlatform, rawPage],
+    queryFn: () =>
+      adminApi.getRawBehaviorEvents({
+        q: rawSearch.trim() || undefined,
+        category: rawCategory === 'ALL' ? undefined : rawCategory,
+        device_class: rawDeviceClass === 'ALL' ? undefined : rawDeviceClass,
+        platform: rawPlatform === 'ALL' ? undefined : rawPlatform,
+        page: rawPage,
+        per_page: 25,
+      }),
+    enabled: mainTab === 'telemetry',
+    refetchInterval: 8000,
+  });
+
+  const deviceStatsQuery = useQuery({
+    queryKey: ['admin-device-stats'],
+    queryFn: () => adminApi.getDeviceEnvironmentStats(30),
+    enabled: mainTab === 'telemetry',
+    staleTime: 30_000,
+  });
+
+  const handleExportRawJson = () => {
+    const items = rawEventsQuery.data?.items ?? [];
+    const blob = new Blob([JSON.stringify(items, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `raw_telemetry_events_${Date.now()}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast('Exported raw telemetry events JSON.');
+  };
+
+  const handleExportRawCsv = () => {
+    const items = rawEventsQuery.data?.items ?? [];
+    if (items.length === 0) {
+      onToast('No telemetry events to export.', 'err');
+      return;
+    }
+    const headers = ['id', 'timestamp', 'user_id', 'username', 'session_id', 'event_name', 'category', 'screen', 'device_class', 'platform', 'duration_ms', 'properties_json'];
+    const rows = items.map((e) => [
+      e.id,
+      `"${e.created_at}"`,
+      e.user_id ?? '',
+      `"${e.username ?? ''}"`,
+      `"${e.session_id}"`,
+      `"${e.event_name}"`,
+      `"${e.category}"`,
+      `"${e.screen ?? ''}"`,
+      `"${e.device_class ?? ''}"`,
+      `"${e.platform ?? ''}"`,
+      e.duration_ms ?? 0,
+      `"${(e.properties_json ?? '').replace(/"/g, '""')}"`,
+    ]);
+    const csvContent = [headers.join(','), ...rows.map((r) => r.join(','))].join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `raw_telemetry_events_${Date.now()}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onToast('Exported raw telemetry events CSV.');
+  };
+
   return (
     <div className="space-y-6">
-      {/* Header */}
+      {/* Top Header & Sub-Navigation */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h2 className="text-xl font-bold tracking-tight">User Behavioral Analytics &amp; Intelligence</h2>
+          <h2 className="text-xl font-bold tracking-tight">User &amp; Telemetry Analytics</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
-            Inspect individual account engagement profiles, content affinities, and real-time interaction telemetry streams.
+            Analyze user engagement tiers, content affinity vectors, community ratings moderation, and live device telemetry.
           </p>
         </div>
 
-        {selectedUserId && (
+        {/* High-Level Section Switcher */}
+        <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-1 shrink-0 overflow-x-auto self-start sm:self-auto">
           <button
             type="button"
-            onClick={handleRefreshUser}
-            disabled={insightsQuery.isFetching || timelineQuery.isFetching}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold transition self-start sm:self-auto"
+            onClick={() => setMainTab('behavior')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+              mainTab === 'behavior'
+                ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
           >
-            <IconRefresh
-              className={`h-3.5 w-3.5 ${
-                insightsQuery.isFetching || timelineQuery.isFetching ? 'animate-spin text-orange-500' : 'text-slate-400'
-              }`}
-            />
-            <span>Refresh Telemetry</span>
+            <IconTarget className="h-3.5 w-3.5" />
+            <span>Behavioral Profiles</span>
           </button>
-        )}
+
+          <button
+            type="button"
+            onClick={() => setMainTab('ratings')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+              mainTab === 'ratings'
+                ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <IconBookmarkRibbon className="h-3.5 w-3.5" />
+            <span>Ratings &amp; Reviews</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setMainTab('telemetry')}
+            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-xs font-semibold transition ${
+              mainTab === 'telemetry'
+                ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+            }`}
+          >
+            <IconZap className="h-3.5 w-3.5" />
+            <span>Device &amp; Raw Telemetry</span>
+          </button>
+        </div>
       </div>
 
-      {/* Main Workspace: 2-Column Responsive Layout */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
-        {/* Left Column: User Directory Selector (4 cols on lg) */}
-        <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
-          <div className="flex items-center justify-between">
-            <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-              <IconUsers className="h-3.5 w-3.5 text-orange-500" />
-              Target Audience
-            </span>
-            <span className="text-[11px] font-mono text-slate-400">
-              {usersQuery.data?.total ? `${usersQuery.data.total} registered` : 'Loading...'}
-            </span>
-          </div>
+      {/* ========================================================= */}
+      {/* SECTION 1: Behavioral Profiles & User Taste Radar         */}
+      {/* ========================================================= */}
+      {mainTab === 'behavior' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start animate-tab-enter gpu-layer">
+          {/* Left Column: User Directory Selector (4 cols on lg) */}
+          <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                <IconUsers className="h-3.5 w-3.5 text-orange-500" />
+                Audience Directory
+              </span>
+              <span className="text-[11px] font-mono text-slate-400">
+                {usersQuery.data?.total ? `${usersQuery.data.total} users` : 'Loading...'}
+              </span>
+            </div>
 
-          {/* Search Input */}
-          <div className="relative">
-            <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Search username or email..."
-              className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] outline-none focus:border-orange-500 transition font-mono"
-            />
-          </div>
-
-          {/* Role Filter Pills */}
-          <div className="flex flex-wrap gap-1 text-[11px]">
-            {['', 'user', 'moderator', 'admin'].map((r) => (
-              <button
-                key={r || 'all'}
-                type="button"
-                onClick={() => {
-                  setRoleFilter(r);
-                  setPage(1);
+            {/* Search Input */}
+            <div className="relative">
+              <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={userSearch}
+                onChange={(e) => {
+                  setUserSearch(e.target.value);
+                  setUserPage(1);
                 }}
-                className={`px-2 py-0.5 rounded-md font-semibold transition ${
-                  roleFilter === r
-                    ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30'
-                    : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
-                }`}
-              >
-                {r ? r.toUpperCase() : 'ALL ROLES'}
-              </button>
-            ))}
-          </div>
+                placeholder="Search username or email..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] outline-none focus:border-orange-500 transition font-mono"
+              />
+            </div>
 
-          {/* Users Scrollable List */}
-          <div className="space-y-1 max-h-[560px] overflow-y-auto pr-1">
-            {usersQuery.isLoading ? (
-              <div className="p-8 text-center text-xs text-slate-400 space-y-2">
-                <IconRefresh className="h-4 w-4 animate-spin mx-auto text-orange-500" />
-                <span>Loading users directory...</span>
-              </div>
-            ) : usersList.length === 0 ? (
-              <div className="p-6 text-center text-xs text-slate-400">
-                No users found matching query.
-              </div>
-            ) : (
-              usersList.map((u) => {
-                const isSelected = u.id === selectedUserId;
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => setSelectedUserId(u.id)}
-                    className={`w-full text-left p-2.5 rounded-xl border transition flex items-center justify-between gap-2.5 ${
-                      isSelected
-                        ? 'border-orange-500/60 bg-orange-500/[0.08] shadow-xs'
-                        : 'border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.01] hover:border-slate-300 dark:hover:border-white/20'
-                    }`}
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-orange-500/20 to-orange-600/30 text-orange-600 dark:text-orange-400 font-bold text-xs flex items-center justify-center shrink-0 border border-orange-500/30">
-                        {u.username.slice(0, 2).toUpperCase()}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
-                            {u.username}
-                          </span>
-                          <span className="text-[10px] font-mono text-slate-400 shrink-0">
-                            #{u.id}
-                          </span>
+            {/* Role Filter Pills */}
+            <div className="flex flex-wrap gap-1 text-[11px]">
+              {['', 'user', 'moderator', 'admin'].map((r) => (
+                <button
+                  key={r || 'all'}
+                  type="button"
+                  onClick={() => {
+                    setRoleFilter(r);
+                    setUserPage(1);
+                  }}
+                  className={`px-2 py-0.5 rounded-md font-semibold transition ${
+                    roleFilter === r
+                      ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30'
+                      : 'text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5 border border-transparent'
+                  }`}
+                >
+                  {r ? r.toUpperCase() : 'ALL ROLES'}
+                </button>
+              ))}
+            </div>
+
+            {/* Users Scrollable List */}
+            <div className="space-y-1 max-h-[560px] overflow-y-auto pr-1">
+              {usersQuery.isLoading ? (
+                <div className="p-8 text-center text-xs text-slate-400 space-y-2">
+                  <IconRefresh className="h-4 w-4 animate-spin mx-auto text-orange-500" />
+                  <span>Loading user profiles...</span>
+                </div>
+              ) : usersList.length === 0 ? (
+                <div className="p-6 text-center text-xs text-slate-400">
+                  No users found matching query.
+                </div>
+              ) : (
+                usersList.map((u) => {
+                  const isSelected = u.id === selectedUserId;
+                  return (
+                    <button
+                      key={u.id}
+                      type="button"
+                      onClick={() => setSelectedUserId(u.id)}
+                      className={`w-full text-left p-2.5 rounded-xl border transition flex items-center justify-between gap-2.5 ${
+                        isSelected
+                          ? 'border-orange-500/60 bg-orange-500/[0.08] shadow-xs'
+                          : 'border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.01] hover:border-slate-300 dark:hover:border-white/20'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-orange-500/20 to-orange-600/30 text-orange-600 dark:text-orange-400 font-bold text-xs flex items-center justify-center shrink-0 border border-orange-500/30">
+                          {u.username.slice(0, 2).toUpperCase()}
                         </div>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                          {u.email}
-                        </p>
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                              {u.username}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                              #{u.id}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                            {u.email}
+                          </p>
+                        </div>
                       </div>
-                    </div>
 
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300">
-                        {u.role}
-                      </span>
-                      {isSelected && (
-                        <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
-                      )}
-                    </div>
+                      <div className="flex flex-col items-end gap-1 shrink-0">
+                        <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300">
+                          {u.role}
+                        </span>
+                        {isSelected && (
+                          <span className="h-1.5 w-1.5 rounded-full bg-orange-500" />
+                        )}
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Pagination */}
+            {usersQuery.data && usersQuery.data.total_pages > 1 && (
+              <div className="pt-2 border-t border-slate-200 dark:border-white/10 flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  Page {usersQuery.data.page} of {usersQuery.data.total_pages}
+                </span>
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    disabled={userPage <= 1}
+                    onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                    className="p-1 rounded border border-slate-200 dark:border-white/10 disabled:opacity-30 hover:bg-slate-50 dark:hover:bg-white/5"
+                  >
+                    <IconChevronLeft className="h-3.5 w-3.5" />
                   </button>
-                );
-              })
+                  <button
+                    type="button"
+                    disabled={userPage >= usersQuery.data.total_pages}
+                    onClick={() => setUserPage((p) => p + 1)}
+                    className="p-1 rounded border border-slate-200 dark:border-white/10 disabled:opacity-30 hover:bg-slate-50 dark:hover:bg-white/5"
+                  >
+                    <IconChevronRight className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              </div>
             )}
           </div>
 
-          {/* Pagination */}
-          {usersQuery.data && usersQuery.data.total_pages > 1 && (
-            <div className="pt-2 border-t border-slate-200 dark:border-white/10 flex items-center justify-between text-xs text-slate-400">
-              <span>
-                Page {usersQuery.data.page} of {usersQuery.data.total_pages}
-              </span>
-              <div className="flex gap-1">
-                <button
-                  type="button"
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="p-1 rounded border border-slate-200 dark:border-white/10 disabled:opacity-30 hover:bg-slate-50 dark:hover:bg-white/5"
-                >
-                  <IconChevronLeft className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  disabled={page >= usersQuery.data.total_pages}
-                  onClick={() => setPage((p) => p + 1)}
-                  className="p-1 rounded border border-slate-200 dark:border-white/10 disabled:opacity-30 hover:bg-slate-50 dark:hover:bg-white/5"
-                >
-                  <IconChevronRight className="h-3.5 w-3.5" />
-                </button>
+          {/* Right Column: Telemetry & Insights for Selected User (8 cols on lg) */}
+          <div className="lg:col-span-8 space-y-4">
+            {!selectedUserId ? (
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-12 text-center text-slate-400">
+                <IconTarget className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
+                <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  No User Selected
+                </h3>
+                <p className="text-xs max-w-sm mx-auto">
+                  Select a user from the directory on the left to inspect their calibrated engagement profile and activity stream.
+                </p>
               </div>
-            </div>
-          )}
-        </div>
-
-        {/* Right Column: Telemetry & Insights for Selected User (8 cols on lg) */}
-        <div className="lg:col-span-8 space-y-4">
-          {!selectedUserId ? (
-            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-12 text-center text-slate-400">
-              <IconTarget className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
-              <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                No User Selected
-              </h3>
-              <p className="text-xs max-w-sm mx-auto">
-                Select a user from the directory on the left to inspect their calibrated engagement profile and activity stream.
-              </p>
-            </div>
-          ) : (
-            <>
-              {/* Selected User Hero Strip */}
-              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                <div className="flex items-center gap-3">
-                  <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 text-white font-bold text-base flex items-center justify-center shrink-0 shadow-xs shadow-orange-500/25">
-                    {(insights?.username || selectedUser?.username || 'U').slice(0, 2).toUpperCase()}
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                        {insights?.username || selectedUser?.username || `User #${selectedUserId}`}
-                      </h3>
-                      <span className="font-mono text-[10px] text-slate-400 bg-slate-100 dark:bg-white/5 px-1.5 py-0.5 rounded">
-                        #{selectedUserId}
-                      </span>
-                      <span
-                        className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${getTierBadgeStyle(
-                          insights?.lifecycle_tier
-                        )}`}
-                      >
-                        {insights?.lifecycle_tier || 'New User'}
-                      </span>
+            ) : (
+              <>
+                {/* Selected User Hero Strip */}
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 text-white font-bold text-base flex items-center justify-center shrink-0 shadow-xs shadow-orange-500/25">
+                      {(insights?.username || selectedUser?.username || 'U').slice(0, 2).toUpperCase()}
                     </div>
-                    <p className="text-xs text-slate-500 dark:text-slate-400">
-                      {insights?.email || selectedUser?.email || 'Registered account'}
-                    </p>
-                  </div>
-                </div>
-
-                {/* Sub-Nav Pills */}
-                <div className="inline-flex rounded-lg border border-slate-200 dark:border-white/10 p-0.5 bg-slate-50 dark:bg-white/[0.03] self-start sm:self-auto">
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('profile')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                      activeSubTab === 'profile'
-                        ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    Taste &amp; Behavioral Profile
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setActiveSubTab('timeline')}
-                    className={`px-3 py-1.5 rounded-md text-xs font-semibold transition ${
-                      activeSubTab === 'timeline'
-                        ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
-                        : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                    }`}
-                  >
-                    Activity Timeline ({rawEvents.length})
-                  </button>
-                </div>
-              </div>
-
-              {/* View 1: Taste & Behavioral Profile */}
-              {activeSubTab === 'profile' && (
-                <div className="space-y-4 animate-tab-enter gpu-layer">
-                  {insightsQuery.isLoading ? (
-                    <div className="p-12 text-center text-xs text-slate-400">
-                      <IconRefresh className="h-5 w-5 animate-spin mx-auto text-orange-500 mb-2" />
-                      Loading behavioral profile...
-                    </div>
-                  ) : (
-                    <>
-                      {/* Metric Summary Cards */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
-                            <IconClock className="h-3.5 w-3.5 text-orange-500" />
-                            <span>Watch Dwell</span>
-                          </div>
-                          <div className="text-lg font-bold text-slate-900 dark:text-slate-100 font-mono">
-                            {(insights?.total_dwell_minutes ?? 0).toLocaleString()}m
-                          </div>
-                          <p className="text-[10px] text-slate-400">Total estimated dwell</p>
-                        </div>
-
-                        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
-                            <IconTrending className="h-3.5 w-3.5 text-sky-500" />
-                            <span>Total Events</span>
-                          </div>
-                          <div className="text-lg font-bold text-slate-900 dark:text-slate-100 font-mono">
-                            {(insights?.total_events ?? 0).toLocaleString()}
-                          </div>
-                          <p className="text-[10px] text-slate-400">Recorded interactions</p>
-                        </div>
-
-                        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
-                            <IconFilm className="h-3.5 w-3.5 text-emerald-500" />
-                            <span>Device Class</span>
-                          </div>
-                          <div className="text-lg font-bold text-slate-900 dark:text-slate-100 capitalize truncate font-mono">
-                            {insights?.preferred_device || 'Desktop'}
-                          </div>
-                          <p className="text-[10px] text-slate-400">Primary client platform</p>
-                        </div>
-
-                        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
-                          <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
-                            <IconTarget className="h-3.5 w-3.5 text-amber-500" />
-                            <span>Peak Activity</span>
-                          </div>
-                          <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate mt-1">
-                            {insights?.peak_window_label || 'Variable Hours'}
-                          </div>
-                          <p className="text-[10px] text-slate-400">Highest engagement slot</p>
-                        </div>
-                      </div>
-
-                      {/* Genre Affinities Card */}
-                      <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
-                        <div className="flex items-center justify-between">
-                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                            <IconZap className="h-3.5 w-3.5 text-orange-500" />
-                            Learned Genre Affinities
-                          </h4>
-                          <span className="text-[11px] text-slate-400">Weighted by dwell time &amp; scores</span>
-                        </div>
-
-                        {(!insights?.top_genres || insights.top_genres.length === 0) ? (
-                          <p className="text-xs text-slate-400 py-4 text-center">
-                            No explicit genre affinities recorded yet. As this user interacts with titles, profile will calibrate.
-                          </p>
-                        ) : (
-                          <div className="space-y-2.5">
-                            {insights.top_genres.map((g) => (
-                              <div key={g.name} className="space-y-1">
-                                <div className="flex items-center justify-between text-xs">
-                                  <span className="font-medium text-slate-800 dark:text-slate-200">{g.name}</span>
-                                  <span className="font-mono text-slate-400 text-[11px]">
-                                    {g.share_percent}% share ({g.score} pts)
-                                  </span>
-                                </div>
-                                <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.05] overflow-hidden">
-                                  <div
-                                    className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-500"
-                                    style={{ width: `${Math.min(100, Math.max(5, g.share_percent))}%` }}
-                                  />
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Formats & Eras Grid */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        {/* Preferred Formats */}
-                        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-2.5">
-                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                            <IconFilm className="h-3.5 w-3.5 text-sky-500" />
-                            Preferred Formats
-                          </h4>
-                          {(!insights?.top_formats || insights.top_formats.length === 0) ? (
-                            <p className="text-xs text-slate-400 py-3 text-center">No format preferences recorded.</p>
-                          ) : (
-                            insights.top_formats.map((f) => (
-                              <div key={f.name} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 dark:border-white/5 last:border-0">
-                                <span className="text-slate-700 dark:text-slate-300 font-medium">{f.name}</span>
-                                <span className="font-mono text-slate-400 text-[11px]">{f.share_percent}% share</span>
-                              </div>
-                            ))
-                          )}
-                        </div>
-
-                        {/* Preferred Release Eras */}
-                        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-2.5">
-                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
-                            <IconLayers className="h-3.5 w-3.5 text-purple-500" />
-                            Release Eras
-                          </h4>
-                          {(!insights?.top_eras || insights.top_eras.length === 0) ? (
-                            <p className="text-xs text-slate-400 py-3 text-center">No era preferences recorded.</p>
-                          ) : (
-                            insights.top_eras.map((e) => (
-                              <div key={e.name} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 dark:border-white/5 last:border-0">
-                                <span className="text-slate-700 dark:text-slate-300 font-medium">{e.name}</span>
-                                <span className="font-mono text-slate-400 text-[11px]">{e.share_percent}% share</span>
-                              </div>
-                            ))
-                          )}
-                        </div>
-                      </div>
-                    </>
-                  )}
-                </div>
-              )}
-
-              {/* View 2: Chronological Activity Timeline */}
-              {activeSubTab === 'timeline' && (
-                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3 animate-tab-enter gpu-layer">
-                  {/* Timeline Filter Pills */}
-                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 pb-3">
-                    <div className="flex flex-wrap gap-1 text-[11px]">
-                      {[
-                        { id: 'ALL', label: 'All Events' },
-                        { id: 'VIEWS', label: 'Detail Views' },
-                        { id: 'SEARCHES', label: 'Queries' },
-                        { id: 'RATINGS', label: 'Ratings' },
-                        { id: 'WATCHLIST', label: 'Watchlists' },
-                        { id: 'MEDIA', label: 'Playback' },
-                      ].map((t) => (
-                        <button
-                          key={t.id}
-                          type="button"
-                          onClick={() => setTimelineFilter(t.id)}
-                          className={`px-2.5 py-1 rounded-md font-semibold transition ${
-                            timelineFilter === t.id
-                              ? 'bg-orange-500 text-white shadow-xs'
-                              : 'border border-slate-200 dark:border-white/10 text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
-                          }`}
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                          {insights?.username || selectedUser?.username || `User #${selectedUserId}`}
+                        </h3>
+                        <span className="font-mono text-[10px] text-slate-400 bg-slate-100 dark:bg-white/5 px-1.5 py-0.5 rounded">
+                          #{selectedUserId}
+                        </span>
+                        <span
+                          className={`rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${getTierBadgeStyle(
+                            insights?.lifecycle_tier
+                          )}`}
                         >
-                          {t.label}
-                        </button>
-                      ))}
+                          {insights?.lifecycle_tier || 'New User'}
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-500 dark:text-slate-400">
+                        {insights?.email || selectedUser?.email || 'Registered account'}
+                      </p>
                     </div>
-
-                    <span className="text-[11px] font-mono text-slate-400">
-                      Showing {filteredEvents.length} entries
-                    </span>
                   </div>
 
-                  {/* Timeline Events List */}
-                  <div className="space-y-2 max-h-[560px] overflow-y-auto pr-1">
-                    {timelineQuery.isLoading ? (
-                      <div className="p-8 text-center text-xs text-slate-400">
+                  <div className="flex items-center gap-2 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={handleRefreshUser}
+                      disabled={insightsQuery.isFetching || timelineQuery.isFetching}
+                      className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 transition"
+                      title="Refresh user telemetry"
+                    >
+                      <IconRefresh
+                        className={`h-3.5 w-3.5 ${
+                          insightsQuery.isFetching || timelineQuery.isFetching ? 'animate-spin text-orange-500' : ''
+                        }`}
+                      />
+                    </button>
+
+                    <div className="inline-flex rounded-lg border border-slate-200 dark:border-white/10 p-0.5 bg-slate-50 dark:bg-white/[0.03]">
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubTab('profile')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                          activeSubTab === 'profile'
+                            ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        Taste &amp; Profile
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setActiveSubTab('timeline')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                          activeSubTab === 'timeline'
+                            ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        Timeline ({rawEvents.length})
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {/* SubTab 1: Taste & Behavioral Profile */}
+                {activeSubTab === 'profile' && (
+                  <div className="space-y-4 animate-tab-enter gpu-layer">
+                    {insightsQuery.isLoading ? (
+                      <div className="p-12 text-center text-xs text-slate-400">
                         <IconRefresh className="h-5 w-5 animate-spin mx-auto text-orange-500 mb-2" />
-                        Loading activity timeline...
-                      </div>
-                    ) : filteredEvents.length === 0 ? (
-                      <div className="p-8 text-center text-xs text-slate-400">
-                        No activity recorded matching current filter.
+                        Loading behavioral profile...
                       </div>
                     ) : (
-                      filteredEvents.map((ev) => {
-                        const isSearch = ev.event_name.toLowerCase().includes('search');
-                        const isRating = ev.event_name.toLowerCase().includes('rating');
-                        const isWatchlist = ev.event_name.toLowerCase().includes('watchlist');
-
-                        return (
-                          <div
-                            key={ev.id}
-                            className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.01] hover:bg-slate-100/50 dark:hover:bg-white/[0.03] transition flex items-start gap-3 text-xs"
-                          >
-                            <div className="mt-0.5 p-1.5 rounded-lg bg-orange-500/10 text-orange-500 shrink-0">
-                              {isSearch ? (
-                                <IconSearchMinimal className="h-3.5 w-3.5" />
-                              ) : isRating ? (
-                                <IconBookmarkRibbon className="h-3.5 w-3.5 text-amber-500" />
-                              ) : isWatchlist ? (
-                                <IconBookmarkRibbon className="h-3.5 w-3.5 text-orange-500" />
-                              ) : (
-                                <IconFilm className="h-3.5 w-3.5 text-sky-500" />
-                              )}
+                      <>
+                        {/* Metric Summary Cards */}
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
+                            <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
+                              <IconClock className="h-3.5 w-3.5 text-orange-500" />
+                              <span>Watch Dwell</span>
                             </div>
-
-                            <div className="flex-1 min-w-0">
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                                  {ev.event_name.replace(/_/g, ' ')}
-                                </span>
-                                <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                                  {new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                                </span>
-                              </div>
-
-                              {ev.anime_title && (
-                                <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
-                                  <IconFilm className="h-3 w-3 text-orange-500 shrink-0" />
-                                  <span className="truncate">{ev.anime_title}</span>
-                                </div>
-                              )}
-
-                              <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400 mt-1">
-                                {ev.category && <span className="rounded bg-slate-200/80 dark:bg-white/[0.05] px-1.5 py-0.5 font-mono">{ev.category}</span>}
-                                {ev.screen && <span className="rounded bg-slate-200/80 dark:bg-white/[0.05] px-1.5 py-0.5">{ev.screen}</span>}
-                                {ev.duration_ms && (
-                                  <span className="text-sky-500 font-mono font-medium">
-                                    {(ev.duration_ms / 1000).toFixed(1)}s dwell
-                                  </span>
-                                )}
-                                {ev.device_class && <span>{ev.device_class}</span>}
-                                <span>{new Date(ev.created_at).toLocaleDateString()}</span>
-                              </div>
-
-                              {ev.properties_json && (
-                                <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 font-mono truncate">
-                                  {ev.properties_json}
-                                </p>
-                              )}
+                            <div className="text-lg font-bold text-slate-900 dark:text-slate-100 font-mono">
+                              {(insights?.total_dwell_minutes ?? 0).toLocaleString()}m
                             </div>
+                            <p className="text-[10px] text-slate-400">Total estimated dwell</p>
                           </div>
-                        );
-                      })
+
+                          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
+                            <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
+                              <IconTrending className="h-3.5 w-3.5 text-sky-500" />
+                              <span>Total Events</span>
+                            </div>
+                            <div className="text-lg font-bold text-slate-900 dark:text-slate-100 font-mono">
+                              {(insights?.total_events ?? 0).toLocaleString()}
+                            </div>
+                            <p className="text-[10px] text-slate-400">Recorded interactions</p>
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
+                            <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
+                              <IconFilm className="h-3.5 w-3.5 text-emerald-500" />
+                              <span>Device Class</span>
+                            </div>
+                            <div className="text-lg font-bold text-slate-900 dark:text-slate-100 capitalize truncate font-mono">
+                              {insights?.preferred_device || 'Desktop'}
+                            </div>
+                            <p className="text-[10px] text-slate-400">Primary client platform</p>
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
+                            <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
+                              <IconTarget className="h-3.5 w-3.5 text-amber-500" />
+                              <span>Peak Activity</span>
+                            </div>
+                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate mt-1">
+                              {insights?.peak_window_label || 'Variable Hours'}
+                            </div>
+                            <p className="text-[10px] text-slate-400">Highest engagement slot</p>
+                          </div>
+                        </div>
+
+                        {/* Genre Affinities Card */}
+                        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+                          <div className="flex items-center justify-between">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                              <IconZap className="h-3.5 w-3.5 text-orange-500" />
+                              Learned Genre Affinities
+                            </h4>
+                            <span className="text-[11px] text-slate-400">Weighted by dwell time &amp; scores</span>
+                          </div>
+
+                          {(!insights?.top_genres || insights.top_genres.length === 0) ? (
+                            <p className="text-xs text-slate-400 py-4 text-center">
+                              No explicit genre affinities recorded yet. As this user interacts with titles, profile will calibrate.
+                            </p>
+                          ) : (
+                            <div className="space-y-2.5">
+                              {insights.top_genres.map((g) => (
+                                <div key={g.name} className="space-y-1">
+                                  <div className="flex items-center justify-between text-xs">
+                                    <span className="font-medium text-slate-800 dark:text-slate-200">{g.name}</span>
+                                    <span className="font-mono text-slate-400 text-[11px]">
+                                      {g.share_percent}% share ({g.score} pts)
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.05] overflow-hidden">
+                                    <div
+                                      className="h-full rounded-full bg-gradient-to-r from-orange-500 to-amber-500"
+                                      style={{ width: `${Math.min(100, Math.max(5, g.share_percent))}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+
+                        {/* Formats & Eras Grid */}
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-2.5">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                              <IconFilm className="h-3.5 w-3.5 text-sky-500" />
+                              Preferred Formats
+                            </h4>
+                            {(!insights?.top_formats || insights.top_formats.length === 0) ? (
+                              <p className="text-xs text-slate-400 py-3 text-center">No format preferences recorded.</p>
+                            ) : (
+                              insights.top_formats.map((f) => (
+                                <div key={f.name} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 dark:border-white/5 last:border-0">
+                                  <span className="text-slate-700 dark:text-slate-300 font-medium">{f.name}</span>
+                                  <span className="font-mono text-slate-400 text-[11px]">{f.share_percent}% share</span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+
+                          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-2.5">
+                            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                              <IconLayers className="h-3.5 w-3.5 text-purple-500" />
+                              Release Eras
+                            </h4>
+                            {(!insights?.top_eras || insights.top_eras.length === 0) ? (
+                              <p className="text-xs text-slate-400 py-3 text-center">No era preferences recorded.</p>
+                            ) : (
+                              insights.top_eras.map((e) => (
+                                <div key={e.name} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 dark:border-white/5 last:border-0">
+                                  <span className="text-slate-700 dark:text-slate-300 font-medium">{e.name}</span>
+                                  <span className="font-mono text-slate-400 text-[11px]">{e.share_percent}% share</span>
+                                </div>
+                              ))
+                            )}
+                          </div>
+                        </div>
+                      </>
                     )}
                   </div>
+                )}
+
+                {/* SubTab 2: Chronological Activity Timeline */}
+                {activeSubTab === 'timeline' && (
+                  <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3 animate-tab-enter gpu-layer">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 pb-3">
+                      <div className="flex flex-wrap gap-1 text-[11px]">
+                        {[
+                          { id: 'ALL', label: 'All Events' },
+                          { id: 'VIEWS', label: 'Detail Views' },
+                          { id: 'SEARCHES', label: 'Queries' },
+                          { id: 'RATINGS', label: 'Ratings' },
+                          { id: 'WATCHLIST', label: 'Watchlists' },
+                          { id: 'MEDIA', label: 'Playback' },
+                        ].map((t) => (
+                          <button
+                            key={t.id}
+                            type="button"
+                            onClick={() => setTimelineFilter(t.id)}
+                            className={`px-2.5 py-1 rounded-md font-semibold transition ${
+                              timelineFilter === t.id
+                                ? 'bg-orange-500 text-white shadow-xs'
+                                : 'border border-slate-200 dark:border-white/10 text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
+                            }`}
+                          >
+                            {t.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <span className="text-[11px] font-mono text-slate-400">
+                        Showing {filteredEvents.length} entries
+                      </span>
+                    </div>
+
+                    <div className="space-y-2 max-h-[560px] overflow-y-auto pr-1">
+                      {timelineQuery.isLoading ? (
+                        <div className="p-8 text-center text-xs text-slate-400">
+                          <IconRefresh className="h-5 w-5 animate-spin mx-auto text-orange-500 mb-2" />
+                          Loading activity timeline...
+                        </div>
+                      ) : filteredEvents.length === 0 ? (
+                        <div className="p-8 text-center text-xs text-slate-400">
+                          No activity recorded matching current filter.
+                        </div>
+                      ) : (
+                        filteredEvents.map((ev) => {
+                          const isSearch = ev.event_name.toLowerCase().includes('search');
+                          const isRating = ev.event_name.toLowerCase().includes('rating');
+                          const isWatchlist = ev.event_name.toLowerCase().includes('watchlist');
+
+                          return (
+                            <div
+                              key={ev.id}
+                              className="p-3 rounded-xl border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.01] hover:bg-slate-100/50 dark:hover:bg-white/[0.03] transition flex items-start gap-3 text-xs"
+                            >
+                              <div className="mt-0.5 p-1.5 rounded-lg bg-orange-500/10 text-orange-500 shrink-0">
+                                {isSearch ? (
+                                  <IconSearchMinimal className="h-3.5 w-3.5" />
+                                ) : isRating ? (
+                                  <IconBookmarkRibbon className="h-3.5 w-3.5 text-amber-500" />
+                                ) : isWatchlist ? (
+                                  <IconBookmarkRibbon className="h-3.5 w-3.5 text-orange-500" />
+                                ) : (
+                                  <IconFilm className="h-3.5 w-3.5 text-sky-500" />
+                                )}
+                              </div>
+
+                              <div className="flex-1 min-w-0">
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                    {ev.event_name.replace(/_/g, ' ')}
+                                  </span>
+                                  <span className="text-[11px] font-mono text-slate-400 shrink-0">
+                                    {new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                  </span>
+                                </div>
+
+                                {ev.anime_title && (
+                                  <div className="flex items-center gap-1.5 font-semibold text-slate-800 dark:text-slate-200 mt-0.5">
+                                    <IconFilm className="h-3 w-3 text-orange-500 shrink-0" />
+                                    <span className="truncate">{ev.anime_title}</span>
+                                  </div>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400 mt-1">
+                                  {ev.category && <span className="rounded bg-slate-200/80 dark:bg-white/[0.05] px-1.5 py-0.5 font-mono">{ev.category}</span>}
+                                  {ev.screen && <span className="rounded bg-slate-200/80 dark:bg-white/[0.05] px-1.5 py-0.5">{ev.screen}</span>}
+                                  {ev.duration_ms && (
+                                    <span className="text-sky-500 font-mono font-medium">
+                                      {(ev.duration_ms / 1000).toFixed(1)}s dwell
+                                    </span>
+                                  )}
+                                  {ev.device_class && <span>{ev.device_class}</span>}
+                                  <span>{new Date(ev.created_at).toLocaleDateString()}</span>
+                                </div>
+
+                                {ev.properties_json && (
+                                  <p className="text-[10px] text-slate-400 dark:text-slate-500 mt-1 font-mono truncate">
+                                    {ev.properties_json}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* SECTION 2: Community Ratings Feed & Moderation Suite      */}
+      {/* ========================================================= */}
+      {mainTab === 'ratings' && (
+        <div className="space-y-4 animate-tab-enter gpu-layer">
+          {/* Rating KPIs & Score Distribution Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total User Ratings</span>
+              <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono mt-0.5">
+                {scoreStats.count.toLocaleString()}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">Community scores recorded</p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Average Community Score</span>
+              <div className="text-2xl font-bold text-orange-500 font-mono mt-0.5">
+                {scoreStats.avg} <span className="text-xs text-slate-400 font-normal">/ 10.0</span>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-0.5">Calibrated mean satisfaction</p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs flex flex-col justify-between">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Score Histogram (1-10)</span>
+              <div className="flex items-end gap-1 h-8 pt-1">
+                {scoreStats.buckets.map((cnt, idx) => {
+                  const maxCnt = Math.max(1, ...scoreStats.buckets);
+                  const heightPct = Math.max(10, Math.round((cnt / maxCnt) * 100));
+                  return (
+                    <div key={idx} className="flex-1 flex flex-col items-center gap-0.5" title={`Score ${idx + 1}: ${cnt} ratings`}>
+                      <div
+                        className="w-full rounded-xs bg-orange-500/80 hover:bg-orange-400 transition"
+                        style={{ height: `${heightPct}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="flex justify-between text-[9px] text-slate-400 font-mono mt-1">
+                <span>1</span>
+                <span>5</span>
+                <span>10</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Search & Actions Bar */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 shadow-xs">
+            <div className="relative flex-1 max-w-sm">
+              <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+              <input
+                type="text"
+                value={ratingSearch}
+                onChange={(e) => {
+                  setRatingSearch(e.target.value);
+                  setRatingPage(1);
+                }}
+                placeholder="Filter by anime title or username..."
+                className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] outline-none focus:border-orange-500 transition font-mono"
+              />
+            </div>
+
+            <div className="text-xs text-slate-400 flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => ratingsQuery.refetch()}
+                disabled={ratingsQuery.isFetching}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 transition"
+              >
+                <IconRefresh className={`h-3.5 w-3.5 ${ratingsQuery.isFetching ? 'animate-spin text-orange-500' : ''}`} />
+                <span>Refresh Feed</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Bulk Action Bar */}
+          <BulkActionBar
+            selectedCount={selectedRatingIds.size}
+            entityLabel="community rating(s)"
+            onClear={() => setSelectedRatingIds(new Set())}
+            onBulkDelete={() => bulkDeleteRatingsMut.mutate(Array.from(selectedRatingIds))}
+            isDeleting={bulkDeleteRatingsMut.isPending}
+          />
+
+          {/* Ratings Table */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] overflow-hidden shadow-xs">
+            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Community ratings table">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="px-4 py-3 w-8">
+                      <input
+                        type="checkbox"
+                        checked={allRatingsSelected}
+                        onChange={() => {
+                          setSelectedRatingIds((prev) => {
+                            const next = new Set(prev);
+                            if (allRatingsSelected) pageRatingIds.forEach((id) => next.delete(id));
+                            else pageRatingIds.forEach((id) => next.add(id));
+                            return next;
+                          });
+                        }}
+                        aria-label="Select all ratings"
+                        className="h-3.5 w-3.5 rounded accent-orange-600 cursor-pointer"
+                      />
+                    </th>
+                    <th className="px-4 py-3">User</th>
+                    <th className="px-4 py-3">Anime Title</th>
+                    <th className="px-4 py-3">Score</th>
+                    <th className="px-4 py-3">Submitted</th>
+                    <th className="px-4 py-3 text-right">Moderation</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {ratingsQuery.isError ? (
+                    <tr>
+                      <td colSpan={6} className="p-6">
+                        <ErrorStateCard
+                          title="Failed to Load Ratings Feed"
+                          message="Unable to retrieve user ratings and community reviews from the database."
+                          onRetry={() => ratingsQuery.refetch()}
+                        />
+                      </td>
+                    </tr>
+                  ) : ratingsQuery.isLoading ? (
+                    <tr>
+                      <td colSpan={6} className="py-12 text-center text-xs text-slate-400">
+                        <IconRefresh className="h-5 w-5 animate-spin mx-auto text-orange-500 mb-2" />
+                        Loading ratings stream...
+                      </td>
+                    </tr>
+                  ) : (ratingsQuery.data?.items?.length ?? 0) === 0 ? (
+                    <tr>
+                      <td colSpan={6} className="p-6">
+                        <EmptyState
+                          icon={IconBookmarkRibbon}
+                          title="No Ratings Recorded"
+                          description={
+                            ratingSearch
+                              ? `No community ratings match query "${ratingSearch}".`
+                              : 'No user ratings recorded yet.'
+                          }
+                          action={{
+                            label: 'Clear Search',
+                            onClick: () => {
+                              setRatingSearch('');
+                              setRatingPage(1);
+                            },
+                          }}
+                        />
+                      </td>
+                    </tr>
+                  ) : (
+                    ratingsQuery.data?.items.map((r) => {
+                      const scoreVal = r.rating ?? 0;
+                      return (
+                        <tr key={r.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02] transition">
+                          <td className="px-4 py-3">
+                            <input
+                              type="checkbox"
+                              checked={selectedRatingIds.has(r.id)}
+                              onChange={() =>
+                                setSelectedRatingIds((prev) => {
+                                  const next = new Set(prev);
+                                  if (next.has(r.id)) next.delete(r.id);
+                                  else next.add(r.id);
+                                  return next;
+                                })
+                              }
+                              aria-label={`Select rating ${r.id}`}
+                              className="h-3.5 w-3.5 rounded accent-orange-600 cursor-pointer"
+                            />
+                          </td>
+                          <td className="px-4 py-3">
+                            <div className="font-semibold text-slate-900 dark:text-slate-100">{r.username}</div>
+                            {r.user_email && (
+                              <div className="text-[11px] text-slate-400 truncate max-w-xs">{r.user_email}</div>
+                            )}
+                          </td>
+                          <td className="px-4 py-3 font-semibold text-slate-900 dark:text-slate-100">
+                            {r.anime_title} <span className="text-slate-400 font-mono text-[11px] font-normal">(#{r.anime_id})</span>
+                          </td>
+                          <td className="px-4 py-3">
+                            <span className="inline-flex items-center px-2 py-0.5 rounded font-mono text-xs font-bold bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30">
+                              {scoreVal}/10
+                            </span>
+                          </td>
+                          <td className="px-4 py-3 text-slate-400 font-mono text-[11px] whitespace-nowrap">
+                            {new Date(r.created_at).toLocaleString()}
+                          </td>
+                          <td className="px-4 py-3 text-right">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (window.confirm(`Delete rating by ${r.username}?`)) {
+                                  deleteRatingMut.mutate(r.id);
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded-lg border border-rose-500/30 text-rose-500 hover:bg-rose-500/10 px-2.5 py-1 text-xs font-medium transition"
+                            >
+                              <IconTrash className="h-3 w-3" />
+                              <span>Delete</span>
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {ratingsQuery.data && (
+              <div className="border-t border-slate-200 dark:border-white/10 px-4 py-2.5 flex items-center justify-between text-xs text-slate-400">
+                <span>
+                  Page {ratingsQuery.data.page} of {ratingsQuery.data.total_pages} ({ratingsQuery.data.total} ratings)
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={ratingPage <= 1}
+                    onClick={() => setRatingPage((p) => p - 1)}
+                    className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-white/5 transition"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ratingPage >= ratingsQuery.data.total_pages}
+                    onClick={() => setRatingPage((p) => p + 1)}
+                    className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-white/5 transition"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================= */}
+      {/* SECTION 3: Device & Raw Telemetry Explorer                */}
+      {/* ========================================================= */}
+      {mainTab === 'telemetry' && (
+        <div className="space-y-5 animate-tab-enter gpu-layer">
+          {/* Graphical Summary Cards: Hardware & Environments */}
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {/* 1. Device Class Breakdown */}
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <IconFilm className="h-3.5 w-3.5 text-sky-500" />
+                  Device Class Distribution
+                </span>
+                <span className="text-[10px] font-mono text-slate-400">
+                  {deviceStatsQuery.data?.total_events_sample ?? 0} sample events
+                </span>
+              </div>
+
+              {deviceStatsQuery.isLoading ? (
+                <div className="py-6 text-center text-xs text-slate-400">Loading device stats...</div>
+              ) : (
+                <div className="space-y-2">
+                  {Object.entries(deviceStatsQuery.data?.device_breakdown ?? {}).map(([dev, count]) => {
+                    const total = Math.max(1, deviceStatsQuery.data?.total_events_sample ?? 1);
+                    const pct = Math.round((count / total) * 100);
+                    return (
+                      <div key={dev} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-semibold capitalize text-slate-800 dark:text-slate-200">{dev}</span>
+                          <span className="font-mono text-slate-400 text-[11px]">{count} ({pct}%)</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.05] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-sky-500 to-blue-500"
+                            style={{ width: `${Math.min(100, Math.max(4, pct))}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
-            </>
+            </div>
+
+            {/* 2. Platform / OS Breakdown */}
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <IconLayers className="h-3.5 w-3.5 text-purple-500" />
+                  Client OS &amp; Platforms
+                </span>
+                <span className="text-[10px] text-slate-400">Active environments</span>
+              </div>
+
+              {deviceStatsQuery.isLoading ? (
+                <div className="py-6 text-center text-xs text-slate-400">Loading platform stats...</div>
+              ) : (
+                <div className="space-y-2">
+                  {Object.entries(deviceStatsQuery.data?.platform_breakdown ?? {}).map(([plat, count]) => {
+                    const total = Math.max(1, deviceStatsQuery.data?.total_events_sample ?? 1);
+                    const pct = Math.round((count / total) * 100);
+                    return (
+                      <div key={plat} className="space-y-1">
+                        <div className="flex justify-between text-xs">
+                          <span className="font-semibold capitalize text-slate-800 dark:text-slate-200">{plat}</span>
+                          <span className="font-mono text-slate-400 text-[11px]">{count} ({pct}%)</span>
+                        </div>
+                        <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.05] overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-gradient-to-r from-purple-500 to-indigo-500"
+                            style={{ width: `${Math.min(100, Math.max(4, pct))}%` }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* 3. 24-Hour Peak Activity Heatmap */}
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs flex flex-col justify-between space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                  <IconClock className="h-3.5 w-3.5 text-amber-500" />
+                  24-Hour Peak Heatmap (UTC)
+                </span>
+                <span className="text-[10px] text-slate-400">Hourly volume</span>
+              </div>
+
+              <div className="flex items-end gap-1 h-14 pt-2">
+                {Array.from({ length: 24 }).map((_, hr) => {
+                  const counts = deviceStatsQuery.data?.hourly_distribution ?? {};
+                  const count = counts[String(hr)] ?? 0;
+                  const maxVal = Math.max(1, ...Object.values(counts));
+                  const heightPct = Math.max(8, Math.round((count / maxVal) * 100));
+                  return (
+                    <div
+                      key={hr}
+                      className="flex-1 flex flex-col items-center gap-0.5 group relative"
+                      title={`${hr}:00 UTC - ${count} events`}
+                    >
+                      <div
+                        className="w-full rounded-xs bg-amber-500/80 hover:bg-amber-400 transition"
+                        style={{ height: `${heightPct}%` }}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="flex justify-between text-[9px] font-mono text-slate-400 border-t border-slate-100 dark:border-white/5 pt-1.5">
+                <span>00:00</span>
+                <span>06:00</span>
+                <span>12:00</span>
+                <span>18:00</span>
+                <span>23:00</span>
+              </div>
+            </div>
+          </div>
+
+          {/* Raw Telemetry Event Stream Filter Bar */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <span className="text-xs font-bold uppercase tracking-wider text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                  <IconTable className="h-4 w-4 text-orange-500" />
+                  Raw Telemetry Event Stream
+                </span>
+                <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              </div>
+
+              {/* Export Triggers */}
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleExportRawCsv}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold transition"
+                >
+                  <IconDownload className="h-3.5 w-3.5" />
+                  <span>Export CSV</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportRawJson}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold transition"
+                >
+                  <IconDownload className="h-3.5 w-3.5" />
+                  <span>Export JSON</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => rawEventsQuery.refetch()}
+                  disabled={rawEventsQuery.isFetching}
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 transition"
+                >
+                  <IconRefresh className={`h-3.5 w-3.5 ${rawEventsQuery.isFetching ? 'animate-spin text-orange-500' : 'text-slate-400'}`} />
+                </button>
+              </div>
+            </div>
+
+            {/* Filter Pills & Keyword Search */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
+              <div className="sm:col-span-6 relative">
+                <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  value={rawSearch}
+                  onChange={(e) => {
+                    setRawSearch(e.target.value);
+                    setRawPage(1);
+                  }}
+                  placeholder="Filter by event name, username, session ID, or JSON payload keywords..."
+                  className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] outline-none focus:border-orange-500 font-mono"
+                />
+              </div>
+
+              {/* Category Filter */}
+              <div className="sm:col-span-3 flex items-center gap-1 overflow-x-auto text-[11px]">
+                {['ALL', 'discovery', 'search', 'navigation', 'engagement'].map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setRawCategory(cat);
+                      setRawPage(1);
+                    }}
+                    className={`px-2 py-1 rounded-md font-semibold transition whitespace-nowrap ${
+                      rawCategory === cat
+                        ? 'bg-orange-500 text-white'
+                        : 'border border-slate-200 dark:border-white/10 text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    {cat.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+
+              {/* Device Filter */}
+              <div className="sm:col-span-3 flex items-center justify-end gap-1 text-[11px]">
+                {['ALL', 'mobile', 'desktop'].map((dev) => (
+                  <button
+                    key={dev}
+                    type="button"
+                    onClick={() => {
+                      setRawDeviceClass(dev);
+                      setRawPage(1);
+                    }}
+                    className={`px-2 py-1 rounded-md font-semibold transition whitespace-nowrap ${
+                      rawDeviceClass === dev
+                        ? 'bg-slate-800 dark:bg-white text-white dark:text-slate-900'
+                        : 'border border-slate-200 dark:border-white/10 text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    {dev.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Raw Telemetry Table */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] overflow-hidden shadow-xs">
+            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="Raw telemetry table">
+              <table className="w-full text-left border-collapse text-xs font-mono">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] text-[11px] font-semibold uppercase tracking-wider text-slate-500 font-sans">
+                    <th className="px-4 py-2.5">Time</th>
+                    <th className="px-4 py-2.5">Actor / Session</th>
+                    <th className="px-4 py-2.5">Event Name</th>
+                    <th className="px-4 py-2.5">Category</th>
+                    <th className="px-4 py-2.5">Screen</th>
+                    <th className="px-4 py-2.5">Hardware / OS</th>
+                    <th className="px-4 py-2.5">Dwell</th>
+                    <th className="px-4 py-2.5 text-right">Payload</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {rawEventsQuery.isLoading ? (
+                    <tr>
+                      <td colSpan={8} className="py-12 text-center text-xs text-slate-400 font-sans">
+                        <IconRefresh className="h-5 w-5 animate-spin mx-auto text-orange-500 mb-2" />
+                        Streaming telemetry events...
+                      </td>
+                    </tr>
+                  ) : (rawEventsQuery.data?.items?.length ?? 0) === 0 ? (
+                    <tr>
+                      <td colSpan={8} className="p-8 text-center text-xs text-slate-400 font-sans">
+                        No telemetry events match query or filters.
+                      </td>
+                    </tr>
+                  ) : (
+                    rawEventsQuery.data?.items.map((e) => (
+                      <tr key={e.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02] transition">
+                        <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap text-[11px]">
+                          {new Date(e.created_at).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                            second: '2-digit',
+                          })}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          {e.username ? (
+                            <span className="font-bold text-orange-600 dark:text-orange-400 font-sans">
+                              {e.username}
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[11px]">Guest #{e.session_id.slice(-6)}</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 font-bold text-slate-900 dark:text-slate-100">
+                          {e.event_name}
+                        </td>
+                        <td className="px-4 py-2.5">
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300 text-[10px] font-sans font-semibold">
+                            {e.category}
+                          </span>
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400 text-[11px]">
+                          {e.screen || '—'}
+                        </td>
+                        <td className="px-4 py-2.5 text-slate-400 text-[11px]">
+                          {e.device_class || 'unknown'} · {e.platform || 'web'}
+                        </td>
+                        <td className="px-4 py-2.5 font-sans">
+                          {e.duration_ms ? (
+                            <span className="text-sky-500 font-medium text-[11px]">
+                              {(e.duration_ms / 1000).toFixed(1)}s
+                            </span>
+                          ) : (
+                            <span className="text-slate-400 text-[11px]">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-2.5 text-right">
+                          <button
+                            type="button"
+                            onClick={() => setInspectEventItem(e)}
+                            className="px-2 py-1 rounded bg-slate-100 dark:bg-white/10 hover:bg-orange-500 hover:text-white text-slate-600 dark:text-slate-300 text-[10px] font-sans font-semibold transition"
+                          >
+                            Inspect JSON
+                          </button>
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Raw Events Pagination */}
+            {rawEventsQuery.data && (
+              <div className="border-t border-slate-200 dark:border-white/10 px-4 py-2.5 flex items-center justify-between text-xs text-slate-400 font-sans">
+                <span>
+                  Page {rawEventsQuery.data.page} of {rawEventsQuery.data.total_pages} ({rawEventsQuery.data.total} recorded events)
+                </span>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    disabled={rawPage <= 1}
+                    onClick={() => setRawPage((p) => p - 1)}
+                    className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-white/5 transition"
+                  >
+                    Prev
+                  </button>
+                  <button
+                    type="button"
+                    disabled={rawPage >= rawEventsQuery.data.total_pages}
+                    onClick={() => setRawPage((p) => p + 1)}
+                    className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40 hover:bg-slate-50 dark:hover:bg-white/5 transition"
+                  >
+                    Next
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+
+          {/* Raw Event JSON Inspector Modal */}
+          {inspectEventItem && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-modal-backdrop gpu-layer">
+              <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] shadow-2xl overflow-hidden animate-dialog-enter">
+                <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-5 py-3.5">
+                  <div className="flex items-center gap-2 font-bold text-sm">
+                    <IconZap className="h-4 w-4 text-orange-500" />
+                    <span>Telemetry Event #{inspectEventItem.id}: {inspectEventItem.event_name}</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setInspectEventItem(null)}
+                    className="rounded-lg p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
+                  >
+                    <IconX className="h-4 w-4" />
+                  </button>
+                </div>
+
+                <div className="p-5 space-y-4 max-h-[70vh] overflow-y-auto text-xs">
+                  {/* Metadata Chips */}
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                      <span className="text-slate-400 block text-[10px]">Actor</span>
+                      <span className="font-semibold">{inspectEventItem.username || 'Anonymous'}</span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                      <span className="text-slate-400 block text-[10px]">Device Class</span>
+                      <span className="font-semibold capitalize">{inspectEventItem.device_class || 'unknown'}</span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                      <span className="text-slate-400 block text-[10px]">Platform</span>
+                      <span className="font-semibold capitalize">{inspectEventItem.platform || 'web'}</span>
+                    </div>
+                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                      <span className="text-slate-400 block text-[10px]">Dwell Time</span>
+                      <span className="font-semibold">{inspectEventItem.duration_ms ? `${(inspectEventItem.duration_ms / 1000).toFixed(1)}s` : '0s'}</span>
+                    </div>
+                  </div>
+
+                  {/* Raw JSON Code Viewer */}
+                  <div>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5 block">
+                      Parsed Properties JSON
+                    </span>
+                    <pre className="p-3 rounded-xl border border-slate-800 bg-[#0d1117] text-slate-200 font-mono text-[11px] leading-relaxed overflow-x-auto whitespace-pre-wrap">
+                      {inspectEventItem.properties_json
+                        ? JSON.stringify(JSON.parse(inspectEventItem.properties_json), null, 2)
+                        : '// No extra JSON properties attached to this event'}
+                    </pre>
+                  </div>
+                </div>
+
+                <div className="flex justify-end border-t border-slate-200 dark:border-white/10 px-5 py-3 bg-slate-50/50 dark:bg-white/[0.01]">
+                  <button
+                    type="button"
+                    onClick={() => setInspectEventItem(null)}
+                    className="px-4 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-100 dark:hover:bg-white/5 text-xs font-semibold transition"
+                  >
+                    Close
+                  </button>
+                </div>
+              </div>
+            </div>
           )}
         </div>
-      </div>
+      )}
     </div>
   );
 };
