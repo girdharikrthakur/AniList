@@ -23,6 +23,7 @@ import {
   IconX,
   IconFlag,
   IconSettings,
+  IconTarget,
 } from './components/MinimalistIcons';
 import {
   adminApi,
@@ -45,6 +46,7 @@ import { CatalogPage } from './pages/CatalogPage';
 import { DiscoverCustomizerPage } from './pages/DiscoverCustomizerPage';
 import { CurationsPage } from './pages/CurationsPage';
 import { UsersRatingsPage } from './pages/UsersRatingsPage';
+import { UserAnalyticsPage } from './pages/UserAnalyticsPage';
 import { SyncTelemetryPage } from './pages/SyncTelemetryPage';
 import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -73,7 +75,8 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'discover', label: 'Discover Rails & Shelves', icon: IconSliders },
   { id: 'curations', label: 'Spotlights & Pins', icon: IconSpotlights },
   { id: 'posts', label: 'Feed & Post Studio', icon: IconPosts },
-  { id: 'users', label: 'Users & Ratings', icon: IconUsers },
+  { id: 'users', label: 'Users & Permissions', icon: IconUsers },
+  { id: 'user-analytics', label: 'User Analytics', icon: IconTarget },
   { id: 'reports', label: 'Issue Reports', icon: IconFlag },
   { id: 'sync', label: 'Sync & Backups', icon: IconSync },
   { id: 'audit', label: 'Audit Logs & Telemetry', icon: IconAudit },
@@ -88,6 +91,7 @@ const VALID_TABS: NavSection[] = [
   'curations',
   'posts',
   'users',
+  'user-analytics',
   'reports',
   'sync',
   'audit',
@@ -489,6 +493,12 @@ const AdminShell: React.FC = () => {
             {activeTab === 'posts' && <PostsStudioPage onToast={pushToast} />}
             {activeTab === 'users' && (
               <UsersRatingsPage currentUserId={user.id} onToast={pushToast} />
+            )}
+            {activeTab === 'user-analytics' && (
+              <UserAnalyticsPage
+                onToast={pushToast}
+                onNavigate={(tab) => setActiveTab(tab as NavSection)}
+              />
             )}
             {activeTab === 'reports' && <ReportsPage onToast={pushToast} />}
             {activeTab === 'sync' && <SyncTelemetryPage onToast={pushToast} />}

@@ -17,6 +17,7 @@ import {
   IconSun,
   IconMoon,
   IconSettings,
+  IconTarget,
 } from './MinimalistIcons';
 
 export type NavSection =
@@ -27,6 +28,7 @@ export type NavSection =
   | 'curations'
   | 'posts'
   | 'users'
+  | 'user-analytics'
   | 'reports'
   | 'sync'
   | 'audit'
@@ -136,8 +138,13 @@ export function CommandPalette({
               />
               <Item
                 icon={<IconUsers className="h-4 w-4 text-orange-500" />}
-                label="Users, RBAC & Ratings Moderation"
+                label="Users & RBAC Permissions"
                 onSelect={() => run(() => onNavigate('users'))}
+              />
+              <Item
+                icon={<IconTarget className="h-4 w-4 text-orange-500" />}
+                label="User Behavioral Analytics & Intelligence"
+                onSelect={() => run(() => onNavigate('user-analytics'))}
               />
               <Item
                 icon={<IconSync className="h-4 w-4 text-orange-500" />}

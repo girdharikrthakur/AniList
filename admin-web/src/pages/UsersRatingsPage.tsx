@@ -16,8 +16,7 @@ import {
 import { adminApi } from '../lib/api';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { PermissionMatrix } from '../components/PermissionMatrix';
-import { IconAnalytics, IconUsers, IconTrophy } from '../components/MinimalistIcons';
-import { UserAnalyticsDrawer } from '../components/UserAnalyticsDrawer';
+import { IconUsers, IconTrophy } from '../components/MinimalistIcons';
 import { CustomSelect } from '../components/CustomDropdown';
 import { Tooltip } from '../components/CustomTooltip';
 import { EmptyState } from '../components/EmptyState';
@@ -50,9 +49,6 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
 
   const [selectedUserIds, setSelectedUserIds] = useState<Set<number>>(new Set());
   const [selectedRatingIds, setSelectedRatingIds] = useState<Set<number>>(new Set());
-
-  // User Behavioral Analytics & Timeline Drawer
-  const [inspectAnalyticsUserId, setInspectAnalyticsUserId] = useState<number | null>(null);
 
   // Create user modal state
   const [createOpen, setCreateOpen] = useState(false);
@@ -468,16 +464,6 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center justify-end gap-1.5">
-                            <Tooltip content="User Behavioral Insights & Telemetry Stream" side="left">
-                              <button
-                                type="button"
-                                onClick={() => setInspectAnalyticsUserId(u.id)}
-                                className="inline-flex items-center gap-1 rounded-lg border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 px-2 py-1 text-[11px] font-medium transition cursor-pointer"
-                              >
-                                <IconAnalytics className="h-3.5 w-3.5 text-orange-400" />
-                                <span>Insights</span>
-                              </button>
-                            </Tooltip>
                             <button
                               disabled={isSelf || statusMut.isPending}
                               onClick={() => statusMut.mutate({ id: u.id, is_active: !u.is_active })}
@@ -890,13 +876,6 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
           </div>
         </div>
       )}
-
-      {/* User Behavioral Analytics & Activity Stream Inspector Drawer */}
-      <UserAnalyticsDrawer
-        userId={inspectAnalyticsUserId}
-        onClose={() => setInspectAnalyticsUserId(null)}
-        onToast={onToast}
-      />
     </div>
   );
 };
