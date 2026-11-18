@@ -22,6 +22,7 @@ import {
   IconXCircle,
   IconX,
   IconFlag,
+  IconSettings,
 } from './components/MinimalistIcons';
 import {
   adminApi,
@@ -45,7 +46,8 @@ import { DiscoverCustomizerPage } from './pages/DiscoverCustomizerPage';
 import { CurationsPage } from './pages/CurationsPage';
 import { UsersRatingsPage } from './pages/UsersRatingsPage';
 import { SyncTelemetryPage } from './pages/SyncTelemetryPage';
-import { AuditSettingsPage } from './pages/AuditSettingsPage';
+import { AuditPage } from './pages/AuditPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { PostsStudioPage } from './pages/PostsStudioPage';
 import { ReportsPage } from './pages/ReportsPage';
 
@@ -74,7 +76,8 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'users', label: 'Users & Ratings', icon: IconUsers },
   { id: 'reports', label: 'Issue Reports', icon: IconFlag },
   { id: 'sync', label: 'Sync & Backups', icon: IconSync },
-  { id: 'audit', label: 'Audit & Settings', icon: IconAudit },
+  { id: 'audit', label: 'Audit Logs & Telemetry', icon: IconAudit },
+  { id: 'settings', label: 'System Settings', icon: IconSettings },
 ];
 
 const VALID_TABS: NavSection[] = [
@@ -88,6 +91,7 @@ const VALID_TABS: NavSection[] = [
   'reports',
   'sync',
   'audit',
+  'settings',
 ];
 
 function getInitialTab(): NavSection {
@@ -489,7 +493,13 @@ const AdminShell: React.FC = () => {
             {activeTab === 'reports' && <ReportsPage onToast={pushToast} />}
             {activeTab === 'sync' && <SyncTelemetryPage onToast={pushToast} />}
             {activeTab === 'audit' && (
-              <AuditSettingsPage
+              <AuditPage
+                onToast={pushToast}
+                onNavigate={(tab) => setActiveTab(tab as NavSection)}
+              />
+            )}
+            {activeTab === 'settings' && (
+              <SettingsPage
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />

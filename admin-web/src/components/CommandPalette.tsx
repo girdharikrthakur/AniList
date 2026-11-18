@@ -16,6 +16,7 @@ import {
   IconWrench,
   IconSun,
   IconMoon,
+  IconSettings,
 } from './MinimalistIcons';
 
 export type NavSection =
@@ -28,7 +29,8 @@ export type NavSection =
   | 'users'
   | 'reports'
   | 'sync'
-  | 'audit';
+  | 'audit'
+  | 'settings';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -144,8 +146,13 @@ export function CommandPalette({
               />
               <Item
                 icon={<IconAudit className="h-4 w-4 text-orange-500" />}
-                label="Audit Trail & Feature Flags"
+                label="Audit Trail & Server Telemetry"
                 onSelect={() => run(() => onNavigate('audit'))}
+              />
+              <Item
+                icon={<IconSettings className="h-4 w-4 text-orange-500" />}
+                label="System Settings & Remote Config"
+                onSelect={() => run(() => onNavigate('settings'))}
               />
             </Command.Group>
 
