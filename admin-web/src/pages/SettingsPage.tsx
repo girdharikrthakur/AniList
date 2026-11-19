@@ -25,6 +25,7 @@ import {
   IconCheck,
   IconShield,
   IconMail,
+  IconEditMinimal,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
 import type {
@@ -75,6 +76,20 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
 
   // Editable non-boolean settings draft state
   const [draftStrings, setDraftStrings] = useState<Record<string, string>>({});
+
+  // Launch Ad Payload Modal State
+  const [showLaunchAdModal, setShowLaunchAdModal] = useState(false);
+  const [adTitle, setAdTitle] = useState('');
+  const [adSubtitle, setAdSubtitle] = useState('');
+  const [adBadge, setAdBadge] = useState('Sponsored');
+  const [adImageUrl, setAdImageUrl] = useState('');
+  const [adActionLabel, setAdActionLabel] = useState('Learn More');
+  const [adActionUrl, setAdActionUrl] = useState('');
+
+  // Generic JSON Object Editor Modal State
+  const [editingObjectKey, setEditingObjectKey] = useState<string | null>(null);
+  const [editingObjectJson, setEditingObjectJson] = useState<string>('');
+  const [jsonError, setJsonError] = useState<string | null>(null);
 
   const settingsQuery = useQuery({
     queryKey: ['admin-settings'],
@@ -484,6 +499,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
   // Grouped Feature Flag Keys
   const clientPageFlags = [
     { key: 'page_feed_enabled', label: 'Community Feed & News Tab', hint: 'Main bottom-bar / sidebar route to user discussions & editorial articles' },
+    { key: 'page_social_enabled', label: 'Social Lounge & Community Tab', hint: 'Main bottom-bar route to Social Lounge and user discussions' },
+    { key: 'community_posts_enabled', label: 'Community Post & Review Authoring', hint: 'Allow community social posts and news discussion authoring' },
     { key: 'page_schedule_enabled', label: 'Airing Calendar Route', hint: 'Calendar route displaying upcoming episode broadcasts' },
     { key: 'page_tier_list_enabled', label: 'Tier List Maker Studio', hint: 'Interactive S/A/B/C/D character & anime ranking canvas' },
     { key: 'page_compare_enabled', label: 'Anime Versus Matrix', hint: 'Side-by-side metric comparison between two franchise entries' },
@@ -512,6 +529,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
 
   const KNOWN_FLAG_KEYS = new Set([
     'page_feed_enabled',
+    'page_social_enabled',
+    'community_posts_enabled',
     'page_schedule_enabled',
     'page_tier_list_enabled',
     'page_compare_enabled',
@@ -522,6 +541,8 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
     'section_recommendations_rail_enabled',
     'section_schedule_bar_enabled',
     'section_genre_rails_enabled',
+    'feature_launch_ad_enabled',
+    'launch_ad_payload',
     'vibe_search_enabled',
     'feature_manga_bridge_enabled',
     'feature_binge_planner_enabled',
@@ -543,8 +564,55 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
     'discover_rails_config',
     'storage_config',
     'auth_security_config',
+    'auth_email_config',
+    'auth_oauth_config',
     'redis_config',
   ]);
+
+  const openLaunchAdModal = () => {
+    const raw = getSetting('launch_ad_payload')?.value;
+    const p = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, string>;
+    setAdTitle(p.title || 'AniTrack Supporter Pro');
+    setAdSubtitle(p.subtitle || 'Support independent anime tracking & get exclusive badges, custom theme styles, and cloud backups.');
+    setAdBadge(p.badge_label || 'Sponsored');
+    setAdImageUrl(p.image_url || 'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=800&auto=format&fit=crop&q=80');
+    setAdActionLabel(p.action_label || 'Learn More');
+    setAdActionUrl(p.action_url || 'https://github.com');
+    setShowLaunchAdModal(true);
+  };
+
+  const handleSaveLaunchAd = (e: React.FormEvent) => {
+    e.preventDefault();
+    const payload = {
+      title: adTitle.trim(),
+      subtitle: adSubtitle.trim(),
+      badge_label: adBadge.trim() || 'Sponsored',
+      image_url: adImageUrl.trim(),
+      action_label: adActionLabel.trim() || 'Learn More',
+      action_url: adActionUrl.trim(),
+    };
+    updateSettingMut.mutate({ key: 'launch_ad_payload', value: payload });
+    setShowLaunchAdModal(false);
+  };
+
+  const openObjectEditor = (key: string, value: unknown) => {
+    setEditingObjectKey(key);
+    setEditingObjectJson(JSON.stringify(value, null, 2));
+    setJsonError(null);
+  };
+
+  const handleSaveObjectJson = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingObjectKey) return;
+    try {
+      const parsed = JSON.parse(editingObjectJson);
+      updateSettingMut.mutate({ key: editingObjectKey, value: parsed });
+      setEditingObjectKey(null);
+      setJsonError(null);
+    } catch (err: unknown) {
+      setJsonError((err as Error).message || 'Invalid JSON syntax');
+    }
+  };
 
   const unmappedSettings = (settingsQuery.data ?? []).filter((s) => !KNOWN_FLAG_KEYS.has(s.key));
 
@@ -1036,6 +1104,104 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
               })}
             </div>
           </div>
+
+          {/* App Launch Announcement & Sponsor Card */}
+          {(() => {
+            const flagSetting = getSetting('feature_launch_ad_enabled');
+            const isEnabled = typeof flagSetting?.value === 'boolean' ? flagSetting.value : true;
+            const payloadRaw = getSetting('launch_ad_payload')?.value;
+            const payload = (typeof payloadRaw === 'object' && payloadRaw !== null ? payloadRaw : {}) as Record<string, string>;
+            const title = payload.title || 'AniTrack Supporter Pro';
+            const subtitle = payload.subtitle || 'Support independent anime tracking & get exclusive badges, custom theme styles, and cloud backups.';
+            const badge = payload.badge_label || 'Sponsored';
+            const imageUrl = payload.image_url || '';
+            const actionLabel = payload.action_label || 'Learn More';
+            const actionUrl = payload.action_url || '';
+
+            return (
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-xs">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold flex items-center gap-2">
+                      <IconSliders className="h-4 w-4 text-orange-500" />
+                      App Launch Announcement &amp; Sponsor Card
+                    </h3>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                      Configure the initial promotional modal or sponsor banner presented when the client Flutter app boots.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`rounded px-2.5 py-1 text-[11px] font-mono font-bold uppercase tracking-wider ${
+                        isEnabled ? 'bg-emerald-500/15 text-emerald-500' : 'bg-slate-500/15 text-slate-400'
+                      }`}
+                    >
+                      {isEnabled ? 'Modal Active' : 'Modal Disabled'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => updateSettingMut.mutate({ key: 'feature_launch_ad_enabled', value: !isEnabled })}
+                      disabled={updateSettingMut.isPending}
+                      className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                        isEnabled ? 'bg-orange-600' : 'bg-slate-300 dark:bg-white/15'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                          isEnabled ? 'translate-x-4' : 'translate-x-0'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Card Preview & Action Bar */}
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] p-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    {imageUrl ? (
+                      <img
+                        src={imageUrl}
+                        alt="Sponsor Banner Preview"
+                        className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-white/10 shrink-0"
+                      />
+                    ) : (
+                      <div className="w-16 h-16 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-center shrink-0 text-orange-500 font-bold text-xs uppercase">
+                        Banner
+                      </div>
+                    )}
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-orange-500/15 text-orange-600 dark:text-orange-400">
+                          {badge}
+                        </span>
+                        <h4 className="text-xs font-bold text-slate-800 dark:text-slate-200 truncate">
+                          {title}
+                        </h4>
+                      </div>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2 max-w-xl">
+                        {subtitle}
+                      </p>
+                      {actionUrl && (
+                        <div className="text-[10px] font-mono text-slate-400 mt-1 flex items-center gap-1 truncate">
+                          <span>Action: {actionLabel} &rarr;</span>
+                          <span className="text-orange-500 underline truncate">{actionUrl}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={openLaunchAdModal}
+                    className="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 text-xs font-semibold transition shrink-0 cursor-pointer"
+                  >
+                    <IconEditMinimal className="h-3.5 w-3.5" />
+                    <span>Edit Announcement Payload</span>
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 
@@ -1427,9 +1593,47 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
                               Save
                             </button>
                           </div>
+                        ) : s.key === 'auth_email_config' || s.key === 'auth_oauth_config' ? (
+                          <div className="flex items-center justify-between w-full gap-2">
+                            <span className="text-[11px] font-mono text-slate-400 truncate max-w-[180px]">
+                              {JSON.stringify(s.value)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setActiveTab('auth-security')}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 text-xs font-semibold transition shrink-0 cursor-pointer"
+                            >
+                              <IconShield className="h-3.5 w-3.5" />
+                              <span>Auth Settings</span>
+                            </button>
+                          </div>
+                        ) : s.key === 'launch_ad_payload' ? (
+                          <div className="flex items-center justify-between w-full gap-2">
+                            <span className="text-[11px] font-mono text-slate-400 truncate max-w-[180px]">
+                              {JSON.stringify(s.value)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={openLaunchAdModal}
+                              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 text-xs font-semibold transition shrink-0 cursor-pointer"
+                            >
+                              <IconEditMinimal className="h-3.5 w-3.5" />
+                              <span>Edit Sponsor Card</span>
+                            </button>
+                          </div>
                         ) : (
-                          <div className="w-full text-[11px] font-mono text-slate-400 truncate">
-                            {JSON.stringify(s.value)}
+                          <div className="flex items-center justify-between w-full gap-2">
+                            <span className="text-[11px] font-mono text-slate-400 truncate max-w-[200px]">
+                              {JSON.stringify(s.value)}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => openObjectEditor(s.key, s.value)}
+                              className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-orange-600 hover:bg-orange-500 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                            >
+                              <IconEditMinimal className="h-3 w-3" />
+                              <span>Edit JSON</span>
+                            </button>
                           </div>
                         )}
                       </div>
@@ -3572,6 +3776,238 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── App Launch Announcement & Sponsor Card Modal ────────────────── */}
+      {showLaunchAdModal && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="relative w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d111a] shadow-2xl overflow-hidden animate-scale-in my-8">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.02]">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <IconSliders className="h-4 w-4 text-orange-500" />
+                  App Launch Announcement &amp; Sponsor Card
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure the banner, copy, and call-to-action button displayed when users launch the app.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLaunchAdModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition"
+              >
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveLaunchAd} className="p-6 space-y-5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Announcement Title
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={adTitle}
+                    onChange={(e) => setAdTitle(e.target.value)}
+                    placeholder="e.g. AniTrack Supporter Pro"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3.5 py-2 text-xs outline-none focus:border-orange-500 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Announcement Subtitle / Description
+                  </label>
+                  <textarea
+                    rows={2}
+                    required
+                    value={adSubtitle}
+                    onChange={(e) => setAdSubtitle(e.target.value)}
+                    placeholder="e.g. Support independent anime tracking & get exclusive badges, custom theme styles, and cloud backups."
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3.5 py-2 text-xs outline-none focus:border-orange-500 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Badge Label
+                  </label>
+                  <input
+                    type="text"
+                    value={adBadge}
+                    onChange={(e) => setAdBadge(e.target.value)}
+                    placeholder="e.g. Sponsored or Announcement"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3.5 py-2 text-xs outline-none focus:border-orange-500 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Action Button Label
+                  </label>
+                  <input
+                    type="text"
+                    value={adActionLabel}
+                    onChange={(e) => setAdActionLabel(e.target.value)}
+                    placeholder="e.g. Learn More or Upgrade"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3.5 py-2 text-xs outline-none focus:border-orange-500 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Banner Image URL
+                  </label>
+                  <input
+                    type="url"
+                    value={adImageUrl}
+                    onChange={(e) => setAdImageUrl(e.target.value)}
+                    placeholder="https://images.unsplash.com/..."
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3.5 py-2 text-xs font-mono outline-none focus:border-orange-500 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1.5">
+                    Destination Action URL
+                  </label>
+                  <input
+                    type="text"
+                    value={adActionUrl}
+                    onChange={(e) => setAdActionUrl(e.target.value)}
+                    placeholder="https://github.com or app deep link"
+                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3.5 py-2 text-xs font-mono outline-none focus:border-orange-500 text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+              </div>
+
+              {/* Live Preview Box */}
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] p-4 space-y-2">
+                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  Live Preview
+                </span>
+                <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 flex gap-3.5 items-center">
+                  {adImageUrl ? (
+                    <img
+                      src={adImageUrl}
+                      alt="Banner Preview"
+                      className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-white/10 shrink-0"
+                    />
+                  ) : (
+                    <div className="w-16 h-16 rounded-lg bg-orange-500/10 border border-orange-500/20 flex items-center justify-center shrink-0 text-orange-500 font-bold text-xs uppercase">
+                      Banner
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded bg-orange-500/15 text-orange-600 dark:text-orange-400">
+                        {adBadge || 'Sponsored'}
+                      </span>
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        {adTitle || 'Title Placeholder'}
+                      </h4>
+                    </div>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1 line-clamp-2">
+                      {adSubtitle || 'Subtitle description placeholder text goes here...'}
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    <span className="px-3 py-1.5 rounded-lg bg-orange-600 text-white text-xs font-semibold">
+                      {adActionLabel || 'Action'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-white/5">
+                <button
+                  type="button"
+                  onClick={() => setShowLaunchAdModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateSettingMut.isPending}
+                  className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+                >
+                  {updateSettingMut.isPending ? 'Saving...' : 'Save Announcement Payload'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* ── Generic JSON Object Parameter Editor Modal ────────────────── */}
+      {editingObjectKey && (
+        <div className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="relative w-full max-w-xl rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d111a] shadow-2xl overflow-hidden animate-scale-in my-8">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.02]">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                  <IconEditMinimal className="h-4 w-4 text-orange-500" />
+                  Edit Parameter: <span className="font-mono text-orange-500">{editingObjectKey}</span>
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Update structured JSON object value. Ensure correct JSON formatting before saving.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingObjectKey(null)}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-white/5 transition"
+              >
+                <IconX className="h-5 w-5" />
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveObjectJson} className="p-6 space-y-4">
+              <div>
+                <textarea
+                  rows={12}
+                  required
+                  value={editingObjectJson}
+                  onChange={(e) => {
+                    setEditingObjectJson(e.target.value);
+                    setJsonError(null);
+                  }}
+                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-black/30 p-3.5 text-xs font-mono outline-none focus:border-orange-500 text-slate-800 dark:text-slate-200 leading-relaxed"
+                />
+              </div>
+
+              {jsonError && (
+                <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-xs text-rose-500 flex items-start gap-2">
+                  <IconAlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                  <div>
+                    <span className="font-bold">JSON Syntax Error:</span> {jsonError}
+                  </div>
+                </div>
+              )}
+
+              <div className="flex items-center justify-end gap-3 pt-2 border-t border-slate-100 dark:border-white/5">
+                <button
+                  type="button"
+                  onClick={() => setEditingObjectKey(null)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 transition cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={updateSettingMut.isPending}
+                  className="px-5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-xs font-semibold shadow-xs transition cursor-pointer"
+                >
+                  {updateSettingMut.isPending ? 'Saving...' : 'Save JSON Payload'}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

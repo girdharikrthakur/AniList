@@ -290,7 +290,7 @@ const AdminShell: React.FC = () => {
   return (
     <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex">
       {/* Persistent Left Sidebar */}
-      <aside className="w-60 shrink-0 border-r border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0f141f] hidden md:flex flex-col">
+      <aside className="w-60 shrink-0 border-r border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0f141f] hidden md:flex flex-col sticky top-0 h-screen z-30">
         <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center gap-2.5">
           <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 text-white flex items-center justify-center shadow-sm shadow-orange-500/25">
             <span className="font-black text-xs tracking-tighter">AT</span>
@@ -401,7 +401,7 @@ const AdminShell: React.FC = () => {
       )}
 
       {/* Main Content Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col">
+      <div className="flex-1 min-w-0 flex flex-col overflow-x-hidden">
         {/* Top Command Header */}
         <header className="h-14 shrink-0 border-b border-slate-200/80 dark:border-white/[0.08] bg-white/90 dark:bg-[#0f141f]/90 backdrop-blur-md px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-2 sm:gap-2.5 md:hidden min-w-0 max-w-[60vw]">

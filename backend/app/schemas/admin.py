@@ -699,6 +699,52 @@ class RedisStatsResponse(BaseModel):
     hit_ratio_percent: float = 0.0
 
 
+class SourceLogItem(BaseModel):
+    id: int
+    source: str
+    action: str
+    item_identifier: Optional[str] = None
+    status: str
+    http_status: Optional[int] = None
+    error_message: Optional[str] = None
+    latency_ms: Optional[float] = None
+    request_meta: Optional[str] = None
+    created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class SourceLogPagination(BaseModel):
+    items: List[SourceLogItem]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+
+
+class SourceHealthItem(BaseModel):
+    name: str
+    label: str
+    status: str
+    is_open: bool
+    failures: int
+    failure_threshold: int
+    reset_timeout_seconds: float
+    recent_success_rate: float = 100.0
+    recent_total_calls: int = 0
+    recent_error_count: int = 0
+    recent_rate_limit_count: int = 0
+    avg_latency_ms: Optional[float] = None
+    last_request_at: Optional[datetime] = None
+    last_error_message: Optional[str] = None
+
+
+class SourceHealthResponse(BaseModel):
+    sources: List[SourceHealthItem]
+    timestamp: datetime
+
+
+
 
 
 

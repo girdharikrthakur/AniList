@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Set
 from fastapi import HTTPException, status
-from sqlalchemy import delete, desc, func, or_, select
+from sqlalchemy import case, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -26,12 +26,14 @@ from app.models.episode import Episode
 from app.models.rating import AnimeRating
 from app.models.streaming import StreamingLink
 from app.models.sync_log import SyncLog
+from app.models.source_log import ExternalSourceLog
 from app.models.user import User, EmailOTP, OAuthAccount
 from app.models.watchlist import Watchlist
 from app.services.sync_version_service import SyncVersionService
 from app.schemas.anime import AnimeImageCreate
 from app.config import settings
 from app.services.email_service import EmailService
+from app.services.sync.source_logger import SourceLogger
 from app.schemas.admin import (
     AdminAnalyticsOverview,
     AdminAnimePagination,
@@ -80,6 +82,10 @@ from app.schemas.admin import (
     RedisStatsResponse,
     RedisTestRequest,
     RedisTestResponse,
+    SourceHealthItem,
+    SourceHealthResponse,
+    SourceLogItem,
+    SourceLogPagination,
     TimeSeriesPoint,
     WebhookBroadcastRequest,
     WebhookBroadcastResponse,
@@ -2328,6 +2334,201 @@ class AdminService:
         stmt = select(SyncLog).order_by(desc(SyncLog.started_at)).limit(limit)
         logs = (await db.execute(stmt)).scalars().all()
         return [SyncLogResponse.model_validate(log) for log in logs]
+
+    @staticmethod
+    async def get_source_logs(
+        db: AsyncSession,
+        source: Optional[str] = None,
+        status: Optional[str] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        page_size: int = 50,
+    ) -> SourceLogPagination:
+        """Retrieve paginated upstream external request logs."""
+        page = max(1, page)
+        page_size = min(max(1, page_size), 200)
+
+        query = select(ExternalSourceLog)
+        count_query = select(func.count(ExternalSourceLog.id))
+
+        filters = []
+        if source and source.strip() and source.lower() != "all":
+            filters.append(ExternalSourceLog.source == source.strip().lower())
+        if status and status.strip() and status.upper() != "ALL":
+            if status.upper() == "ERRORS":
+                filters.append(ExternalSourceLog.status.in_(["FAILED", "TIMEOUT", "CIRCUIT_OPEN"]))
+            elif status.upper() == "RATE_LIMITED":
+                filters.append(ExternalSourceLog.status == "RATE_LIMITED")
+            elif status.upper() == "SUCCESS":
+                filters.append(ExternalSourceLog.status == "SUCCESS")
+            else:
+                filters.append(ExternalSourceLog.status == status.strip().upper())
+        if search and search.strip():
+            term = f"%{search.strip().lower()}%"
+            filters.append(
+                or_(
+                    func.lower(ExternalSourceLog.item_identifier).like(term),
+                    func.lower(ExternalSourceLog.action).like(term),
+                    func.lower(ExternalSourceLog.error_message).like(term),
+                )
+            )
+
+        if filters:
+            query = query.where(*filters)
+            count_query = count_query.where(*filters)
+
+        total = (await db.execute(count_query)).scalar() or 0
+        pages = max(1, math.ceil(total / page_size))
+
+        query = (
+            query.order_by(desc(ExternalSourceLog.created_at))
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+        rows = (await db.execute(query)).scalars().all()
+        items = [SourceLogItem.model_validate(row) for row in rows]
+
+        return SourceLogPagination(
+            items=items,
+            total=total,
+            page=page,
+            page_size=page_size,
+            pages=pages,
+        )
+
+    @staticmethod
+    async def get_sources_health(db: AsyncSession) -> SourceHealthResponse:
+        """Compute real-time health, breaker status, and recent diagnostic stats for all upstreams."""
+        source_defs = [
+            ("anilist", "AniList GraphQL"),
+            ("imdb", "IMDb / OMDb Gateway"),
+            ("jikan", "MyAnimeList (Jikan v4)"),
+            ("kitsu", "Kitsu Anime API"),
+            ("background_sync", "Internal Scheduler"),
+        ]
+
+        now = datetime.utcnow()
+        cutoff_24h = now - timedelta(hours=24)
+        items: List[SourceHealthItem] = []
+
+        for name, label in source_defs:
+            # Breaker info
+            breaker_info = SourceLogger.get_circuit_breaker_status(name)
+            is_open = breaker_info["is_open"]
+            failures = breaker_info["failures"]
+            failure_threshold = breaker_info["failure_threshold"]
+            reset_timeout_seconds = breaker_info["reset_timeout_seconds"]
+
+            # Query 24h stats
+            stats_stmt = (
+                select(
+                    func.count(ExternalSourceLog.id).label("total"),
+                    func.sum(
+                        case((ExternalSourceLog.status == "SUCCESS", 1), else_=0)
+                    ).label("successes"),
+                    func.sum(
+                        case(
+                            (
+                                ExternalSourceLog.status.in_(
+                                    ["FAILED", "TIMEOUT", "CIRCUIT_OPEN"]
+                                ),
+                                1,
+                            ),
+                            else_=0,
+                        )
+                    ).label("errors"),
+                    func.sum(
+                        case((ExternalSourceLog.status == "RATE_LIMITED", 1), else_=0)
+                    ).label("rate_limits"),
+                    func.avg(
+                        case(
+                            (ExternalSourceLog.status == "SUCCESS", ExternalSourceLog.latency_ms),
+                            else_=None,
+                        )
+                    ).label("avg_latency"),
+                    func.max(ExternalSourceLog.created_at).label("last_request"),
+                )
+                .where(
+                    ExternalSourceLog.source == name,
+                    ExternalSourceLog.created_at >= cutoff_24h,
+                )
+            )
+            res = (await db.execute(stats_stmt)).one_or_none()
+
+            total_calls = int(res.total or 0) if res else 0
+            successes = int(res.successes or 0) if res else 0
+            errors = int(res.errors or 0) if res else 0
+            rate_limits = int(res.rate_limits or 0) if res else 0
+            avg_lat = round(float(res.avg_latency), 1) if (res and res.avg_latency is not None) else None
+            last_req = res.last_request if res else None
+
+            # Last error message
+            last_err_stmt = (
+                select(ExternalSourceLog.error_message)
+                .where(
+                    ExternalSourceLog.source == name,
+                    ExternalSourceLog.error_message.is_not(None),
+                )
+                .order_by(desc(ExternalSourceLog.created_at))
+                .limit(1)
+            )
+            last_err_row = (await db.execute(last_err_stmt)).scalar_one_or_none()
+
+            # Success rate calculation
+            success_rate = (
+                round((successes / total_calls) * 100, 1) if total_calls > 0 else 100.0
+            )
+
+            # Determine composite status
+            if is_open:
+                health_status = "CIRCUIT_OPEN"
+            elif rate_limits >= 3 or (total_calls >= 5 and success_rate < 75.0):
+                health_status = "DEGRADED"
+            else:
+                health_status = "HEALTHY"
+
+            items.append(
+                SourceHealthItem(
+                    name=name,
+                    label=label,
+                    status=health_status,
+                    is_open=is_open,
+                    failures=failures,
+                    failure_threshold=failure_threshold,
+                    reset_timeout_seconds=reset_timeout_seconds,
+                    recent_success_rate=success_rate,
+                    recent_total_calls=total_calls,
+                    recent_error_count=errors,
+                    recent_rate_limit_count=rate_limits,
+                    avg_latency_ms=avg_lat,
+                    last_request_at=last_req,
+                    last_error_message=last_err_row,
+                )
+            )
+
+        return SourceHealthResponse(sources=items, timestamp=now)
+
+    @staticmethod
+    async def reset_source_breaker(
+        source: str,
+        db: Optional[AsyncSession] = None,
+        actor: Optional[User] = None,
+        ip_address: Optional[str] = None,
+    ) -> bool:
+        """Manually reset a tripped circuit breaker for an external upstream."""
+        source_clean = source.strip().lower()
+        reset_ok = SourceLogger.reset_circuit_breaker(source_clean)
+        if actor and db:
+            await AdminService.record_audit_log(
+                db,
+                actor=actor,
+                action="RESET_CIRCUIT_BREAKER",
+                target_type="source",
+                target_id=source_clean,
+                summary=f"Manually reset circuit breaker for source '{source_clean}'",
+                ip_address=ip_address,
+            )
+        return reset_ok
 
     @staticmethod
     async def get_hall_of_fame_slots(

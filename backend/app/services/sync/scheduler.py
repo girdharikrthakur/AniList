@@ -9,6 +9,7 @@ from app.models.anime import Anime
 from app.models.sync_log import SyncLog
 from app.services.anime_service import AnimeService
 from app.services.sync.anilist_client import TRENDING_QUERY, anilist_client
+from app.services.sync.source_logger import SourceLogger
 
 logger = logging.getLogger(__name__)
 
@@ -52,6 +53,13 @@ async def sync_airing_anime():
                 )
             )
             await log_db.commit()
+        SourceLogger.fire_and_forget(
+            "background_sync",
+            "sync_airing_anime",
+            "SUCCESS",
+            item_identifier=f"items:{synced_count}",
+            request_meta={"items_synced": synced_count},
+        )
         logger.info(f"sync_airing_anime completed. Synced {synced_count} items.")
 
     except Exception as e:
@@ -68,6 +76,14 @@ async def sync_airing_anime():
                 )
             )
             await log_db.commit()
+        SourceLogger.fire_and_forget(
+            "background_sync",
+            "sync_airing_anime",
+            "FAILED",
+            item_identifier=f"items:{synced_count}",
+            error_message=str(e),
+            request_meta={"items_synced": synced_count},
+        )
 
 
 async def sync_trending_anime():
@@ -100,6 +116,13 @@ async def sync_trending_anime():
             )
             db.add(log_entry)
             await db.commit()
+            SourceLogger.fire_and_forget(
+                "background_sync",
+                "sync_trending_anime",
+                "SUCCESS",
+                item_identifier=f"items:{synced_count}",
+                request_meta={"items_synced": synced_count},
+            )
             logger.info(f"sync_trending_anime completed. Synced {synced_count} items.")
         except Exception as e:
             await db.rollback()
@@ -115,6 +138,14 @@ async def sync_trending_anime():
                 )
             )
             await db.commit()
+            SourceLogger.fire_and_forget(
+                "background_sync",
+                "sync_trending_anime",
+                "FAILED",
+                item_identifier=f"items:{synced_count}",
+                error_message=str(e),
+                request_meta={"items_synced": synced_count},
+            )
 
 
 def start_scheduler():

@@ -14,16 +14,29 @@ from app.dependencies import (
 )
 from app.models.user import User
 from app.schemas.analytics import (
+    AnimeDiscoveryAnalytics,
+    AutomatedInsightsEngineResponse,
     BehaviorAnalyticsSummary,
     BehaviorEventBatchRequest,
     BehaviorEventBatchResponse,
     ClearHistoryResponse,
     CohortRetentionResponse,
+    ContentIntelligenceResponse,
     ContentPackRequest,
     ContentPackResponse,
     CreatorOpportunitiesResponse,
+    DeviceTelemetryAnalytics,
+    DynamicFunnelResponse,
+    ErrorMonitoringResponse,
+    PerformanceAnalyticsResponse,
     PersonalizedRecommendationsResponse,
+    RetentionPurgeResponse,
+    SearchAnalyticsResponse,
+    SessionExplorerResponse,
+    UserAnalyticsOverview,
     UserBehaviorInsightsResponse,
+    UserBehaviourAnalyticsResponse,
+    UserInterestIntelligenceResponse,
 )
 from app.services.analytics_service import AnalyticsService
 
@@ -159,6 +172,128 @@ async def get_admin_cohort_retention(
     return await AnalyticsService.get_cohort_retention(db, weeks=weeks)
 
 
+@router.get("/admin/analytics/users", response_model=UserAnalyticsOverview)
+async def get_admin_user_analytics(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 1: User Analytics (DAU/WAU/MAU, user retention, growth delta, session duration)."""
+    return await AnalyticsService.get_user_analytics_overview(db, window_days=days)
+
+
+@router.get("/admin/analytics/discovery", response_model=AnimeDiscoveryAnalytics)
+async def get_admin_anime_discovery_analytics(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 2: Anime Discovery Analytics (most viewed anime, status/season trends, genres, studios, cast)."""
+    return await AnalyticsService.get_anime_discovery_analytics(db, window_days=days)
+
+
+@router.get("/admin/analytics/search", response_model=SearchAnalyticsResponse)
+async def get_admin_search_analytics(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 3: Search Analytics (query volume, zero-results, abandonment rate, filter usage)."""
+    return await AnalyticsService.get_search_analytics(db, window_days=days)
+
+
+@router.get("/admin/analytics/behaviour", response_model=UserBehaviourAnalyticsResponse)
+async def get_admin_user_behaviour_analytics(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 4: User Behaviour Analytics (entry/exit pages, journey flows, interaction counts)."""
+    return await AnalyticsService.get_user_behaviour_analytics(db, window_days=days)
+
+
+@router.get("/admin/analytics/funnel", response_model=DynamicFunnelResponse)
+async def get_admin_dynamic_funnel(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    name: str = Query("Discovery to Completion", max_length=80),
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 4: Funnel Analytics (multi-stage conversion, dropoff percentages, stage latency)."""
+    return await AnalyticsService.get_dynamic_funnel(db, funnel_name=name, window_days=days)
+
+
+@router.get("/admin/analytics/interests", response_model=UserInterestIntelligenceResponse)
+async def get_admin_user_interest_intelligence(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+    min_cohort: int = Query(5, ge=1, le=50),
+):
+    """Module 5: User Interest Intelligence (aggregate taste preferences, archetypes, active hours)."""
+    return await AnalyticsService.get_user_interest_intelligence(db, window_days=days, min_cohort_size=min_cohort)
+
+
+@router.get("/admin/analytics/telemetry", response_model=DeviceTelemetryAnalytics)
+async def get_admin_device_telemetry_analytics(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 6: Device Telemetry (OS, screen resolution, DPR, device error rates)."""
+    return await AnalyticsService.get_device_telemetry_analytics(db, window_days=days)
+
+
+@router.get("/admin/analytics/performance", response_model=PerformanceAnalyticsResponse)
+async def get_admin_performance_analytics(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 7: Performance & Image Monitoring (route latency, Web Vitals, image failure rates)."""
+    return await AnalyticsService.get_performance_analytics(db, window_days=days)
+
+
+@router.get("/admin/analytics/errors", response_model=ErrorMonitoringResponse)
+async def get_admin_error_monitoring(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 8: Error Monitoring (fingerprinted error groups, severity, affected sessions, status)."""
+    return await AnalyticsService.get_error_monitoring(db, window_days=days)
+
+
+@router.get("/admin/analytics/content-intelligence", response_model=ContentIntelligenceResponse)
+async def get_admin_content_intelligence(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+):
+    """Module 9: Database & Content Intelligence (catalog completeness, missing assets, sync status)."""
+    return await AnalyticsService.get_content_intelligence(db)
+
+
+@router.get("/admin/analytics/sessions", response_model=SessionExplorerResponse)
+async def get_admin_session_explorer(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    page: int = Query(1, ge=1),
+    per_page: int = Query(25, ge=5, le=100),
+):
+    """Module 10: Pseudonymous Session Explorer (reconstructed session journeys and error correlation)."""
+    return await AnalyticsService.get_session_explorer(db, page=page, per_page=per_page)
+
+
+@router.get("/admin/analytics/automated-insights", response_model=AutomatedInsightsEngineResponse)
+async def get_admin_automated_insights(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    days: int = Query(30, ge=1, le=180),
+):
+    """Module 11: Automated Analytics Insights Engine (evidence-backed findings and recommendations)."""
+    return await AnalyticsService.get_automated_insights_engine(db, window_days=days)
+
+
 @router.get("/admin/analytics/export")
 async def export_admin_analytics(
     _: Annotated[User, Depends(require_permission("analytics:read"))],
@@ -184,3 +319,14 @@ async def export_admin_analytics(
             "Cache-Control": "no-cache",
         },
     )
+
+
+@router.post("/admin/analytics/retention/purge", response_model=RetentionPurgeResponse)
+async def purge_expired_telemetry(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    retention_days: int = Query(90, ge=7, le=365, description="Retention horizon in days. Events older than this will be permanently pruned."),
+):
+    """Purge raw telemetry events and search queries older than the retention threshold."""
+    return await AnalyticsService.prune_expired_telemetry(db, retention_days=retention_days)
+

@@ -17,6 +17,19 @@ import type {
   BehaviorAnalyticsSummary,
   CreatorOpportunitiesResponse,
   CohortRetentionResponse,
+  UserAnalyticsOverview,
+  AnimeDiscoveryAnalytics,
+  SearchAnalyticsResponse,
+  UserBehaviourAnalyticsResponse,
+  DynamicFunnelResponse,
+  UserInterestIntelligenceResponse,
+  DeviceTelemetryAnalytics,
+  PerformanceAnalyticsResponse,
+  ErrorMonitoringResponse,
+  ContentIntelligenceResponse,
+  SessionExplorerResponse,
+  AutomatedInsightsEngineResponse,
+  RetentionPurgeResponse,
   BulkDeleteResponse,
   BulkImportResponse,
   CommunityPostCard,
@@ -186,6 +199,45 @@ export const adminApi = {
 
   getCohortRetention: async (weeks = 8) =>
     (await api.get<CohortRetentionResponse>('/admin/analytics/cohorts', { params: { weeks } })).data,
+
+  getUserAnalytics: async (days = 30) =>
+    (await api.get<UserAnalyticsOverview>('/admin/analytics/users', { params: { days } })).data,
+
+  getAnimeDiscoveryAnalytics: async (days = 30) =>
+    (await api.get<AnimeDiscoveryAnalytics>('/admin/analytics/discovery', { params: { days } })).data,
+
+  getSearchAnalytics: async (days = 30) =>
+    (await api.get<SearchAnalyticsResponse>('/admin/analytics/search', { params: { days } })).data,
+
+  getUserBehaviourAnalytics: async (days = 30) =>
+    (await api.get<UserBehaviourAnalyticsResponse>('/admin/analytics/behaviour', { params: { days } })).data,
+
+  getDynamicFunnel: async (days = 30, name = 'Discovery to Completion') =>
+    (await api.get<DynamicFunnelResponse>('/admin/analytics/funnel', { params: { name, days } })).data,
+
+  getUserInterestIntelligence: async (days = 30, min_cohort = 5) =>
+    (await api.get<UserInterestIntelligenceResponse>('/admin/analytics/interests', { params: { days, min_cohort } })).data,
+
+  getDeviceTelemetryAnalytics: async (days = 30) =>
+    (await api.get<DeviceTelemetryAnalytics>('/admin/analytics/telemetry', { params: { days } })).data,
+
+  getPerformanceAnalytics: async (days = 30) =>
+    (await api.get<PerformanceAnalyticsResponse>('/admin/analytics/performance', { params: { days } })).data,
+
+  getErrorMonitoring: async (days = 30) =>
+    (await api.get<ErrorMonitoringResponse>('/admin/analytics/errors', { params: { days } })).data,
+
+  getContentIntelligence: async () =>
+    (await api.get<ContentIntelligenceResponse>('/admin/analytics/content-intelligence')).data,
+
+  getSessionExplorer: async (page = 1, per_page = 25) =>
+    (await api.get<SessionExplorerResponse>('/admin/analytics/sessions', { params: { page, per_page } })).data,
+
+  getAutomatedInsights: async (days = 30) =>
+    (await api.get<AutomatedInsightsEngineResponse>('/admin/analytics/automated-insights', { params: { days } })).data,
+
+  purgeExpiredTelemetry: async (retention_days = 90) =>
+    (await api.post<RetentionPurgeResponse>('/admin/analytics/retention/purge', null, { params: { retention_days } })).data,
 
   exportAnalytics: async (format: 'csv' | 'json' = 'csv') => {
     if (format === 'json') {

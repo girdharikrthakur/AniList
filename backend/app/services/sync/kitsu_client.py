@@ -1,8 +1,10 @@
 import asyncio
 import logging
+import time
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from app.services.sync.http_pool import http_pool
+from app.services.sync.source_logger import SourceLogger
 
 logger = logging.getLogger(__name__)
 
@@ -99,28 +101,47 @@ class KitsuClient:
         if not title or len(title.strip()) < 2:
             return None
 
+        clean_title = title.strip()
         url = f"{self.base_url}/anime"
         headers = {
             "Accept": "application/vnd.api+json",
             "Content-Type": "application/vnd.api+json",
         }
         params = {
-            "filter[text]": title.strip(),
+            "filter[text]": clean_title,
             "page[limit]": 1,
         }
 
         breaker = http_pool.breaker("kitsu")
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "get_anime_info",
+                "CIRCUIT_OPEN",
+                item_identifier=clean_title,
+                error_message="Kitsu circuit breaker is open",
+            )
             return None
 
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("kitsu", timeout=10.0)
             res = await client.get(url, params=params, headers=headers)
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
                 data = res.json().get("data", [])
                 if data:
                     attrs = data[0].get("attributes", {})
+                    SourceLogger.fire_and_forget(
+                        "kitsu",
+                        "get_anime_info",
+                        "SUCCESS",
+                        http_status=200,
+                        latency_ms=latency_ms,
+                        item_identifier=clean_title,
+                        request_meta={"kitsu_id": data[0].get("id"), "age_rating": attrs.get("ageRating")},
+                    )
                     return {
                         "age_rating": attrs.get("ageRating"),
                         "age_rating_guide": attrs.get("ageRatingGuide"),
@@ -129,11 +150,50 @@ class KitsuClient:
                         "poster_image": (attrs.get("posterImage") or {}).get("large"),
                         "youtube_video_id": attrs.get("youtubeVideoId"),
                     }
-            elif res.status_code >= 429:
+                else:
+                    SourceLogger.fire_and_forget(
+                        "kitsu",
+                        "get_anime_info",
+                        "FAILED",
+                        http_status=200,
+                        latency_ms=latency_ms,
+                        item_identifier=clean_title,
+                        error_message="No anime found in Kitsu for title",
+                    )
+            elif res.status_code == 429:
+                breaker.record_failure(429)
+                SourceLogger.fire_and_forget(
+                    "kitsu",
+                    "get_anime_info",
+                    "RATE_LIMITED",
+                    http_status=429,
+                    latency_ms=latency_ms,
+                    item_identifier=clean_title,
+                    error_message="Kitsu rate limit exceeded (HTTP 429)",
+                )
+            else:
                 breaker.record_failure(res.status_code)
+                SourceLogger.fire_and_forget(
+                    "kitsu",
+                    "get_anime_info",
+                    "FAILED",
+                    http_status=res.status_code,
+                    latency_ms=latency_ms,
+                    item_identifier=clean_title,
+                    error_message=f"Kitsu returned HTTP {res.status_code}",
+                )
             return None
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "get_anime_info",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=clean_title,
+                error_message=str(e),
+            )
             logger.debug(f"Kitsu lookup failed for '{title}': {e}")
             return None
 
@@ -142,13 +202,14 @@ class KitsuClient:
         if not title or len(title.strip()) < 2:
             return []
 
+        clean_title = title.strip()
         url = f"{self.base_url}/anime"
         headers = {
             "Accept": "application/vnd.api+json",
             "Content-Type": "application/vnd.api+json",
         }
         params = {
-            "filter[text]": title.strip(),
+            "filter[text]": clean_title,
             "include": "episodes",
             "page[limit]": 1,
         }
@@ -156,10 +217,19 @@ class KitsuClient:
         screenshots: List[str] = []
         breaker = http_pool.breaker("kitsu")
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "get_screenshots",
+                "CIRCUIT_OPEN",
+                item_identifier=clean_title,
+                error_message="Kitsu circuit breaker is open",
+            )
             return screenshots
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("kitsu", timeout=10.0)
             res = await client.get(url, params=params, headers=headers)
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
                 body = res.json()
@@ -180,10 +250,49 @@ class KitsuClient:
                         cover_orig = cover.get("original") or cover.get("large")
                         if cover_orig and cover_orig not in screenshots:
                             screenshots.append(cover_orig)
-            elif res.status_code >= 429:
+
+                SourceLogger.fire_and_forget(
+                    "kitsu",
+                    "get_screenshots",
+                    "SUCCESS",
+                    http_status=200,
+                    latency_ms=latency_ms,
+                    item_identifier=clean_title,
+                    request_meta={"screenshots_count": len(screenshots)},
+                )
+            elif res.status_code == 429:
+                breaker.record_failure(429)
+                SourceLogger.fire_and_forget(
+                    "kitsu",
+                    "get_screenshots",
+                    "RATE_LIMITED",
+                    http_status=429,
+                    latency_ms=latency_ms,
+                    item_identifier=clean_title,
+                    error_message="Kitsu rate limit exceeded (HTTP 429)",
+                )
+            else:
                 breaker.record_failure(res.status_code)
+                SourceLogger.fire_and_forget(
+                    "kitsu",
+                    "get_screenshots",
+                    "FAILED",
+                    http_status=res.status_code,
+                    latency_ms=latency_ms,
+                    item_identifier=clean_title,
+                    error_message=f"Kitsu screenshots returned HTTP {res.status_code}",
+                )
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "get_screenshots",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=clean_title,
+                error_message=str(e),
+            )
             logger.debug(f"Kitsu screenshots fetch failed for '{title}': {e}")
 
         return screenshots
@@ -251,78 +360,116 @@ class KitsuClient:
         episodes_out: List[Dict[str, Any]] = []
         breaker = http_pool.breaker("kitsu")
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "get_episodes_data",
+                "CIRCUIT_OPEN",
+                item_identifier=title,
+                error_message="Kitsu circuit breaker open",
+            )
             return episodes_out
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("kitsu", timeout=10.0)
-            if True:
-                kitsu_id: Optional[str] = None
-                for query_title in dict.fromkeys(search_candidates):
-                    res = await client.get(
-                        f"{self.base_url}/anime",
-                        params={"filter[text]": query_title, "page[limit]": 5},
-                        headers=headers,
-                    )
-                    if res.status_code != 200:
-                        continue
-                    data = res.json().get("data", [])
-                    kitsu_id = self._pick_best_kitsu_match(
-                        data,
-                        search_candidates,
-                        expected_episodes=expected_episodes,
-                    )
-                    if kitsu_id:
-                        break
-
-                if not kitsu_id:
-                    return []
-
-                # Fetch up to 3 pages of 20 episodes (60 episodes) concurrently
-                page_size = 20
-                max_pages = max(1, (limit + page_size - 1) // page_size)
-                max_pages = min(max_pages, 3)
-
-                async def _fetch_page(offset: int):
-                    return await client.get(
-                        f"{self.base_url}/anime/{kitsu_id}/episodes",
-                        params={"page[limit]": page_size, "page[offset]": offset, "sort": "number"},
-                        headers=headers,
-                    )
-
-                responses = await asyncio.gather(
-                    *[_fetch_page(i * page_size) for i in range(max_pages)],
-                    return_exceptions=True,
+            kitsu_id: Optional[str] = None
+            for query_title in dict.fromkeys(search_candidates):
+                res = await client.get(
+                    f"{self.base_url}/anime",
+                    params={"filter[text]": query_title, "page[limit]": 5},
+                    headers=headers,
                 )
-                for r in responses:
-                    if isinstance(r, Exception) or r.status_code != 200:
+                if res.status_code != 200:
+                    continue
+                data = res.json().get("data", [])
+                kitsu_id = self._pick_best_kitsu_match(
+                    data,
+                    search_candidates,
+                    expected_episodes=expected_episodes,
+                )
+                if kitsu_id:
+                    break
+
+            if not kitsu_id:
+                latency_ms = (time.monotonic() - t0) * 1000
+                SourceLogger.fire_and_forget(
+                    "kitsu",
+                    "get_episodes_data",
+                    "FAILED",
+                    latency_ms=latency_ms,
+                    item_identifier=title,
+                    error_message="Could not resolve matching Kitsu anime ID",
+                )
+                return []
+
+            # Fetch up to 3 pages of 20 episodes (60 episodes) concurrently
+            page_size = 20
+            max_pages = max(1, (limit + page_size - 1) // page_size)
+            max_pages = min(max_pages, 3)
+
+            async def _fetch_page(offset: int):
+                return await client.get(
+                    f"{self.base_url}/anime/{kitsu_id}/episodes",
+                    params={"page[limit]": page_size, "page[offset]": offset, "sort": "number"},
+                    headers=headers,
+                )
+
+            responses = await asyncio.gather(
+                *[_fetch_page(i * page_size) for i in range(max_pages)],
+                return_exceptions=True,
+            )
+            for r in responses:
+                if isinstance(r, Exception) or r.status_code != 200:
+                    continue
+                for ep in r.json().get("data", []):
+                    attrs = ep.get("attributes", {})
+                    ep_num = attrs.get("number")
+                    if not ep_num:
                         continue
-                    for ep in r.json().get("data", []):
-                        attrs = ep.get("attributes", {})
-                        ep_num = attrs.get("number")
-                        if not ep_num:
-                            continue
-                        titles_map = attrs.get("titles") or {}
-                        ep_title = (
-                            attrs.get("canonicalTitle")
-                            or titles_map.get("en_us")
-                            or titles_map.get("en_jp")
+                    titles_map = attrs.get("titles") or {}
+                    ep_title = (
+                        attrs.get("canonicalTitle")
+                        or titles_map.get("en_us")
+                        or titles_map.get("en_jp")
+                    )
+                    thumb = attrs.get("thumbnail")
+                    thumb_url = None
+                    if isinstance(thumb, dict):
+                        thumb_url = (
+                            thumb.get("original")
+                            or thumb.get("large")
+                            or thumb.get("medium")
+                            or thumb.get("small")
                         )
-                        thumb = attrs.get("thumbnail")
-                        thumb_url = None
-                        if isinstance(thumb, dict):
-                            thumb_url = (
-                                thumb.get("original")
-                                or thumb.get("large")
-                                or thumb.get("medium")
-                                or thumb.get("small")
-                            )
-                        episodes_out.append({
-                            "number": int(ep_num),
-                            "title": ep_title,
-                            "air_date": attrs.get("airdate"),
-                            "synopsis": attrs.get("synopsis"),
-                            "thumbnail_url": thumb_url,
-                        })
+                    episodes_out.append({
+                        "number": int(ep_num),
+                        "title": ep_title,
+                        "air_date": attrs.get("airdate"),
+                        "synopsis": attrs.get("synopsis"),
+                        "thumbnail_url": thumb_url,
+                    })
+
+            latency_ms = (time.monotonic() - t0) * 1000
+            breaker.record_success()
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "get_episodes_data",
+                "SUCCESS",
+                http_status=200,
+                latency_ms=latency_ms,
+                item_identifier=title,
+                request_meta={"kitsu_id": kitsu_id, "episodes_count": len(episodes_out)},
+            )
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
+            breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "get_episodes_data",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=title,
+                error_message=str(e),
+            )
             logger.debug(f"Kitsu episodes fetch failed for '{title}': {e}")
 
         episodes_out.sort(key=lambda e: e["number"])
@@ -361,24 +508,72 @@ class KitsuClient:
             params["filter[seasonYear]"] = year
 
         url = f"{self.base_url}/anime"
+        item_id = f"search:{query or 'all'}"
         breaker = http_pool.breaker("kitsu")
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "search_anime",
+                "CIRCUIT_OPEN",
+                item_identifier=item_id,
+                error_message="Kitsu circuit breaker open",
+            )
             return [], False
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("kitsu", timeout=10.0)
             res = await client.get(url, params=params, headers=_KITSU_HEADERS)
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code != 200:
-                if res.status_code >= 429:
+                if res.status_code == 429:
+                    breaker.record_failure(429)
+                    SourceLogger.fire_and_forget(
+                        "kitsu",
+                        "search_anime",
+                        "RATE_LIMITED",
+                        http_status=429,
+                        latency_ms=latency_ms,
+                        item_identifier=item_id,
+                        error_message="Kitsu rate limit exceeded (HTTP 429)",
+                    )
+                else:
                     breaker.record_failure(res.status_code)
+                    SourceLogger.fire_and_forget(
+                        "kitsu",
+                        "search_anime",
+                        "FAILED",
+                        http_status=res.status_code,
+                        latency_ms=latency_ms,
+                        item_identifier=item_id,
+                        error_message=f"Kitsu search returned HTTP {res.status_code}",
+                    )
                 logger.warning(f"Kitsu search responded with {res.status_code} for q={query}")
                 return [], False
             breaker.record_success()
             body = res.json()
             raw_items = body.get("data", []) or []
             has_next = bool((body.get("links") or {}).get("next"))
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "search_anime",
+                "SUCCESS",
+                http_status=200,
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                request_meta={"count": len(raw_items), "has_next": has_next},
+            )
             return [_normalize_kitsu_anime(item) for item in raw_items], has_next
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "kitsu",
+                "search_anime",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                error_message=str(e),
+            )
             logger.warning(f"Failed to search anime via Kitsu (q={query}): {e}")
             return [], False
 

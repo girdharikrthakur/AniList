@@ -11,15 +11,21 @@ class BehaviorEvent(Base):
     __tablename__ = "behavior_events"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    event_version: Mapped[str] = mapped_column(String(16), default="1.0", nullable=False)
     user_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=True
     )
+    anonymous_id: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
     session_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     device_id: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
 
     event_name: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     category: Mapped[str] = mapped_column(String(32), index=True, nullable=False)
     screen: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+    referrer_route: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
+
+    entity_type: Mapped[Optional[str]] = mapped_column(String(32), index=True, nullable=True)
+    entity_id: Mapped[Optional[str]] = mapped_column(String(64), index=True, nullable=True)
 
     anime_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("anime.id", ondelete="SET NULL"), index=True, nullable=True
@@ -33,6 +39,8 @@ class BehaviorEvent(Base):
 
     device_class: Mapped[Optional[str]] = mapped_column(String(24), index=True, nullable=True)
     platform: Mapped[Optional[str]] = mapped_column(String(24), nullable=True)
+    os: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    app_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     properties_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     client_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
@@ -44,6 +52,9 @@ class BehaviorEvent(Base):
         Index("ix_behavior_events_user_created", "user_id", "created_at"),
         Index("ix_behavior_events_name_created", "event_name", "created_at"),
         Index("ix_behavior_events_anime_created", "anime_id", "created_at"),
+        Index("ix_behavior_events_entity", "entity_type", "entity_id", "created_at"),
+        Index("ix_behavior_events_session_created", "session_id", "created_at"),
+        Index("ix_behavior_events_anon_created", "anonymous_id", "created_at"),
     )
 
 

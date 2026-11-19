@@ -13,19 +13,30 @@ ALLOWED_CATEGORIES = {
     "recommendation",
     "error",
     "creator",
+    "performance",
+    "lifecycle",
+    "system",
+    "diagnostics",
 }
 
 
 class BehaviorEventInput(BaseModel):
+    event_version: str = Field("1.0", max_length=16)
     event_name: str = Field(..., min_length=1, max_length=64)
     category: str = Field("engagement", min_length=1, max_length=32)
     screen: Optional[str] = Field(None, max_length=120)
+    referrer_route: Optional[str] = Field(None, max_length=120)
+    entity_type: Optional[str] = Field(None, max_length=32)
+    entity_id: Optional[str] = Field(None, max_length=64)
     anime_id: Optional[int] = Field(None, ge=1)
     post_id: Optional[int] = Field(None, ge=1)
     duration_ms: Optional[int] = Field(None, ge=0, le=3_600_000)
     value: Optional[float] = None
     device_class: Optional[str] = Field(None, max_length=24)
     platform: Optional[str] = Field(None, max_length=24)
+    os: Optional[str] = Field(None, max_length=32)
+    app_version: Optional[str] = Field(None, max_length=32)
+    anonymous_id: Optional[str] = Field(None, max_length=64)
     properties: Dict[str, Any] = Field(default_factory=dict)
     client_timestamp: Optional[datetime] = None
 
@@ -44,6 +55,9 @@ class BehaviorEventInput(BaseModel):
 class BehaviorEventBatchRequest(BaseModel):
     session_id: str = Field(..., min_length=3, max_length=64)
     device_id: Optional[str] = Field(None, max_length=64)
+    anonymous_id: Optional[str] = Field(None, max_length=64)
+    os: Optional[str] = Field(None, max_length=32)
+    app_version: Optional[str] = Field(None, max_length=32)
     events: List[BehaviorEventInput] = Field(..., min_length=1, max_length=100)
 
 
@@ -276,13 +290,18 @@ class ContentPackResponse(BaseModel):
 
 class RawBehaviorEventItem(BaseModel):
     id: int
+    event_version: str = "1.0"
     user_id: Optional[int] = None
     username: Optional[str] = None
+    anonymous_id: Optional[str] = None
     session_id: str
     device_id: Optional[str] = None
     event_name: str
     category: str
     screen: Optional[str] = None
+    referrer_route: Optional[str] = None
+    entity_type: Optional[str] = None
+    entity_id: Optional[str] = None
     anime_id: Optional[int] = None
     anime_title: Optional[str] = None
     post_id: Optional[int] = None
@@ -290,6 +309,8 @@ class RawBehaviorEventItem(BaseModel):
     value: Optional[float] = None
     device_class: Optional[str] = None
     platform: Optional[str] = None
+    os: Optional[str] = None
+    app_version: Optional[str] = None
     properties_json: Optional[str] = None
     client_timestamp: Optional[datetime] = None
     created_at: datetime
@@ -309,4 +330,183 @@ class DeviceEnvironmentStatsResponse(BaseModel):
     platform_breakdown: Dict[str, int]
     hourly_distribution: Dict[str, int]
     top_screens: List[Dict[str, Any]]
+
+
+class UserAnalyticsOverview(BaseModel):
+    window_days: int = 30
+    total_users: int = 0
+    dau: int = 0
+    wau: int = 0
+    mau: int = 0
+    new_users_period: int = 0
+    returning_users_period: int = 0
+    dau_growth_pct: float = 0.0
+    wau_growth_pct: float = 0.0
+    avg_session_duration_sec: float = 0.0
+    median_session_duration_sec: float = 0.0
+    session_duration_buckets: Dict[str, int] = {}
+    daily_active_trend: List[Dict[str, Any]] = []
+    daily_signup_trend: List[Dict[str, Any]] = []
+
+
+class AnimeDiscoveryAnalytics(BaseModel):
+    window_days: int = 30
+    total_anime_views: int = 0
+    unique_anime_viewers: int = 0
+    most_viewed_anime: List[Dict[str, Any]] = []
+    views_by_status: Dict[str, int] = {}
+    views_by_season: Dict[str, int] = {}
+    top_genres: List[Dict[str, Any]] = []
+    top_studios: List[Dict[str, Any]] = []
+    top_characters: List[Dict[str, Any]] = []
+    top_staff: List[Dict[str, Any]] = []
+    recommendation_stats: Dict[str, Any] = {}
+
+
+class SearchAnalyticsResponse(BaseModel):
+    window_days: int = 30
+    total_searches: int = 0
+    unique_query_count: int = 0
+    zero_result_rate_pct: float = 0.0
+    abandonment_rate_pct: float = 0.0
+    overall_ctr_pct: float = 0.0
+    top_searches: List[SearchCtrItem] = []
+    zero_result_queries: List[Dict[str, Any]] = []
+    filter_usage: Dict[str, int] = {}
+
+
+class UserBehaviourAnalyticsResponse(BaseModel):
+    window_days: int = 30
+    top_entry_routes: List[Dict[str, Any]] = []
+    top_exit_routes: List[Dict[str, Any]] = []
+    top_journey_flows: List[Dict[str, Any]] = []
+    interaction_breakdown: Dict[str, int] = {}
+
+
+class DynamicFunnelStage(BaseModel):
+    stage_name: str
+    count: int
+    conversion_percent: float
+    dropoff_percent: float
+    avg_time_to_next_sec: Optional[float] = None
+
+
+class DynamicFunnelResponse(BaseModel):
+    funnel_name: str
+    window_days: int = 30
+    total_starters: int = 0
+    total_converters: int = 0
+    overall_conversion_pct: float = 0.0
+    stages: List[DynamicFunnelStage] = []
+
+
+class UserInterestIntelligenceResponse(BaseModel):
+    window_days: int = 30
+    min_cohort_size: int = 5
+    top_affinity_genres: List[LearnedAffinityItem] = []
+    top_affinity_formats: List[LearnedAffinityItem] = []
+    top_affinity_eras: List[LearnedAffinityItem] = []
+    taste_archetype_clusters: List[Dict[str, Any]] = []
+    active_hours_distribution: Dict[str, int] = {}
+
+
+class DeviceTelemetryAnalytics(BaseModel):
+    window_days: int = 30
+    total_device_records: int = 0
+    device_categories: Dict[str, int] = {}
+    os_breakdown: Dict[str, int] = {}
+    browser_or_client_breakdown: Dict[str, int] = {}
+    screen_resolutions: Dict[str, int] = {}
+    dpr_distribution: Dict[str, int] = {}
+    device_error_rates: List[Dict[str, Any]] = []
+
+
+class PerformanceAnalyticsResponse(BaseModel):
+    window_days: int = 30
+    avg_route_transition_ms: float = 0.0
+    p95_route_transition_ms: float = 0.0
+    web_vitals: Dict[str, Any] = {}
+    api_endpoint_latency: List[Dict[str, Any]] = []
+    image_performance: Dict[str, Any] = {}
+
+
+class ErrorGroupItem(BaseModel):
+    fingerprint: str
+    source: str
+    message_sample: str
+    severity: Literal["critical", "high", "medium", "low"] = "medium"
+    frequency: int
+    first_seen: datetime
+    last_seen: datetime
+    affected_sessions: int
+    affected_versions: List[str] = []
+    affected_os: List[str] = []
+    status: Literal["open", "investigating", "resolved"] = "open"
+
+
+class ErrorMonitoringResponse(BaseModel):
+    window_days: int = 30
+    total_errors: int = 0
+    unique_error_groups: int = 0
+    error_groups: List[ErrorGroupItem] = []
+
+
+class ContentIntelligenceResponse(BaseModel):
+    total_anime: int = 0
+    catalog_completeness_pct: float = 100.0
+    missing_posters_count: int = 0
+    missing_banners_count: int = 0
+    missing_descriptions_count: int = 0
+    missing_episodes_count: int = 0
+    missing_characters_count: int = 0
+    missing_relations_count: int = 0
+    sync_health: Dict[str, Any] = {}
+
+
+class SessionExplorerItem(BaseModel):
+    session_id: str
+    user_label: str
+    anonymous_id: Optional[str] = None
+    device_class: Optional[str] = None
+    os: Optional[str] = None
+    platform: Optional[str] = None
+    duration_seconds: int = 0
+    event_count: int = 0
+    error_count: int = 0
+    started_at: datetime
+    last_active_at: datetime
+    route_flow: List[str] = []
+
+
+class SessionExplorerResponse(BaseModel):
+    total_sessions: int
+    page: int
+    per_page: int
+    sessions: List[SessionExplorerItem] = []
+
+
+class AutomatedInsightItem(BaseModel):
+    id: str
+    severity: Literal["high", "medium", "info"] = "info"
+    category: str
+    evidence_level: Literal["HIGH", "MEDIUM", "LOW"] = "MEDIUM"
+    title: str
+    summary: str
+    evidence_metric: str
+    recommendation: str
+
+
+class AutomatedInsightsEngineResponse(BaseModel):
+    generated_at: datetime
+    comparison_window_days: int = 30
+    insights: List[AutomatedInsightItem] = []
+
+
+class RetentionPurgeResponse(BaseModel):
+    retention_days: int
+    cutoff_timestamp: datetime
+    events_purged: int
+    search_queries_purged: int
+    executed_at: datetime
+
 

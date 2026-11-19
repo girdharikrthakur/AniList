@@ -48,7 +48,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
 
   // Active Pins List filtering & search
-  const [listFilterSurface, setListFilterSurface] = useState<'all' | 'hero' | 'podium' | 'collection'>('all');
+  const [listFilterSurface, setListFilterSurface] = useState<'all' | 'hero' | 'podium' | 'collection'>('hero');
   const [listSearch, setListSearch] = useState('');
 
   // Editing state for modal
@@ -87,6 +87,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
   const handleSwitchSurface = (s: 'hero' | 'podium' | 'collection') => {
     setSurface(s);
     setSlotKey(surfaceMeta[s].defaultSlot);
+    setListFilterSurface(s);
   };
 
   const { data: curations = [], isLoading, isError, refetch } = useQuery({
@@ -133,6 +134,84 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
     }
     return null;
   }, [selectedAnime, manualAnimeDetail, animeId]);
+
+  // Active Hero Spotlight Pins for live preview
+  const heroCurations = useMemo(
+    () => curations.filter((c) => c.surface === 'hero' && c.is_active),
+    [curations]
+  );
+  const [selectedHeroPreviewId, setSelectedHeroPreviewId] = useState<number | null>(null);
+
+  const isHeroDrafting = Boolean(activeAnime || animeId || customTitle || customSubtitle || customBanner);
+
+  const activeHeroPin = useMemo(() => {
+    if (selectedHeroPreviewId) {
+      const found = heroCurations.find((c) => c.id === selectedHeroPreviewId);
+      if (found) return found;
+    }
+    return heroCurations[0] || null;
+  }, [heroCurations, selectedHeroPreviewId]);
+
+  // Query anime details for the previewed pin if not drafting
+  const livePinAnimeId = !isHeroDrafting && activeHeroPin ? activeHeroPin.anime_id : null;
+  const { data: livePinAnimeDetail } = useQuery({
+    queryKey: ['curation-live-hero-detail', livePinAnimeId],
+    queryFn: () => adminApi.getAnimeDetail(Number(livePinAnimeId)),
+    enabled: Boolean(livePinAnimeId && Number(livePinAnimeId) > 0),
+  });
+
+  // Consolidated preview data
+  const heroPreviewData = useMemo(() => {
+    if (isHeroDrafting) {
+      const banner = customBanner || activeAnime?.banner_image || activeAnime?.cover_image_large || null;
+      const title = customTitle || activeAnime?.title_english || activeAnime?.title_romaji || 'Draft Title';
+      const subtitle = customSubtitle || 'Featured title on Discover';
+      const slot = slotKey || 'hero_1';
+      const prio = priority || '1';
+      const score = activeAnime?.avg_score ?? null;
+      const format = activeAnime?.format || 'TV';
+      const year = activeAnime?.season_year || 2026;
+      const idNum = activeAnime?.id || (animeId ? Number(animeId) : null);
+      return {
+        isDraft: true,
+        banner,
+        title,
+        subtitle,
+        slot,
+        priority: prio,
+        score,
+        format,
+        year,
+        animeId: idNum,
+      };
+    }
+
+    if (activeHeroPin) {
+      const banner = activeHeroPin.custom_banner || livePinAnimeDetail?.banner_image || activeHeroPin.anime_cover || livePinAnimeDetail?.cover_image_large || null;
+      const title = activeHeroPin.custom_title || livePinAnimeDetail?.title_english || activeHeroPin.anime_title || livePinAnimeDetail?.title_romaji || 'Hero Spotlight';
+      const subtitle = activeHeroPin.custom_subtitle || 'Featured masterpiece on Discover';
+      const slot = activeHeroPin.slot_key;
+      const prio = String(activeHeroPin.priority);
+      const score = livePinAnimeDetail?.avg_score ?? null;
+      const format = livePinAnimeDetail?.format || 'TV';
+      const year = livePinAnimeDetail?.season_year || null;
+      const idNum = activeHeroPin.anime_id;
+      return {
+        isDraft: false,
+        banner,
+        title,
+        subtitle,
+        slot,
+        priority: prio,
+        score,
+        format,
+        year,
+        animeId: idNum,
+      };
+    }
+
+    return null;
+  }, [isHeroDrafting, activeAnime, animeId, customBanner, customTitle, customSubtitle, slotKey, priority, activeHeroPin, livePinAnimeDetail]);
 
   const handleSelectAnime = (r: AdminAnimeRow) => {
     setSelectedAnime(r);
@@ -297,25 +376,37 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
         )}
       </div>
 
-      {/* Surface Selector Navigation */}
-      <div className="flex items-center gap-2 border-b border-slate-200 dark:border-white/10 pb-3 flex-wrap">
-        {(['hero', 'podium', 'collection'] as const).map((s) => (
-          <button
-            key={s}
-            type="button"
-            onClick={() => handleSwitchSurface(s)}
-            className={`inline-flex items-center gap-2 rounded-lg px-3 py-1.5 text-xs font-semibold capitalize border transition ${
-              surface === s
-                ? 'border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-400'
-                : 'border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-600 dark:text-slate-400'
-            }`}
-          >
-            {s === 'hero' && <IconSpotlights className="h-3.5 w-3.5" />}
-            {s === 'podium' && <IconTrophy className="h-3.5 w-3.5" />}
-            {s === 'collection' && <IconLayers className="h-3.5 w-3.5" />}
-            <span>{s === 'podium' ? 'Hall of Fame Podiums' : `${s} Spotlights`}</span>
-          </button>
-        ))}
+      {/* Primary Surface Navigation Tabs */}
+      <div className="flex items-center gap-2 border-b border-slate-200/80 dark:border-white/[0.08] pb-3 flex-wrap">
+        {(['hero', 'podium', 'collection'] as const).map((s) => {
+          const count = s === 'hero' ? heroCount : s === 'podium' ? podiumCount : collectionCount;
+          const Icon = surfaceMeta[s].icon;
+          const isActive = surface === s;
+          return (
+            <button
+              key={s}
+              type="button"
+              onClick={() => handleSwitchSurface(s)}
+              className={`inline-flex items-center gap-2 rounded-xl px-3.5 py-2 text-xs font-semibold transition border ${
+                isActive
+                  ? 'border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-400 shadow-xs'
+                  : 'border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-slate-600 dark:text-slate-400'
+              }`}
+            >
+              <Icon className={`h-4 w-4 ${isActive ? 'text-orange-500' : 'text-slate-400'}`} />
+              <span>{surfaceMeta[s].label}</span>
+              <span
+                className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-semibold ${
+                  isActive
+                    ? 'bg-orange-500/20 text-orange-600 dark:text-orange-300'
+                    : 'bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
       </div>
 
       {/* Interactive Hall of Fame Podium Console */}
@@ -328,71 +419,131 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
       {/* Live Hero Carousel Preview Stage */}
       {surface === 'hero' && (
-        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-3 shadow-xs">
-          <div className="flex items-center justify-between">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 space-y-3 shadow-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <IconSpotlights className="h-4 w-4 text-orange-500" />
-              <h3 className="text-sm font-bold tracking-tight">Live Hero Carousel Banner Preview</h3>
-              <span className="text-[11px] text-slate-400 font-mono">16:9 Cinematic Stage</span>
+              <h3 className="text-xs font-bold tracking-tight">Hero Carousel Banner Preview</h3>
+              {heroPreviewData?.isDraft ? (
+                <span className="rounded bg-amber-500/15 text-amber-600 dark:text-amber-400 text-[9px] font-bold px-2 py-0.5 uppercase tracking-wide">
+                  Form Draft
+                </span>
+              ) : heroPreviewData ? (
+                <span className="rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[9px] font-bold px-2 py-0.5 uppercase tracking-wide">
+                  Live Published
+                </span>
+              ) : null}
             </div>
-            <button
-              type="button"
-              onClick={() => setShowLivePreview((prev) => !prev)}
-              className="text-xs font-medium text-slate-500 hover:text-orange-500 transition"
-            >
-              {showLivePreview ? 'Collapse Preview' : 'Show Preview'}
-            </button>
+
+            <div className="flex items-center gap-2">
+              {/* Slot selector pills for multiple hero pins */}
+              {!isHeroDrafting && heroCurations.length > 1 && (
+                <div className="flex items-center gap-1">
+                  <span className="text-[10px] text-slate-400 font-mono">Slot:</span>
+                  {heroCurations.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => setSelectedHeroPreviewId(c.id)}
+                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded border transition ${
+                        (selectedHeroPreviewId === c.id || (!selectedHeroPreviewId && activeHeroPin?.id === c.id))
+                          ? 'border-orange-500 bg-orange-500/20 text-orange-600 dark:text-orange-400 font-bold'
+                          : 'border-slate-200 dark:border-white/10 text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {c.slot_key}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {isHeroDrafting && (
+                <button
+                  type="button"
+                  onClick={handleClearSelectedAnime}
+                  className="text-[11px] font-medium text-slate-400 hover:text-rose-500 transition"
+                >
+                  Reset to Live
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setShowLivePreview((prev) => !prev)}
+                className="text-xs font-medium text-slate-500 hover:text-orange-500 transition ml-1"
+              >
+                {showLivePreview ? 'Collapse Preview' : 'Show Preview'}
+              </button>
+            </div>
           </div>
 
           {showLivePreview && (
-            <div className="relative aspect-[21/9] sm:aspect-[24/9] w-full rounded-xl overflow-hidden border border-slate-200 dark:border-white/10 bg-slate-900 text-white shadow-inner flex flex-col justify-end p-4 sm:p-6">
-              {/* Background Backdrop Image */}
-              {customBanner || activeAnime?.banner_image || activeAnime?.cover_image_large ? (
-                <img
-                  src={customBanner || activeAnime?.banner_image || activeAnime?.cover_image_large || ''}
-                  alt=""
-                  onError={(e) => {
-                    (e.target as HTMLElement).style.display = 'none';
-                  }}
-                  className="absolute inset-0 h-full w-full object-cover object-center filter brightness-[0.75] transition-all duration-300"
-                />
-              ) : (
-                <div className="absolute inset-0 bg-gradient-to-tr from-slate-950 via-slate-900 to-slate-800" />
-              )}
-
-              {/* Gradient Scrim */}
-              <div className="absolute inset-0 bg-gradient-to-t from-black via-black/50 to-transparent" />
-              <div className="absolute inset-0 bg-gradient-to-r from-black/80 via-black/30 to-transparent" />
-
-              {/* Foreground Content */}
-              <div className="relative z-10 max-w-xl space-y-1.5">
-                <div className="flex items-center gap-2">
-                  <span className="rounded bg-orange-600 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white shadow-xs">
-                    Editor&apos;s Pick
-                  </span>
-                  <span className="rounded bg-black/60 backdrop-blur-xs px-2 py-0.5 text-[9px] font-mono text-slate-300">
-                    Slot: {slotKey || 'hero_1'} · Prio {priority}
-                  </span>
-                  {activeAnime && (
-                    <span className="rounded bg-amber-500/90 text-black px-1.5 py-0.5 text-[9px] font-mono font-bold">
-                      {activeAnime.avg_score != null ? activeAnime.avg_score.toFixed(1) : '9.0'}
-                    </span>
+            <>
+              {heroPreviewData ? (
+                <div className="relative h-44 sm:h-48 w-full rounded-xl overflow-hidden border border-slate-200/80 dark:border-white/[0.08] bg-slate-900 text-white shadow-inner flex flex-col justify-end p-4">
+                  {/* Background Backdrop Image */}
+                  {heroPreviewData.banner ? (
+                    <img
+                      src={heroPreviewData.banner}
+                      alt=""
+                      onError={(e) => {
+                        (e.target as HTMLElement).style.display = 'none';
+                      }}
+                      className="absolute inset-0 h-full w-full object-cover object-center filter brightness-[0.72] transition-all duration-300"
+                    />
+                  ) : (
+                    <div className="absolute inset-0 bg-gradient-to-tr from-slate-950 via-slate-900 to-slate-800" />
                   )}
+
+                  {/* Gradient Scrim */}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black via-black/45 to-transparent" />
+                  <div className="absolute inset-0 bg-gradient-to-r from-black/85 via-black/30 to-transparent" />
+
+                  {/* Foreground Content */}
+                  <div className="relative z-10 max-w-xl space-y-1">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="rounded bg-orange-600 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider text-white shadow-xs">
+                        Editor&apos;s Pick
+                      </span>
+                      <span className="rounded bg-black/60 backdrop-blur-xs px-1.5 py-0.5 text-[9px] font-mono text-slate-300">
+                        Slot: {heroPreviewData.slot}
+                      </span>
+                      {heroPreviewData.priority && (
+                        <span className="rounded bg-black/60 backdrop-blur-xs px-1.5 py-0.5 text-[9px] font-mono text-slate-300">
+                          Prio: {heroPreviewData.priority}
+                        </span>
+                      )}
+                      {heroPreviewData.score != null && (
+                        <span className="rounded bg-amber-500/90 text-black px-1.5 py-0.5 text-[9px] font-mono font-bold">
+                          {heroPreviewData.score.toFixed(1)}
+                        </span>
+                      )}
+                    </div>
+
+                    <h4 className="text-sm sm:text-base font-bold tracking-tight line-clamp-1 drop-shadow-md text-white">
+                      {heroPreviewData.title}
+                    </h4>
+
+                    <p className="text-[11px] sm:text-xs text-slate-200 line-clamp-1 drop-shadow-sm font-normal">
+                      {heroPreviewData.subtitle}
+                    </p>
+
+                    <div className="text-[10px] text-slate-300 pt-0.5 font-mono">
+                      {heroPreviewData.format} · Season {heroPreviewData.year || 2026}
+                      {heroPreviewData.animeId ? ` · Anime #${heroPreviewData.animeId}` : ''}
+                    </div>
+                  </div>
                 </div>
-
-                <h4 className="text-base sm:text-2xl font-black tracking-tight line-clamp-1 drop-shadow-md">
-                  {customTitle || activeAnime?.title_english || activeAnime?.title_romaji || 'Featured Masterpiece of the Season'}
-                </h4>
-
-                <p className="text-xs sm:text-sm text-slate-200 line-clamp-2 drop-shadow-sm font-normal">
-                  {customSubtitle || 'Stream the epic continuation with cinematic audio and visual masterworks on Discover.'}
-                </p>
-
-                <div className="text-[10px] text-slate-400 pt-0.5 font-mono">
-                  {activeAnime ? `${activeAnime.format || 'TV'} · Season ${activeAnime.season_year || 2026} · Anime #${activeAnime.id}` : 'Select an anime below to preview hero card'}
+              ) : (
+                <div className="relative h-32 w-full rounded-xl border border-dashed border-slate-300 dark:border-white/10 bg-slate-50 dark:bg-white/[0.02] flex flex-col items-center justify-center p-4 text-center">
+                  <IconSpotlights className="h-5 w-5 text-slate-400 mb-1.5" />
+                  <div className="text-xs font-semibold text-slate-700 dark:text-slate-300">No Active Hero Spotlight Pinned</div>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 max-w-sm mt-0.5">
+                    Search and select an anime in the form below to preview and publish a featured title to the Discover hero carousel.
+                  </p>
                 </div>
-              </div>
-            </div>
+              )}
+            </>
           )}
         </div>
       )}
@@ -400,36 +551,36 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Pin Creator Form */}
         <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-xs h-fit">
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <IconPin className="h-4 w-4 text-orange-500" />
-            Pin Anime to Surface
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2 font-semibold text-sm">
+              <IconPin className="h-4 w-4 text-orange-500" />
+              <span>Pin Anime to Surface</span>
+            </div>
+            <span className="rounded bg-orange-500/15 text-orange-600 dark:text-orange-400 text-[10px] font-mono font-bold px-2 py-0.5 uppercase">
+              {surface}
+            </span>
           </div>
 
           <div className="space-y-3 text-xs">
-            {/* Target Surface Selector */}
-            <div>
-              <label className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
-                Target Surface
-              </label>
-              <div className="grid grid-cols-3 gap-1.5">
-                {(['hero', 'podium', 'collection'] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => handleSwitchSurface(s)}
-                    className={`rounded-lg py-2 px-2 font-semibold capitalize border transition ${
-                      surface === s
-                        ? 'border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-400'
-                        : 'border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
+            {/* Target Surface Indicator Badge */}
+            <div className="rounded-lg border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/70 dark:bg-white/[0.02] p-2.5 flex items-center gap-2.5">
+              <div className="h-7 w-7 rounded-lg bg-orange-500/10 text-orange-500 flex items-center justify-center shrink-0">
+                {surface === 'hero' ? (
+                  <IconSpotlights className="h-3.5 w-3.5" />
+                ) : surface === 'podium' ? (
+                  <IconTrophy className="h-3.5 w-3.5" />
+                ) : (
+                  <IconLayers className="h-3.5 w-3.5" />
+                )}
               </div>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
-                {surfaceMeta[surface].hint}
-              </p>
+              <div className="min-w-0 flex-1">
+                <div className="font-semibold text-slate-900 dark:text-white truncate">
+                  {surfaceMeta[surface].label}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 line-clamp-1">
+                  {surfaceMeta[surface].hint}
+                </p>
+              </div>
             </div>
 
             {/* Quick Search Helper */}
@@ -573,9 +724,9 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                       ))}
                     </>
                   )}
-                  {surface === 'podium' && (
+                  {surface === 'collection' && (
                     <>
-                      {['2026', '2025', 'Classics'].map((k) => (
+                      {['collection_1', 'collection_2', 'collection_3'].map((k) => (
                         <button
                           key={k}
                           type="button"
@@ -713,7 +864,19 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
           {/* List Filter Toolbar */}
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-2.5">
-            <div className="flex items-center gap-1 flex-wrap">
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Filter:</span>
+              <button
+                type="button"
+                onClick={() => setListFilterSurface(surface)}
+                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                  listFilterSurface === surface
+                    ? 'bg-orange-600 text-white shadow-xs font-semibold'
+                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
+                }`}
+              >
+                {surfaceMeta[surface].label} ({surface === 'hero' ? heroCount : surface === 'podium' ? podiumCount : collectionCount})
+              </button>
               <button
                 type="button"
                 onClick={() => setListFilterSurface('all')}
@@ -723,40 +886,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                     : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
                 }`}
               >
-                All ({curations.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setListFilterSurface('hero')}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  listFilterSurface === 'hero'
-                    ? 'bg-orange-600 text-white shadow-xs font-semibold'
-                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
-                }`}
-              >
-                Hero ({heroCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setListFilterSurface('podium')}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  listFilterSurface === 'podium'
-                    ? 'bg-orange-600 text-white shadow-xs font-semibold'
-                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
-                }`}
-              >
-                Podium ({podiumCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setListFilterSurface('collection')}
-                className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  listFilterSurface === 'collection'
-                    ? 'bg-orange-600 text-white shadow-xs font-semibold'
-                    : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
-                }`}
-              >
-                Collection ({collectionCount})
+                All Surfaces ({curations.length})
               </button>
             </div>
 
@@ -797,11 +927,11 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                   : 'Discover Hero, Hall of Fame, and Collection rails currently use algorithmic trending defaults until custom titles are pinned.'
               }
               action={
-                listSearch || listFilterSurface !== 'all'
+                listSearch || listFilterSurface !== surface
                   ? {
                       label: 'Reset Filters',
                       onClick: () => {
-                        setListFilterSurface('all');
+                        setListFilterSurface(surface);
                         setListSearch('');
                       },
                     }

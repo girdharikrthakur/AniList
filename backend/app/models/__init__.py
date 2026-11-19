@@ -7,6 +7,7 @@ from app.models.streaming import StreamingLink
 from app.models.watchlist import Watchlist, WatchlistHistory
 from app.models.rating import AnimeRating
 from app.models.sync_log import SyncLog
+from app.models.source_log import ExternalSourceLog
 from app.models.admin import (
     AdminAuditLog,
     EditorialCuration,
@@ -44,6 +45,7 @@ __all__ = [
     "WatchlistHistory",
     "AnimeRating",
     "SyncLog",
+    "ExternalSourceLog",
     "AdminAuditLog",
     "EditorialCuration",
     "SystemSetting",

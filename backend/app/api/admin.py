@@ -74,6 +74,10 @@ from app.schemas.admin import (
     RedisStatsResponse,
     RedisTestRequest,
     RedisTestResponse,
+    SourceHealthItem,
+    SourceHealthResponse,
+    SourceLogItem,
+    SourceLogPagination,
     AnimeCacheAuditStatus,
     WebhookBroadcastRequest,
     WebhookBroadcastResponse,
@@ -817,6 +821,45 @@ async def get_recent_sync_logs(
 ):
     """Retrieve history of background sync runs."""
     return await AdminService.get_sync_logs(db, limit)
+
+
+@router.get("/source-logs", response_model=SourceLogPagination)
+async def get_source_logs(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    source: Optional[str] = Query(None, description="Source provider: anilist, imdb, jikan, kitsu, background_sync"),
+    status: Optional[str] = Query(None, description="Status filter: ALL, SUCCESS, ERRORS, RATE_LIMITED, etc."),
+    search: Optional[str] = Query(None, description="Search term for item identifier, action, or error message"),
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+):
+    """Retrieve fine-grained diagnostics and request logs for external upstreams."""
+    return await AdminService.get_source_logs(
+        db, source=source, status=status, search=search, page=page, page_size=page_size
+    )
+
+
+@router.get("/sources/health", response_model=SourceHealthResponse)
+async def get_sources_health(
+    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Retrieve real-time health, breaker status, and recent error telemetry for all upstream sources."""
+    return await AdminService.get_sources_health(db)
+
+
+@router.post("/sources/{source}/reset-breaker")
+async def reset_source_breaker(
+    source: str,
+    current_user: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    request: Request,
+):
+    """Manually reset a tripped circuit breaker for an external upstream."""
+    reset_ok = await AdminService.reset_source_breaker(
+        source, db=db, actor=current_user, ip_address=_client_ip(request)
+    )
+    return {"success": reset_ok, "message": f"Circuit breaker for source '{source}' has been reset."}
 
 
 @router.get("/audit-logs", response_model=AdminAuditLogPagination)

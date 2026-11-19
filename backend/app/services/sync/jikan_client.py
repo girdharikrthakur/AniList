@@ -6,6 +6,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from app.config import settings
 from app.services.sync.http_pool import http_pool
+from app.services.sync.source_logger import SourceLogger
 
 logger = logging.getLogger(__name__)
 
@@ -117,38 +118,107 @@ class JikanClient:
     async def get_episodes(self, mal_id: int, page: int = 1) -> List[Dict[str, Any]]:
         """Fetch episode list for an anime by its MyAnimeList ID."""
         breaker = http_pool.breaker("jikan")
+        item_id = f"mal:{mal_id}"
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_episodes",
+                "CIRCUIT_OPEN",
+                item_identifier=item_id,
+                error_message="Jikan circuit breaker open due to upstream rate limits",
+            )
             return []
         await self._rate_limit()
         url = f"{self.base_url}/anime/{mal_id}/episodes"
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("jikan", timeout=10.0)
             res = await client.get(url, params={"page": page})
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
-                return res.json().get("data", [])
+                data = res.json().get("data", [])
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_episodes",
+                    "SUCCESS",
+                    http_status=200,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    request_meta={"episodes_count": len(data), "page": page},
+                )
+                return data
             elif res.status_code == 404:
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_episodes",
+                    "FAILED",
+                    http_status=404,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message=f"Anime {mal_id} not found on MyAnimeList",
+                )
+                return []
+            elif res.status_code == 429:
+                breaker.record_failure(429)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_episodes",
+                    "RATE_LIMITED",
+                    http_status=429,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message="Jikan 3 req/sec rate limit exceeded (HTTP 429)",
+                )
                 return []
             else:
-                if res.status_code in (429, 500, 502, 503, 504):
+                if res.status_code in (500, 502, 503, 504):
                     breaker.record_failure(res.status_code)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_episodes",
+                    "FAILED",
+                    http_status=res.status_code,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message=f"Jikan returned HTTP {res.status_code}",
+                )
                 logger.warning(f"Jikan responded with {res.status_code} for anime {mal_id}")
                 return []
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_episodes",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                error_message=str(e),
+            )
             logger.warning(f"Failed to fetch episodes from Jikan for {mal_id}: {e}")
             return []
 
     async def get_pictures(self, mal_id: int) -> List[str]:
         """Fetch gallery pictures and screenshots for an anime by MyAnimeList ID."""
         breaker = http_pool.breaker("jikan")
+        item_id = f"mal:{mal_id}"
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_pictures",
+                "CIRCUIT_OPEN",
+                item_identifier=item_id,
+                error_message="Jikan circuit breaker open",
+            )
             return []
         await self._rate_limit()
         url = f"{self.base_url}/anime/{mal_id}/pictures"
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("jikan", timeout=10.0)
             res = await client.get(url)
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
                 data = res.json().get("data", [])
@@ -158,57 +228,196 @@ class JikanClient:
                     pic = jpg.get("large_image_url") or jpg.get("image_url")
                     if pic and pic not in pictures:
                         pictures.append(pic)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_pictures",
+                    "SUCCESS",
+                    http_status=200,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    request_meta={"pictures_count": len(pictures)},
+                )
                 return pictures
-            if res.status_code >= 429:
+            if res.status_code == 429:
+                breaker.record_failure(429)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_pictures",
+                    "RATE_LIMITED",
+                    http_status=429,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message="Jikan rate limit exceeded (HTTP 429)",
+                )
+                return []
+            if res.status_code >= 400:
                 breaker.record_failure(res.status_code)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_pictures",
+                    "FAILED",
+                    http_status=res.status_code,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message=f"Jikan pictures returned HTTP {res.status_code}",
+                )
             return []
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_pictures",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                error_message=str(e),
+            )
             logger.warning(f"Failed to fetch pictures from Jikan for {mal_id}: {e}")
             return []
 
     async def get_relations(self, mal_id: int) -> List[Dict[str, Any]]:
         """Fetch prequel, sequel, and franchise relations by MyAnimeList ID."""
         breaker = http_pool.breaker("jikan")
+        item_id = f"mal:{mal_id}"
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_relations",
+                "CIRCUIT_OPEN",
+                item_identifier=item_id,
+                error_message="Jikan circuit breaker open",
+            )
             return []
         await self._rate_limit()
         url = f"{self.base_url}/anime/{mal_id}/relations"
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("jikan", timeout=10.0)
             res = await client.get(url)
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
-                return res.json().get("data", [])
-            if res.status_code >= 429:
+                data = res.json().get("data", [])
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_relations",
+                    "SUCCESS",
+                    http_status=200,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    request_meta={"relations_count": len(data)},
+                )
+                return data
+            if res.status_code == 429:
+                breaker.record_failure(429)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_relations",
+                    "RATE_LIMITED",
+                    http_status=429,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message="Jikan rate limit exceeded (HTTP 429)",
+                )
+                return []
+            if res.status_code >= 400:
                 breaker.record_failure(res.status_code)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_relations",
+                    "FAILED",
+                    http_status=res.status_code,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message=f"Jikan relations returned HTTP {res.status_code}",
+                )
             return []
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_relations",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                error_message=str(e),
+            )
             logger.warning(f"Failed to fetch relations from Jikan for {mal_id}: {e}")
             return []
 
     async def get_themes(self, mal_id: int) -> Dict[str, List[str]]:
         """Fetch Opening (OP) and Ending (ED) theme songs by MyAnimeList ID."""
         breaker = http_pool.breaker("jikan")
+        item_id = f"mal:{mal_id}"
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_themes",
+                "CIRCUIT_OPEN",
+                item_identifier=item_id,
+                error_message="Jikan circuit breaker open",
+            )
             return {"openings": [], "endings": []}
         await self._rate_limit()
         url = f"{self.base_url}/anime/{mal_id}/themes"
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("jikan", timeout=10.0)
             res = await client.get(url)
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
                 data = res.json().get("data", {})
+                openings = data.get("openings") or []
+                endings = data.get("endings") or []
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_themes",
+                    "SUCCESS",
+                    http_status=200,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    request_meta={"openings_count": len(openings), "endings_count": len(endings)},
+                )
                 return {
-                    "openings": data.get("openings") or [],
-                    "endings": data.get("endings") or [],
+                    "openings": openings,
+                    "endings": endings,
                 }
-            if res.status_code >= 429:
+            if res.status_code == 429:
+                breaker.record_failure(429)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_themes",
+                    "RATE_LIMITED",
+                    http_status=429,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message="Jikan rate limit exceeded (HTTP 429)",
+                )
+            elif res.status_code >= 400:
                 breaker.record_failure(res.status_code)
+                SourceLogger.fire_and_forget(
+                    "jikan",
+                    "get_themes",
+                    "FAILED",
+                    http_status=res.status_code,
+                    latency_ms=latency_ms,
+                    item_identifier=item_id,
+                    error_message=f"Jikan themes returned HTTP {res.status_code}",
+                )
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "get_themes",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                error_message=str(e),
+            )
             logger.debug(f"Failed to fetch themes from Jikan for {mal_id}: {e}")
         return {"openings": [], "endings": []}
 
@@ -248,24 +457,72 @@ class JikanClient:
             params["sort"] = direction
 
         url = f"{self.base_url}/anime"
+        item_id = f"search:{query or 'all'}"
         breaker = http_pool.breaker("jikan")
         if breaker.is_open:
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "search_anime",
+                "CIRCUIT_OPEN",
+                item_identifier=item_id,
+                error_message="Jikan circuit breaker open",
+            )
             return [], False
+        t0 = time.monotonic()
         try:
             client = http_pool.get_client("jikan", timeout=10.0)
             res = await client.get(url, params=params)
+            latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code != 200:
-                if res.status_code >= 429:
+                if res.status_code == 429:
+                    breaker.record_failure(429)
+                    SourceLogger.fire_and_forget(
+                        "jikan",
+                        "search_anime",
+                        "RATE_LIMITED",
+                        http_status=429,
+                        latency_ms=latency_ms,
+                        item_identifier=item_id,
+                        error_message="Jikan search rate limit exceeded (HTTP 429)",
+                    )
+                else:
                     breaker.record_failure(res.status_code)
+                    SourceLogger.fire_and_forget(
+                        "jikan",
+                        "search_anime",
+                        "FAILED",
+                        http_status=res.status_code,
+                        latency_ms=latency_ms,
+                        item_identifier=item_id,
+                        error_message=f"Jikan search returned HTTP {res.status_code}",
+                    )
                 logger.warning(f"Jikan search responded with {res.status_code} for q={query}")
                 return [], False
             breaker.record_success()
             body = res.json()
             raw_items = body.get("data", []) or []
             has_next = bool((body.get("pagination") or {}).get("has_next_page", False))
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "search_anime",
+                "SUCCESS",
+                http_status=200,
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                request_meta={"count": len(raw_items), "has_next": has_next},
+            )
             return [_normalize_jikan_anime(item) for item in raw_items], has_next
         except Exception as e:
+            latency_ms = (time.monotonic() - t0) * 1000
             breaker.record_failure()
+            SourceLogger.fire_and_forget(
+                "jikan",
+                "search_anime",
+                "FAILED",
+                latency_ms=latency_ms,
+                item_identifier=item_id,
+                error_message=str(e),
+            )
             logger.warning(f"Failed to search anime via Jikan (q={query}): {e}")
             return [], False
 

@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -9,7 +10,11 @@ from app.models.user import EmailOTP, User
 
 
 @pytest.mark.asyncio
-async def test_password_reset_flow():
+async def test_password_reset_flow(monkeypatch):
+    monkeypatch.setattr(
+        "app.services.email_service.EmailService.send_password_reset_email",
+        AsyncMock(return_value=None),
+    )
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:

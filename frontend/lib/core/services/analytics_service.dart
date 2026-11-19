@@ -9,57 +9,85 @@ import 'package:anitrack/core/services/app_logger.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
 
 class BehaviorEventRecord {
+  final String eventVersion;
   final String eventName;
   final String category;
   final String? screen;
+  final String? referrerRoute;
+  final String? entityType;
+  final String? entityId;
   final int? animeId;
   final int? postId;
   final int? durationMs;
   final double? value;
   final String? deviceClass;
   final String? platform;
+  final String? os;
+  final String? appVersion;
+  final String? anonymousId;
   final Map<String, dynamic> properties;
   final DateTime clientTimestamp;
 
   BehaviorEventRecord({
+    this.eventVersion = '1.0',
     required this.eventName,
     required this.category,
     this.screen,
+    this.referrerRoute,
+    this.entityType,
+    this.entityId,
     this.animeId,
     this.postId,
     this.durationMs,
     this.value,
     this.deviceClass,
     this.platform,
+    this.os,
+    this.appVersion,
+    this.anonymousId,
     this.properties = const {},
     DateTime? clientTimestamp,
   }) : clientTimestamp = clientTimestamp ?? DateTime.now().toUtc();
 
   Map<String, dynamic> toJson() => {
+        'event_version': eventVersion,
         'event_name': eventName,
         'category': category,
         if (screen != null) 'screen': screen,
+        if (referrerRoute != null) 'referrer_route': referrerRoute,
+        if (entityType != null) 'entity_type': entityType,
+        if (entityId != null) 'entity_id': entityId,
         if (animeId != null) 'anime_id': animeId,
         if (postId != null) 'post_id': postId,
         if (durationMs != null) 'duration_ms': durationMs,
         if (value != null) 'value': value,
         if (deviceClass != null) 'device_class': deviceClass,
         if (platform != null) 'platform': platform,
+        if (os != null) 'os': os,
+        if (appVersion != null) 'app_version': appVersion,
+        if (anonymousId != null) 'anonymous_id': anonymousId,
         'properties': properties,
         'client_timestamp': clientTimestamp.toUtc().toIso8601String(),
       };
 
   factory BehaviorEventRecord.fromJson(Map<String, dynamic> json) {
     return BehaviorEventRecord(
+      eventVersion: json['event_version'] as String? ?? '1.0',
       eventName: json['event_name'] as String? ?? 'unknown',
       category: json['category'] as String? ?? 'engagement',
       screen: json['screen'] as String?,
+      referrerRoute: json['referrer_route'] as String?,
+      entityType: json['entity_type'] as String?,
+      entityId: json['entity_id'] as String?,
       animeId: (json['anime_id'] as num?)?.toInt(),
       postId: (json['post_id'] as num?)?.toInt(),
       durationMs: (json['duration_ms'] as num?)?.toInt(),
       value: (json['value'] as num?)?.toDouble(),
       deviceClass: json['device_class'] as String?,
       platform: json['platform'] as String?,
+      os: json['os'] as String?,
+      appVersion: json['app_version'] as String?,
+      anonymousId: json['anonymous_id'] as String?,
       properties: json['properties'] is Map
           ? Map<String, dynamic>.from(json['properties'] as Map)
           : const {},
@@ -79,11 +107,13 @@ class AnalyticsService {
   }) : _analyticsEnabled = analyticsEnabled ?? _readEnabledFromHive() {
     _loadPersistedQueue();
     _deviceId = _resolveDeviceId();
+    _anonymousId = _resolveAnonymousId();
     _sessionId = _generateId('sess');
   }
 
   static const String _queueStorageKey = 'analytics_event_queue_v1';
   static const String _deviceIdStorageKey = 'analytics_device_id_v1';
+  static const String _anonIdStorageKey = 'analytics_anon_id_v1';
   static const String _enabledStorageKey = 'analytics_enabled';
   static const int maxQueueSize = 150;
 
@@ -104,16 +134,21 @@ class AnalyticsService {
   bool _analyticsEnabled;
   bool _isFlushing = false;
   late final String _deviceId;
+  late final String _anonymousId;
   late final String _sessionId;
   String? _currentDeviceClass;
   String? _activeScreen;
+  String? _referrerRoute;
   DateTime? _screenEnteredAt;
   Timer? _periodicTimer;
 
   bool get isEnabled => _analyticsEnabled;
   int get queuedCount => _queue.length;
   String get sessionId => _sessionId;
+  String get anonymousId => _anonymousId;
   String? get currentDeviceClass => _currentDeviceClass;
+  String? get activeScreen => _activeScreen;
+  String? get referrerRoute => _referrerRoute;
 
   void setAnalyticsEnabled(bool enabled) {
     _analyticsEnabled = enabled;
@@ -189,6 +224,19 @@ class AnalyticsService {
     return created;
   }
 
+  String _resolveAnonymousId() {
+    final box = _settingsBox();
+    final existing = box?.get(_anonIdStorageKey);
+    if (existing is String && existing.isNotEmpty) {
+      return existing;
+    }
+    final created = _generateId('anon');
+    try {
+      box?.put(_anonIdStorageKey, created);
+    } catch (_) {}
+    return created;
+  }
+
   void _loadPersistedQueue() {
     final box = _settingsBox();
     final raw = box?.get(_queueStorageKey);
@@ -222,6 +270,9 @@ class AnalyticsService {
     String eventName, {
     String category = 'engagement',
     String? screen,
+    String? referrerRoute,
+    String? entityType,
+    String? entityId,
     int? animeId,
     int? postId,
     int? durationMs,
@@ -230,15 +281,22 @@ class AnalyticsService {
   }) {
     if (!_analyticsEnabled) return;
     final record = BehaviorEventRecord(
+      eventVersion: '1.0',
       eventName: eventName,
       category: category,
       screen: screen ?? _activeScreen,
+      referrerRoute: referrerRoute ?? _referrerRoute,
+      entityType: entityType ?? (animeId != null ? 'anime' : null),
+      entityId: entityId ?? animeId?.toString(),
       animeId: animeId,
       postId: postId,
       durationMs: durationMs,
       value: value,
       deviceClass: _currentDeviceClass,
       platform: _currentPlatformName(),
+      os: _currentPlatformName(),
+      appVersion: '2.0.0',
+      anonymousId: _anonymousId,
       properties: properties,
     );
 
@@ -262,24 +320,33 @@ class AnalyticsService {
       final elapsedMs = now.difference(_screenEnteredAt!).inMilliseconds;
       if (elapsedMs >= 500) {
         track(
-          'screen_dwell',
+          'page.dwell',
           category: 'navigation',
           screen: _activeScreen,
+          referrerRoute: _referrerRoute,
           durationMs: elapsedMs,
         );
       }
     }
 
+    _referrerRoute = _activeScreen;
     _activeScreen = cleanRoute;
     _screenEnteredAt = now;
-    track('screen_view', category: 'navigation', screen: cleanRoute);
+    track(
+      'page.viewed',
+      category: 'navigation',
+      screen: cleanRoute,
+      referrerRoute: _referrerRoute,
+    );
   }
 
   void trackAnimeView(int animeId, {String? sourceSurface}) {
     track(
-      'anime_view',
-      category: 'engagement',
+      'anime.viewed',
+      category: 'discovery',
       animeId: animeId,
+      entityType: 'anime',
+      entityId: animeId.toString(),
       properties: {
         'surface': ?sourceSurface,
       },
@@ -289,10 +356,70 @@ class AnalyticsService {
   void trackAnimeDwell(int animeId, int durationMs) {
     if (durationMs < 1000) return;
     track(
-      'anime_dwell',
+      'anime.dwell',
       category: 'engagement',
       animeId: animeId,
+      entityType: 'anime',
+      entityId: animeId.toString(),
       durationMs: durationMs,
+    );
+  }
+
+  void trackGenreSelected(String genre, {int? animeId}) {
+    track(
+      'anime.genre.selected',
+      category: 'discovery',
+      animeId: animeId,
+      entityType: 'genre',
+      entityId: genre,
+      properties: {'genre': genre},
+    );
+  }
+
+  void trackCharacterViewed(int characterId, {int? animeId}) {
+    track(
+      'anime.character.viewed',
+      category: 'discovery',
+      animeId: animeId,
+      entityType: 'character',
+      entityId: characterId.toString(),
+      properties: {'character_id': characterId},
+    );
+  }
+
+  void trackStudioViewed(int studioId, {int? animeId}) {
+    track(
+      'anime.studio.viewed',
+      category: 'discovery',
+      animeId: animeId,
+      entityType: 'studio',
+      entityId: studioId.toString(),
+      properties: {'studio_id': studioId},
+    );
+  }
+
+  void trackStaffViewed(int staffId, {int? animeId}) {
+    track(
+      'anime.person.viewed',
+      category: 'discovery',
+      animeId: animeId,
+      entityType: 'staff',
+      entityId: staffId.toString(),
+      properties: {'staff_id': staffId},
+    );
+  }
+
+  void trackRelatedAnimeClick({required int sourceAnimeId, required int targetAnimeId}) {
+    track(
+      'anime.related.clicked',
+      category: 'discovery',
+      animeId: targetAnimeId,
+      entityType: 'anime',
+      entityId: targetAnimeId.toString(),
+      properties: {
+        'source_anime_id': sourceAnimeId,
+        'target_anime_id': targetAnimeId,
+      },
     );
   }
 
@@ -301,8 +428,9 @@ class AnalyticsService {
     required int resultCount,
     bool hasFilters = false,
   }) {
+    final eventName = resultCount == 0 ? 'anime.search.no_results' : 'anime.searched';
     track(
-      'search_executed',
+      eventName,
       category: 'search',
       screen: '/search',
       value: resultCount.toDouble(),
@@ -320,10 +448,12 @@ class AnalyticsService {
     required int rank,
   }) {
     track(
-      'search_result_click',
+      'anime.search.result_clicked',
       category: 'search',
       screen: '/search',
       animeId: animeId,
+      entityType: 'anime',
+      entityId: animeId.toString(),
       value: rank.toDouble(),
       properties: {
         'query': query,
@@ -338,10 +468,18 @@ class AnalyticsService {
     String? status,
     int? progress,
   }) {
+    final unifiedName = eventName == 'watchlist_add'
+        ? 'anime.watchlist.added'
+        : (eventName == 'watchlist_progress'
+            ? 'anime.watchlist.progress'
+            : (eventName == 'anime_completed' ? 'anime.completed' : eventName));
+
     track(
-      eventName,
+      unifiedName,
       category: 'engagement',
       animeId: animeId,
+      entityType: 'anime',
+      entityId: animeId.toString(),
       value: progress?.toDouble(),
       properties: {
         'status': ?status,
@@ -352,16 +490,18 @@ class AnalyticsService {
 
   void trackRating({required int animeId, required int score}) {
     track(
-      'anime_rating',
+      'anime.rating.submitted',
       category: 'engagement',
       animeId: animeId,
+      entityType: 'anime',
+      entityId: animeId.toString(),
       value: score.toDouble(),
     );
   }
 
   void trackFeatureUse(String feature, {int? animeId, String? screen}) {
     track(
-      'feature_use',
+      'feature.used',
       category: 'engagement',
       animeId: animeId,
       screen: screen,
@@ -372,7 +512,7 @@ class AnalyticsService {
   void trackRecommendationImpression(List<int> animeIds) {
     if (animeIds.isEmpty) return;
     track(
-      'recommendation_impression',
+      'anime.recommendation.impression',
       category: 'recommendation',
       animeId: animeIds.first,
       value: animeIds.length.toDouble(),
@@ -382,11 +522,74 @@ class AnalyticsService {
 
   void trackRecommendationClick(int animeId, {int? rank}) {
     track(
-      'recommendation_click',
+      'anime.recommendation.clicked',
       category: 'recommendation',
       animeId: animeId,
+      entityType: 'anime',
+      entityId: animeId.toString(),
       value: rank?.toDouble(),
       properties: {'rank': ?rank},
+    );
+  }
+
+  void trackImageLoadFailed({
+    required String url,
+    int? animeId,
+    String? reason,
+  }) {
+    final uri = Uri.tryParse(url);
+    final domain = uri?.host ?? 'external_cdn';
+    track(
+      'image.load.failed',
+      category: 'diagnostics',
+      animeId: animeId,
+      properties: {
+        'url': url,
+        'domain': domain,
+        'reason': ?reason,
+      },
+    );
+  }
+
+  void trackWebVitals({
+    double? lcpMs,
+    double? fcpMs,
+    double? ttfbMs,
+    double? clsScore,
+  }) {
+    track(
+      'perf.web_vitals',
+      category: 'performance',
+      properties: {
+        'lcp_ms': ?lcpMs,
+        'fcp_ms': ?fcpMs,
+        'ttfb_ms': ?ttfbMs,
+        'cls_score': ?clsScore,
+      },
+    );
+  }
+
+  void trackRouteTransition(String routeLocation, int durationMs) {
+    track(
+      'perf.route_transition',
+      category: 'performance',
+      screen: routeLocation,
+      durationMs: durationMs,
+    );
+  }
+
+  void trackSessionStart({Map<String, dynamic>? hardwareSummary}) {
+    track(
+      'session.started',
+      category: 'lifecycle',
+      properties: hardwareSummary ?? {},
+    );
+  }
+
+  void trackSessionEnd() {
+    track(
+      'session.ended',
+      category: 'lifecycle',
     );
   }
 
@@ -396,7 +599,7 @@ class AnalyticsService {
     String? screen,
   }) {
     track(
-      'app_error',
+      'error.captured',
       category: 'error',
       screen: screen,
       properties: {
@@ -417,6 +620,9 @@ class AnalyticsService {
         data: {
           'session_id': _sessionId,
           'device_id': _deviceId,
+          'anonymous_id': _anonymousId,
+          'os': _currentPlatformName(),
+          'app_version': '2.0.0',
           'events': batch.map((e) => e.toJson()).toList(),
         },
         options: Options(

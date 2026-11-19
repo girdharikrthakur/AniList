@@ -3,8 +3,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:anitrack/core/providers/activity_provider.dart';
-import 'package:anitrack/core/providers/data_sync_provider.dart';
-import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/shared/widgets/activity_center_sheet.dart';
 
 void main() {
