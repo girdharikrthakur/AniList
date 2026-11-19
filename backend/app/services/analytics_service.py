@@ -38,6 +38,7 @@ from app.schemas.analytics import (
     CreatorOpportunityItem,
     DeviceBreakdownItem,
     DeviceEnvironmentStatsResponse,
+    DeviceFleetItem,
     DeviceTelemetryAnalytics,
     DynamicFunnelResponse,
     DynamicFunnelStage,
@@ -289,9 +290,19 @@ class AnalyticsService:
             ).scalars().all()
             existing_post_ids = set(p_rows)
 
+        batch_fingerprint = (getattr(batch, "device_fingerprint", None) or batch.device_id or "").strip()[:64] or None
+        batch_hw = getattr(batch, "hardware", None) or {}
+
         created_events: List[BehaviorEvent] = []
         for ev in batch.events:
             safe_props = _sanitize_properties(ev.properties)
+            if batch_fingerprint and "device_fingerprint" not in safe_props:
+                safe_props["device_fingerprint"] = batch_fingerprint
+            if isinstance(batch_hw, dict):
+                for hk, hv in batch_hw.items():
+                    if hk not in safe_props and hv is not None:
+                        safe_props[hk] = hv
+
             if ev.event_name in {"search_executed", "anime.searched"}:
                 query_text = str(safe_props.get("query") or "").strip()
                 res_count = int(ev.value if ev.value is not None else (safe_props.get("result_count") or 0))
@@ -318,12 +329,28 @@ class AnalyticsService:
             os_val = (ev.os or batch.os or "").strip()[:32] or None
             app_ver = (ev.app_version or batch.app_version or "").strip()[:32] or None
 
+            effective_device_id = (
+                safe_props.get("device_fingerprint")
+                or batch_fingerprint
+                or (batch.device_id.strip()[:64] if batch.device_id else None)
+            )
+            if effective_device_id:
+                effective_device_id = str(effective_device_id).strip()[:64]
+
+            dev_class = ev.device_class.strip()[:24] if ev.device_class else None
+            if not dev_class and isinstance(batch_hw, dict):
+                model_str = str(batch_hw.get("device_model", "")).lower()
+                if "mobile" in model_str or "phone" in model_str:
+                    dev_class = "mobile"
+                elif "pc" in model_str or "windows" in model_str or "mac" in model_str or "linux" in model_str:
+                    dev_class = "desktop"
+
             row = BehaviorEvent(
                 event_version=ev.event_version or "1.0",
                 user_id=current_user.id if current_user else None,
                 anonymous_id=anon_id,
                 session_id=batch.session_id.strip()[:64],
-                device_id=batch.device_id.strip()[:64] if batch.device_id else None,
+                device_id=effective_device_id,
                 event_name=ev.event_name,
                 category=ev.category,
                 screen=ev.screen.strip()[:120] if ev.screen else None,
@@ -334,7 +361,7 @@ class AnalyticsService:
                 post_id=valid_post_id,
                 duration_ms=ev.duration_ms,
                 value=ev.value,
-                device_class=ev.device_class.strip()[:24] if ev.device_class else None,
+                device_class=dev_class,
                 platform=ev.platform.strip()[:24] if ev.platform else None,
                 os=os_val,
                 app_version=app_ver,
@@ -2401,6 +2428,7 @@ class AnalyticsService:
         dprs: Counter[str] = Counter()
         device_events: Counter[str] = Counter()
         device_errors: Counter[str] = Counter()
+        fleet_dict: Dict[str, Dict[str, Any]] = {}
 
         for ev in events:
             dc = ev.device_class or "unknown"
@@ -2417,10 +2445,65 @@ class AnalyticsService:
                 device_errors[dc] += 1
 
             props = _loads_raw_props(ev.properties_json)
-            if "viewport" in props:
-                resolutions[str(props["viewport"])] += 1
-            if "dpr" in props:
-                dprs[str(props["dpr"])] += 1
+            vp = props.get("viewport") or props.get("viewport_resolution")
+            if vp:
+                resolutions[str(vp)] += 1
+            dp = props.get("dpr") or props.get("device_pixel_ratio")
+            if dp:
+                dprs[str(dp)] += 1
+
+            # Identify deterministic device key
+            dev_fp = (
+                ev.device_id
+                or props.get("device_fingerprint")
+                or ev.anonymous_id
+                or (f"sess_{ev.session_id}" if ev.session_id else "unknown_dev")
+            )
+
+            if dev_fp not in fleet_dict:
+                fleet_dict[dev_fp] = {
+                    "fingerprint": dev_fp,
+                    "device_model": props.get("device_model") or (f"{os_name.capitalize()} Device" if os_name != "unknown" else "Unknown Device"),
+                    "platform_os": os_name,
+                    "device_class": dc,
+                    "cpu_cores": props.get("cpu_cores"),
+                    "cpu_arch": props.get("cpu_architecture") or props.get("cpu_arch"),
+                    "total_ram": props.get("total_ram"),
+                    "viewport_resolution": str(vp) if vp else None,
+                    "device_pixel_ratio": float(dp) if dp else None,
+                    "refresh_rate_hz": float(props.get("refresh_rate_hz")) if props.get("refresh_rate_hz") else None,
+                    "user_ids": set(),
+                    "event_count": 0,
+                    "first_seen_at": ev.created_at,
+                    "last_seen_at": ev.created_at,
+                }
+            entry = fleet_dict[dev_fp]
+            entry["event_count"] += 1
+            if ev.user_id is not None:
+                entry["user_ids"].add(ev.user_id)
+            if ev.created_at > entry["last_seen_at"]:
+                entry["last_seen_at"] = ev.created_at
+            if ev.created_at < entry["first_seen_at"]:
+                entry["first_seen_at"] = ev.created_at
+
+            if not entry.get("cpu_cores") and props.get("cpu_cores"):
+                entry["cpu_cores"] = props.get("cpu_cores")
+            if not entry.get("total_ram") and props.get("total_ram"):
+                entry["total_ram"] = props.get("total_ram")
+            if entry["device_model"] in {"Unknown Device", "unknown"} and props.get("device_model"):
+                entry["device_model"] = props.get("device_model")
+            if not entry.get("viewport_resolution") and vp:
+                entry["viewport_resolution"] = str(vp)
+            if not entry.get("device_pixel_ratio") and dp:
+                try:
+                    entry["device_pixel_ratio"] = float(dp)
+                except (ValueError, TypeError):
+                    pass
+            if not entry.get("refresh_rate_hz") and props.get("refresh_rate_hz"):
+                try:
+                    entry["refresh_rate_hz"] = float(props.get("refresh_rate_hz"))
+                except (ValueError, TypeError):
+                    pass
 
         error_rates = [
             {
@@ -2432,15 +2515,44 @@ class AnalyticsService:
             for dc, cnt in device_events.most_common(8)
         ]
 
+        total_unique = len(fleet_dict)
+        all_guests = sum(1 for d in fleet_dict.values() if len(d["user_ids"]) == 0)
+        sorted_entries = sorted(fleet_dict.values(), key=lambda x: x["last_seen_at"], reverse=True)
+
+        fleet_items: List[DeviceFleetItem] = [
+            DeviceFleetItem(
+                fingerprint=item["fingerprint"],
+                device_model=item["device_model"],
+                platform_os=item["platform_os"],
+                device_class=item["device_class"],
+                cpu_cores=item["cpu_cores"],
+                cpu_arch=item["cpu_arch"],
+                total_ram=item["total_ram"],
+                viewport_resolution=item["viewport_resolution"],
+                device_pixel_ratio=item["device_pixel_ratio"],
+                refresh_rate_hz=item["refresh_rate_hz"],
+                is_guest=len(item["user_ids"]) == 0,
+                user_count=len(item["user_ids"]),
+                event_count=item["event_count"],
+                last_seen_at=item["last_seen_at"],
+                first_seen_at=item["first_seen_at"],
+            )
+            for item in sorted_entries[:100]
+        ]
+
         return DeviceTelemetryAnalytics(
             window_days=window_days,
             total_device_records=len(events),
+            total_unique_devices=total_unique,
+            total_guest_devices=all_guests,
+            total_authenticated_devices=max(0, total_unique - all_guests),
             device_categories=dict(device_categories.most_common(10)),
             os_breakdown=dict(os_breakdown.most_common(10)),
             browser_or_client_breakdown=dict(clients.most_common(10)),
             screen_resolutions=dict(resolutions.most_common(8)),
             dpr_distribution=dict(dprs.most_common(6)),
             device_error_rates=error_rates,
+            device_fleet=fleet_items,
         )
 
     @staticmethod

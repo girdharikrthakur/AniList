@@ -172,6 +172,7 @@ class _AniTrackAppState extends ConsumerState<AniTrackApp>
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      ref.read(analyticsServiceProvider).initializeHardwareTelemetry(context);
       Future.delayed(const Duration(milliseconds: 300), () {
         if (!mounted) return;
         ref.read(dataSyncProvider.notifier).checkAndSync(reason: 'startup');

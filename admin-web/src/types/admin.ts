@@ -990,9 +990,30 @@ export interface UserInterestIntelligenceResponse {
   active_hours_distribution: Record<string, number>;
 }
 
+export interface DeviceFleetItem {
+  fingerprint: string;
+  device_model: string;
+  platform_os: string;
+  device_class: string;
+  cpu_cores?: number | null;
+  cpu_arch?: string | null;
+  total_ram?: string | null;
+  viewport_resolution?: string | null;
+  device_pixel_ratio?: number | null;
+  refresh_rate_hz?: number | null;
+  is_guest: boolean;
+  user_count: number;
+  event_count: number;
+  last_seen_at: string;
+  first_seen_at: string;
+}
+
 export interface DeviceTelemetryAnalytics {
   window_days: number;
   total_device_records: number;
+  total_unique_devices?: number;
+  total_guest_devices?: number;
+  total_authenticated_devices?: number;
   device_categories: Record<string, number>;
   os_breakdown: Record<string, number>;
   browser_or_client_breakdown: Record<string, number>;
@@ -1004,6 +1025,7 @@ export interface DeviceTelemetryAnalytics {
     error_count: number;
     error_rate_pct: number;
   }>;
+  device_fleet?: DeviceFleetItem[];
 }
 
 export interface PerformanceAnalyticsResponse {

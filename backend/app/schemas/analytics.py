@@ -58,6 +58,8 @@ class BehaviorEventBatchRequest(BaseModel):
     anonymous_id: Optional[str] = Field(None, max_length=64)
     os: Optional[str] = Field(None, max_length=32)
     app_version: Optional[str] = Field(None, max_length=32)
+    device_fingerprint: Optional[str] = Field(None, max_length=64)
+    hardware: Optional[Dict[str, Any]] = Field(default_factory=dict)
     events: List[BehaviorEventInput] = Field(..., min_length=1, max_length=100)
 
 
@@ -410,15 +412,37 @@ class UserInterestIntelligenceResponse(BaseModel):
     active_hours_distribution: Dict[str, int] = {}
 
 
+class DeviceFleetItem(BaseModel):
+    fingerprint: str
+    device_model: str = "Unknown Device"
+    platform_os: str = "unknown"
+    device_class: str = "desktop"
+    cpu_cores: Optional[int] = None
+    cpu_arch: Optional[str] = None
+    total_ram: Optional[str] = None
+    viewport_resolution: Optional[str] = None
+    device_pixel_ratio: Optional[float] = None
+    refresh_rate_hz: Optional[float] = None
+    is_guest: bool = True
+    user_count: int = 0
+    event_count: int = 0
+    last_seen_at: datetime
+    first_seen_at: datetime
+
+
 class DeviceTelemetryAnalytics(BaseModel):
     window_days: int = 30
     total_device_records: int = 0
+    total_unique_devices: int = 0
+    total_guest_devices: int = 0
+    total_authenticated_devices: int = 0
     device_categories: Dict[str, int] = {}
     os_breakdown: Dict[str, int] = {}
     browser_or_client_breakdown: Dict[str, int] = {}
     screen_resolutions: Dict[str, int] = {}
     dpr_distribution: Dict[str, int] = {}
     device_error_rates: List[Dict[str, Any]] = []
+    device_fleet: List[DeviceFleetItem] = []
 
 
 class PerformanceAnalyticsResponse(BaseModel):

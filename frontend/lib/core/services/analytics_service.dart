@@ -3,10 +3,13 @@ import 'dart:convert';
 import 'dart:math';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/widgets.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/services/app_logger.dart';
+import 'package:anitrack/core/utils/device_fingerprint_util.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
+import 'package:anitrack/core/utils/system_hardware_info.dart';
 
 class BehaviorEventRecord {
   final String eventVersion;
@@ -133,9 +136,10 @@ class AnalyticsService {
   final List<BehaviorEventRecord> _queue = [];
   bool _analyticsEnabled;
   bool _isFlushing = false;
-  late final String _deviceId;
-  late final String _anonymousId;
+  late String _deviceId;
+  late String _anonymousId;
   late final String _sessionId;
+  Map<String, dynamic>? _hardwareSnapshot;
   String? _currentDeviceClass;
   String? _activeScreen;
   String? _referrerRoute;
@@ -145,7 +149,9 @@ class AnalyticsService {
   bool get isEnabled => _analyticsEnabled;
   int get queuedCount => _queue.length;
   String get sessionId => _sessionId;
+  String get deviceId => _deviceId;
   String get anonymousId => _anonymousId;
+  Map<String, dynamic>? get hardwareSnapshot => _hardwareSnapshot;
   String? get currentDeviceClass => _currentDeviceClass;
   String? get activeScreen => _activeScreen;
   String? get referrerRoute => _referrerRoute;
@@ -212,6 +218,10 @@ class AnalyticsService {
   }
 
   String _resolveDeviceId() {
+    final cachedFp = DeviceFingerprintUtil.getCachedFingerprint();
+    if (cachedFp != null) {
+      return cachedFp;
+    }
     final box = _settingsBox();
     final existing = box?.get(_deviceIdStorageKey);
     if (existing is String && existing.isNotEmpty) {
@@ -230,11 +240,42 @@ class AnalyticsService {
     if (existing is String && existing.isNotEmpty) {
       return existing;
     }
-    final created = _generateId('anon');
+    final cachedFp = DeviceFingerprintUtil.getCachedFingerprint();
+    final created = (cachedFp != null && cachedFp.startsWith('fp_'))
+        ? 'anon_${cachedFp.substring(3)}'
+        : _generateId('anon');
     try {
       box?.put(_anonIdStorageKey, created);
     } catch (_) {}
     return created;
+  }
+
+  /// Initializes deterministic device fingerprint and hardware telemetry snapshot.
+  Future<void> initializeHardwareTelemetry(BuildContext context) async {
+    try {
+      final fingerprint = await DeviceFingerprintUtil.getOrComputeFingerprint(context);
+      _deviceId = fingerprint;
+      final box = _settingsBox();
+      box?.put(_deviceIdStorageKey, fingerprint);
+
+      if (_anonymousId.startsWith('anon_') && _anonymousId.length <= 16) {
+        _anonymousId = 'anon_${fingerprint.substring(3)}';
+        box?.put(_anonIdStorageKey, _anonymousId);
+      }
+
+      if (!context.mounted) return;
+      final hw = await SystemHardwareMetrics.collect(context);
+      _hardwareSnapshot = hw.toMap();
+      _hardwareSnapshot!['device_fingerprint'] = fingerprint;
+      final devLower = hw.deviceModel.toLowerCase();
+      if (devLower.contains('mobile') || devLower.contains('phone')) {
+        _currentDeviceClass = 'mobile';
+      } else if (devLower.contains('pc') || devLower.contains('windows') || devLower.contains('mac') || devLower.contains('linux')) {
+        _currentDeviceClass = 'desktop';
+      }
+    } catch (e) {
+      debugPrint('[AnalyticsService] Hardware telemetry initialization skipped: $e');
+    }
   }
 
   void _loadPersistedQueue() {
@@ -280,6 +321,27 @@ class AnalyticsService {
     Map<String, dynamic> properties = const {},
   }) {
     if (!_analyticsEnabled) return;
+
+    final enrichedProps = Map<String, dynamic>.from(properties);
+    enrichedProps['device_fingerprint'] = _deviceId;
+    if (_hardwareSnapshot != null) {
+      if (!enrichedProps.containsKey('device_model') && _hardwareSnapshot!['device_model'] != null) {
+        enrichedProps['device_model'] = _hardwareSnapshot!['device_model'];
+      }
+      if (!enrichedProps.containsKey('cpu_cores') && _hardwareSnapshot!['cpu_cores'] != null) {
+        enrichedProps['cpu_cores'] = _hardwareSnapshot!['cpu_cores'];
+      }
+      if (!enrichedProps.containsKey('total_ram') && _hardwareSnapshot!['total_ram'] != null) {
+        enrichedProps['total_ram'] = _hardwareSnapshot!['total_ram'];
+      }
+      if (!enrichedProps.containsKey('viewport') && _hardwareSnapshot!['viewport_resolution'] != null) {
+        enrichedProps['viewport'] = _hardwareSnapshot!['viewport_resolution'];
+      }
+      if (!enrichedProps.containsKey('dpr') && _hardwareSnapshot!['device_pixel_ratio'] != null) {
+        enrichedProps['dpr'] = _hardwareSnapshot!['device_pixel_ratio'];
+      }
+    }
+
     final record = BehaviorEventRecord(
       eventVersion: '1.0',
       eventName: eventName,
@@ -297,7 +359,7 @@ class AnalyticsService {
       os: _currentPlatformName(),
       appVersion: '2.0.0',
       anonymousId: _anonymousId,
-      properties: properties,
+      properties: enrichedProps,
     );
 
     if (_queue.length >= maxQueueSize) {
@@ -623,6 +685,8 @@ class AnalyticsService {
           'anonymous_id': _anonymousId,
           'os': _currentPlatformName(),
           'app_version': '2.0.0',
+          'device_fingerprint': _deviceId,
+          'hardware': _hardwareSnapshot ?? {},
           'events': batch.map((e) => e.toJson()).toList(),
         },
         options: Options(
