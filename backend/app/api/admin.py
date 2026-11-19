@@ -52,6 +52,7 @@ from app.schemas.admin import (
     CustomAnimeUpdate,
     EditorialCurationCreate,
     EditorialCurationItem,
+    EditorialCurationUpdate,
     ServerLogItem,
     ServerLogsResponse,
     SyncLogResponse,
@@ -508,6 +509,19 @@ async def create_curation(
 ):
     return await AdminService.create_curation(
         db, data, actor=current_user, ip_address=_client_ip(request)
+    )
+
+
+@router.patch("/curations/{curation_id}", response_model=EditorialCurationItem)
+async def update_curation(
+    curation_id: int,
+    request: Request,
+    data: EditorialCurationUpdate,
+    current_user: Annotated[User, Depends(require_permission("curations:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    return await AdminService.update_curation(
+        db, curation_id, data, actor=current_user, ip_address=_client_ip(request)
     )
 
 

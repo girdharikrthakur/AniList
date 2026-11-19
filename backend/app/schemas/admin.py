@@ -346,6 +346,20 @@ class EditorialCurationCreate(BaseModel):
         return _validate_safe_url(v, allow_media=True)
 
 
+class EditorialCurationUpdate(BaseModel):
+    slot_key: Optional[str] = Field(None, min_length=1, max_length=60)
+    priority: Optional[int] = Field(None, ge=1, le=100)
+    custom_title: Optional[str] = Field(None, max_length=255)
+    custom_subtitle: Optional[str] = Field(None, max_length=500)
+    custom_banner: Optional[str] = Field(None, max_length=500)
+    is_active: Optional[bool] = None
+
+    @field_validator("custom_banner")
+    @classmethod
+    def check_custom_banner(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_safe_url(v, allow_media=True)
+
+
 class EditorialCurationItem(BaseModel):
     id: int
     surface: str

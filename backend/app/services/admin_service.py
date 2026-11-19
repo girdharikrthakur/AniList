@@ -62,6 +62,7 @@ from app.schemas.admin import (
     CustomAnimeUpdate,
     EditorialCurationCreate,
     EditorialCurationItem,
+    EditorialCurationUpdate,
     EmailAuthConfig,
     OAuthConfig,
     PublicFeatureFlagsResponse,
@@ -1853,6 +1854,15 @@ class AdminService:
         ]
 
     @staticmethod
+    async def _invalidate_curation_caches(db: AsyncSession) -> None:
+        try:
+            await cache_service.delete("catalog:featured")
+            await cache_service.delete_prefix("catalog:discover_bundle:")
+            await SyncVersionService.bump_domains(db, ["catalog"])
+        except Exception:
+            pass
+
+    @staticmethod
     async def create_curation(
         db: AsyncSession,
         data: EditorialCurationCreate,
@@ -1879,6 +1889,8 @@ class AdminService:
         await db.commit()
         await db.refresh(curation)
 
+        await AdminService._invalidate_curation_caches(db)
+
         await AdminService.record_audit_log(
             db,
             actor=actor,
@@ -1888,6 +1900,75 @@ class AdminService:
             summary=f"Pinned '{anime.title_romaji}' to {curation.surface}:{curation.slot_key} (priority {curation.priority})",
             ip_address=ip_address,
         )
+        return EditorialCurationItem(
+            id=curation.id,
+            surface=curation.surface,
+            slot_key=curation.slot_key,
+            anime_id=curation.anime_id,
+            anime_title=anime.title_english or anime.title_romaji,
+            anime_cover=anime.cover_image_large or anime.cover_image_medium,
+            priority=curation.priority,
+            custom_title=curation.custom_title,
+            custom_subtitle=curation.custom_subtitle,
+            custom_banner=curation.custom_banner,
+            is_active=curation.is_active,
+            updated_at=curation.updated_at,
+        )
+
+    @staticmethod
+    async def update_curation(
+        db: AsyncSession,
+        curation_id: int,
+        data: EditorialCurationUpdate,
+        actor: User,
+        ip_address: Optional[str] = None,
+    ) -> EditorialCurationItem:
+        stmt = (
+            select(EditorialCuration, Anime)
+            .join(Anime, EditorialCuration.anime_id == Anime.id)
+            .where(EditorialCuration.id == curation_id)
+        )
+        row = (await db.execute(stmt)).first()
+        if not row:
+            raise HTTPException(status_code=404, detail="Curation not found")
+        curation, anime = row
+
+        changes: dict[str, object] = {}
+        if data.slot_key is not None:
+            curation.slot_key = data.slot_key.strip()
+            changes["slot_key"] = curation.slot_key
+        if data.priority is not None:
+            curation.priority = data.priority
+            changes["priority"] = curation.priority
+        if data.custom_title is not None:
+            curation.custom_title = data.custom_title.strip() if data.custom_title.strip() else None
+            changes["custom_title"] = curation.custom_title
+        if data.custom_subtitle is not None:
+            curation.custom_subtitle = data.custom_subtitle.strip() if data.custom_subtitle.strip() else None
+            changes["custom_subtitle"] = curation.custom_subtitle
+        if data.custom_banner is not None:
+            curation.custom_banner = data.custom_banner.strip() if data.custom_banner.strip() else None
+            changes["custom_banner"] = curation.custom_banner
+        if data.is_active is not None:
+            curation.is_active = data.is_active
+            changes["is_active"] = curation.is_active
+
+        await db.commit()
+        await db.refresh(curation)
+
+        await AdminService._invalidate_curation_caches(db)
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="curation.update",
+            target_type="curation",
+            target_id=str(curation.id),
+            summary=f"Updated curation #{curation.id} ({curation.surface}:{curation.slot_key})",
+            changes=changes,
+            ip_address=ip_address,
+        )
+
         return EditorialCurationItem(
             id=curation.id,
             surface=curation.surface,
@@ -1921,6 +2002,8 @@ class AdminService:
         await db.delete(c)
         await db.commit()
 
+        await AdminService._invalidate_curation_caches(db)
+
         await AdminService.record_audit_log(
             db,
             actor=actor,
@@ -1947,6 +2030,9 @@ class AdminService:
             deleted_ids.append(item.id)
             await db.delete(item)
         await db.commit()
+
+        if deleted_ids:
+            await AdminService._invalidate_curation_caches(db)
 
         skipped = max(0, len(unique_ids) - len(deleted_ids))
         if deleted_ids:

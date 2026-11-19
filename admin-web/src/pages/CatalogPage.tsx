@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from 'react';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import React, { useMemo, useState, useEffect, useRef } from 'react';
+import { useMutation, useQuery, useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import {
   useReactTable,
   getCoreRowModel,
@@ -19,6 +19,10 @@ import {
   IconLayoutGrid,
   IconTable,
   IconSearchOff,
+  IconLayers,
+  IconInfinity,
+  IconArrowUp,
+  IconRefresh,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
 import { BulkActionBar } from '../components/BulkActionBar';
@@ -73,11 +77,30 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     const saved = localStorage.getItem('anitrack_catalog_view_mode');
     return saved === 'grid' ? 'grid' : 'table';
   });
+  const [scrollMode, setScrollMode] = useState<'pagination' | 'infinite'>(() => {
+    const saved = localStorage.getItem('anitrack_catalog_scroll_mode');
+    return saved === 'infinite' ? 'infinite' : 'pagination';
+  });
+  const [showScrollTop, setShowScrollTop] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement | null>(null);
 
   const handleSetViewMode = (mode: 'table' | 'grid') => {
     setViewMode(mode);
     localStorage.setItem('anitrack_catalog_view_mode', mode);
   };
+
+  const handleSetScrollMode = (mode: 'pagination' | 'infinite') => {
+    setScrollMode(mode);
+    localStorage.setItem('anitrack_catalog_scroll_mode', mode);
+  };
+
+  useEffect(() => {
+    const handleScroll = () => {
+      setShowScrollTop(window.scrollY > 400);
+    };
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => window.removeEventListener('scroll', handleScroll);
+  }, []);
 
   React.useEffect(() => {
     const t = setTimeout(() => {
@@ -87,7 +110,14 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     return () => clearTimeout(t);
   }, [search]);
 
-  const { data, isLoading, isError, refetch, isFetching } = useQuery({
+  // Standard Pagination Query
+  const {
+    data: pagedData,
+    isLoading: isPagedLoading,
+    isError: isPagedError,
+    refetch: refetchPaged,
+    isFetching: isPagedFetching,
+  } = useQuery({
     queryKey: ['admin-catalog', debouncedSearch, filterBy, sortBy, page],
     queryFn: () =>
       adminApi.listAnime({
@@ -97,14 +127,93 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         page,
         per_page: 20,
       }),
+    enabled: scrollMode === 'pagination',
     placeholderData: (prev) => prev,
   });
+
+  // Continuous Infinite Scroll Query
+  const {
+    data: infiniteData,
+    isLoading: isInfiniteLoading,
+    isError: isInfiniteError,
+    refetch: refetchInfinite,
+    fetchNextPage,
+    hasNextPage,
+    isFetchingNextPage,
+    isFetching: isInfiniteFetching,
+  } = useInfiniteQuery({
+    queryKey: ['admin-catalog-infinite', debouncedSearch, filterBy, sortBy],
+    queryFn: ({ pageParam = 1 }) =>
+      adminApi.listAnime({
+        q: debouncedSearch || undefined,
+        filter_by: filterBy,
+        sort_by: sortBy,
+        page: pageParam as number,
+        per_page: 24,
+      }),
+    initialPageParam: 1,
+    getNextPageParam: (lastPage) =>
+      lastPage.page < lastPage.total_pages ? lastPage.page + 1 : undefined,
+    enabled: scrollMode === 'infinite',
+  });
+
+  // Unified items & metrics
+  const items: AdminAnimeRow[] = useMemo(() => {
+    if (scrollMode === 'infinite') {
+      return infiniteData?.pages.flatMap((p) => p.items) ?? [];
+    }
+    return pagedData?.items ?? [];
+  }, [scrollMode, infiniteData?.pages, pagedData?.items]);
+
+  const totalTitles =
+    scrollMode === 'infinite'
+      ? (infiniteData?.pages[0]?.total ?? 0)
+      : (pagedData?.total ?? 0);
+
+  const totalPages =
+    scrollMode === 'infinite'
+      ? (infiniteData?.pages[0]?.total_pages ?? 1)
+      : (pagedData?.total_pages ?? 1);
+
+  const currentPage =
+    scrollMode === 'infinite'
+      ? (infiniteData?.pages[infiniteData.pages.length - 1]?.page ?? 1)
+      : (pagedData?.page ?? 1);
+
+  const isLoading = scrollMode === 'infinite' ? isInfiniteLoading : isPagedLoading;
+  const isError = scrollMode === 'infinite' ? isInfiniteError : isPagedError;
+  const isFetching = scrollMode === 'infinite' ? isInfiniteFetching : isPagedFetching;
+  const refetch = () => {
+    if (scrollMode === 'infinite') refetchInfinite();
+    else refetchPaged();
+  };
+
+  // Infinite Scroll IntersectionObserver trigger
+  useEffect(() => {
+    if (scrollMode !== 'infinite' || !hasNextPage || isFetchingNextPage) return;
+
+    const el = sentinelRef.current;
+    if (!el) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries[0].isIntersecting && hasNextPage && !isFetchingNextPage) {
+          fetchNextPage();
+        }
+      },
+      { rootMargin: '350px' }
+    );
+
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [scrollMode, hasNextPage, isFetchingNextPage, fetchNextPage]);
 
   const bulkDeleteMut = useMutation({
     mutationFn: (ids: number[]) => adminApi.bulkDeleteAnime(ids),
     onSuccess: (res) => {
       setSelectedIds(new Set());
       qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
       qc.invalidateQueries({ queryKey: ['admin-dashboard'] });
       onToast?.(res.message);
     },
@@ -116,7 +225,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     },
   });
 
-  const pageIds = useMemo(() => (data?.items ?? []).map((r) => r.id), [data?.items]);
+  const pageIds = useMemo(() => items.map((r) => r.id), [items]);
   const allPageSelected = pageIds.length > 0 && pageIds.every((id) => selectedIds.has(id));
 
   const toggleSelectAll = () => {
@@ -314,7 +423,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   );
 
   const table = useReactTable({
-    data: data?.items ?? [],
+    data: items,
     columns,
     getCoreRowModel: getCoreRowModel(),
   });
@@ -408,6 +517,38 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             />
           </div>
 
+          {/* Scroll Mode Toggle (Pagination / Infinite) */}
+          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-0.5 shrink-0">
+            <Tooltip content="Classic Page-by-Page View" side="top">
+              <button
+                type="button"
+                onClick={() => handleSetScrollMode('pagination')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition ${
+                  scrollMode === 'pagination'
+                    ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <IconLayers className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Pages</span>
+              </button>
+            </Tooltip>
+            <Tooltip content="Continuous Infinite Scroll Stream" side="top">
+              <button
+                type="button"
+                onClick={() => handleSetScrollMode('infinite')}
+                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition ${
+                  scrollMode === 'infinite'
+                    ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
+                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                }`}
+              >
+                <IconInfinity className="h-3.5 w-3.5" />
+                <span className="hidden sm:inline">Infinite</span>
+              </button>
+            </Tooltip>
+          </div>
+
           {/* View Mode Toggle (Table / Grid) */}
           <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-0.5 shrink-0">
             <Tooltip content="Dense Table Data View" side="top">
@@ -462,7 +603,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             />
           ) : isLoading ? (
             <div className="py-20 text-center text-xs text-slate-400">Loading catalog records...</div>
-          ) : (data?.items?.length ?? 0) === 0 ? (
+          ) : items.length === 0 ? (
             <EmptyState
               icon={IconSearchOff}
               title="No anime records found"
@@ -482,143 +623,189 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               }}
             />
           ) : (
-            <div
-              key={page}
-              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 2xl:grid-cols-10 gap-2.5 sm:gap-3 animate-table-swap gpu-layer"
-            >
-              {data?.items.map((anime) => {
-                const isSelected = selectedIds.has(anime.id);
-                const hasCover = Boolean(anime.cover_image_large);
-                const title = anime.title_english || anime.title_romaji || 'Untitled';
-                const score = anime.avg_score;
-                return (
-                  <div
-                    key={anime.id}
-                    onClick={() => onInspectAnime(anime.id)}
-                    className={`group relative flex flex-col rounded-xl overflow-hidden border cursor-pointer transition duration-150 bg-slate-50 dark:bg-white/[0.02] hover:border-orange-500/50 hover:shadow-md ${
-                      isSelected
-                        ? 'border-orange-500 ring-2 ring-orange-500/30'
-                        : 'border-slate-200 dark:border-white/10'
-                    }`}
-                  >
-                    {/* Poster Image (3:4 ratio) */}
-                    <div className="relative aspect-[3/4] w-full overflow-hidden bg-slate-200 dark:bg-white/5">
-                      {hasCover ? (
-                        <img
-                          src={anime.cover_image_large!}
-                          alt={title}
-                          loading="lazy"
-                          onError={(e) => {
-                            (e.target as HTMLElement).style.display = 'none';
-                          }}
-                          className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                        />
-                      ) : (
-                        <div className="flex h-full w-full items-center justify-center text-slate-400">
-                          <IconImageOff className="h-8 w-8 stroke-1" />
-                        </div>
-                      )}
-
-                      {/* Top Badges & Checkbox Overlay */}
-                      <div className="absolute top-1.5 inset-x-1.5 flex items-center justify-between gap-1 z-10 pointer-events-none">
-                        <div
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            toggleRow(anime.id);
-                          }}
-                          className="pointer-events-auto h-5 w-5 rounded bg-black/60 backdrop-blur-xs flex items-center justify-center cursor-pointer border border-white/20 hover:border-orange-400 transition"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={isSelected}
-                            onChange={() => {}}
-                            className="accent-orange-600 h-3 w-3 rounded cursor-pointer"
+            <>
+              <div
+                key={scrollMode === 'pagination' ? page : 'infinite'}
+                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 2xl:grid-cols-10 gap-2.5 sm:gap-3 animate-table-swap gpu-layer"
+              >
+                {items.map((anime) => {
+                  const isSelected = selectedIds.has(anime.id);
+                  const hasCover = Boolean(anime.cover_image_large);
+                  const title = anime.title_english || anime.title_romaji || 'Untitled';
+                  const score = anime.avg_score;
+                  return (
+                    <div
+                      key={anime.id}
+                      onClick={() => onInspectAnime(anime.id)}
+                      className={`group relative flex flex-col rounded-xl overflow-hidden border cursor-pointer transition duration-150 bg-slate-50 dark:bg-white/[0.02] hover:border-orange-500/50 hover:shadow-md ${
+                        isSelected
+                          ? 'border-orange-500 ring-2 ring-orange-500/30'
+                          : 'border-slate-200 dark:border-white/10'
+                      }`}
+                    >
+                      {/* Poster Image (3:4 ratio) */}
+                      <div className="relative aspect-[3/4] w-full overflow-hidden bg-slate-200 dark:bg-white/5">
+                        {hasCover ? (
+                          <img
+                            src={anime.cover_image_large!}
+                            alt={title}
+                            loading="lazy"
+                            onError={(e) => {
+                              (e.target as HTMLElement).style.display = 'none';
+                            }}
+                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                           />
-                        </div>
+                        ) : (
+                          <div className="flex h-full w-full items-center justify-center text-slate-400">
+                            <IconImageOff className="h-8 w-8 stroke-1" />
+                          </div>
+                        )}
 
-                        <div className="flex items-center gap-1">
-                          {anime.is_custom && (
-                            <span className="rounded bg-amber-500 text-black text-[8px] font-bold px-1 py-0.5 tracking-tight uppercase shadow-xs">
-                              Custom
-                            </span>
-                          )}
-                          <span className="rounded bg-black/75 backdrop-blur-xs text-white text-[9px] font-mono px-1.5 py-0.5">
-                            {anime.format || 'TV'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Score Pill */}
-                      {score !== null && score !== undefined && (
-                        <div className="absolute bottom-1.5 right-1.5 z-10">
-                          <span
-                            className={`rounded px-1.5 py-0.5 text-[9px] font-mono font-bold backdrop-blur-xs shadow-xs ${
-                              score >= 80
-                                ? 'bg-emerald-500/90 text-white'
-                                : score >= 65
-                                ? 'bg-amber-500/90 text-white'
-                                : 'bg-black/75 text-slate-300'
-                            }`}
+                        {/* Top Badges & Checkbox Overlay */}
+                        <div className="absolute top-1.5 inset-x-1.5 flex items-center justify-between gap-1 z-10 pointer-events-none">
+                          <div
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleRow(anime.id);
+                            }}
+                            className="pointer-events-auto h-5 w-5 rounded bg-black/60 backdrop-blur-xs flex items-center justify-center cursor-pointer border border-white/20 hover:border-orange-400 transition"
                           >
-                            {score}%
+                            <input
+                              type="checkbox"
+                              checked={isSelected}
+                              onChange={() => {}}
+                              className="accent-orange-600 h-3 w-3 rounded cursor-pointer"
+                            />
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            {anime.is_custom && (
+                              <span className="rounded bg-amber-500 text-black text-[8px] font-bold px-1 py-0.5 tracking-tight uppercase shadow-xs">
+                                Custom
+                              </span>
+                            )}
+                            <span className="rounded bg-black/75 backdrop-blur-xs text-white text-[9px] font-mono px-1.5 py-0.5">
+                              {anime.format || 'TV'}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Score Pill */}
+                        {score !== null && score !== undefined && (
+                          <div className="absolute bottom-1.5 right-1.5 z-10">
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[9px] font-mono font-bold backdrop-blur-xs shadow-xs ${
+                                score >= 80
+                                  ? 'bg-emerald-500/90 text-white'
+                                  : score >= 65
+                                  ? 'bg-amber-500/90 text-white'
+                                  : 'bg-black/75 text-slate-300'
+                              }`}
+                            >
+                              {score}%
+                            </span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Meta info */}
+                      <div className="p-2 flex-1 flex flex-col justify-between">
+                        <div>
+                          <div
+                            title={title}
+                            className="text-[11px] font-semibold line-clamp-2 text-slate-900 dark:text-slate-100 group-hover:text-orange-600 dark:group-hover:text-orange-400 transition leading-snug"
+                          >
+                            {title}
+                          </div>
+                          <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
+                            {anime.season_year ? `${anime.season_year} · ` : ''}
+                            {anime.episodes ? `${anime.episodes} eps` : anime.status?.toLowerCase().replace('_', ' ') || 'unknown'}
+                          </div>
+                        </div>
+
+                        <div className="mt-1.5 pt-1.5 border-t border-slate-200/80 dark:border-white/5 flex items-center justify-between text-[9px] text-slate-400">
+                          <span className="font-mono">#{anime.id}</span>
+                          <span className="capitalize text-slate-500 dark:text-slate-400 truncate max-w-[70px]">
+                            {anime.status?.toLowerCase().replace('_', ' ') || ''}
                           </span>
                         </div>
-                      )}
+                      </div>
                     </div>
+                  );
+                })}
+              </div>
 
-                    {/* Meta info */}
-                    <div className="p-2 flex-1 flex flex-col justify-between">
-                      <div>
+              {/* Infinite Scroll Loaders & Footer */}
+              {scrollMode === 'infinite' ? (
+                <div className="mt-6 space-y-4">
+                  {/* Bottom sentinel for automatic intersection fetching */}
+                  <div ref={sentinelRef} className="h-6 w-full" />
+
+                  {isFetchingNextPage && (
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 gap-2.5 sm:gap-3">
+                      {[1, 2, 3, 4, 5, 6].map((idx) => (
                         <div
-                          title={title}
-                          className="text-[11px] font-semibold line-clamp-2 text-slate-900 dark:text-slate-100 group-hover:text-orange-600 dark:group-hover:text-orange-400 transition leading-snug"
-                        >
-                          {title}
-                        </div>
-                        <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
-                          {anime.season_year ? `${anime.season_year} · ` : ''}
-                          {anime.episodes ? `${anime.episodes} eps` : anime.status?.toLowerCase().replace('_', ' ') || 'unknown'}
-                        </div>
-                      </div>
-
-                      <div className="mt-1.5 pt-1.5 border-t border-slate-200/80 dark:border-white/5 flex items-center justify-between text-[9px] text-slate-400">
-                        <span className="font-mono">#{anime.id}</span>
-                        <span className="capitalize text-slate-500 dark:text-slate-400 truncate max-w-[70px]">
-                          {anime.status?.toLowerCase().replace('_', ' ') || ''}
-                        </span>
-                      </div>
+                          key={idx}
+                          className="h-44 rounded-xl bg-slate-100 dark:bg-white/5 animate-pulse"
+                        />
+                      ))}
                     </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
+                  )}
 
-          {/* Grid Pagination Footer */}
-          <div className="border-t border-slate-200 dark:border-white/10 mt-4 pt-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-500 dark:text-slate-400">
-            <div className="text-center sm:text-left">
-              Showing page <span className="font-semibold text-slate-800 dark:text-slate-200">{data?.page ?? 1}</span>{' '}
-              of <span className="font-semibold text-slate-800 dark:text-slate-200">{data?.total_pages ?? 1}</span> (
-              <span className="tabular-nums">{data?.total?.toLocaleString() ?? 0}</span> total titles
-              {isFetching ? ' · updating...' : ''})
-            </div>
-            <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-              <button
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-              >
-                <IconChevronLeft className="h-3.5 w-3.5" /> Prev
-              </button>
-              <button
-                disabled={!data || page >= data.total_pages}
-                onClick={() => setPage((p) => p + 1)}
-                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-              >
-                Next <IconChevronRight className="h-3.5 w-3.5" />
-              </button>
-            </div>
-          </div>
+                  <div className="border-t border-slate-200 dark:border-white/10 pt-4 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+                    <div>
+                      Loaded <span className="font-semibold text-slate-800 dark:text-slate-200">{items.length}</span> of{' '}
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">{totalTitles.toLocaleString()}</span> titles
+                      {isInfiniteFetching ? ' · syncing...' : ''}
+                    </div>
+
+                    {hasNextPage && !isFetchingNextPage && (
+                      <button
+                        type="button"
+                        onClick={() => fetchNextPage()}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 px-3.5 py-1.5 font-medium hover:border-orange-500 hover:text-orange-500 transition"
+                      >
+                        <IconRefresh className="h-3.5 w-3.5" />
+                        <span>Load Next Batch</span>
+                      </button>
+                    )}
+
+                    {!hasNextPage && items.length > 0 && (
+                      <span className="text-[11px] text-slate-400">
+                        You have reached the end of the catalog
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                /* Grid Pagination Footer */
+                <div className="border-t border-slate-200 dark:border-white/10 mt-4 pt-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-500 dark:text-slate-400">
+                  <div className="text-center sm:text-left">
+                    Showing page <span className="font-semibold text-slate-800 dark:text-slate-200">{currentPage}</span>{' '}
+                    of <span className="font-semibold text-slate-800 dark:text-slate-200">{totalPages}</span> (
+                    <span className="tabular-nums">{totalTitles.toLocaleString()}</span> total titles
+                    {isFetching ? ' · updating...' : ''})
+                  </div>
+                  <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+                    <button
+                      disabled={page <= 1}
+                      onClick={() => setPage((p) => Math.max(1, p - 1))}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
+                    >
+                      <IconChevronLeft className="h-3.5 w-3.5" /> Prev
+                    </button>
+                    <button
+                      disabled={page >= totalPages}
+                      onClick={() => setPage((p) => p + 1)}
+                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
+                    >
+                      Next <IconChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
       ) : (
         /* Table Container */
@@ -642,7 +829,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 ))}
               </thead>
               <tbody
-                key={page}
+                key={scrollMode === 'pagination' ? page : 'infinite-table'}
                 className="divide-y divide-slate-100 dark:divide-white/5 text-sm animate-table-swap gpu-layer"
               >
                 {isError ? (
@@ -703,32 +890,70 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             </table>
           </div>
 
-          {/* Pagination Footer */}
-          <div className="border-t border-slate-200 dark:border-white/10 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-500 dark:text-slate-400">
-            <div className="text-center sm:text-left">
-              Showing page <span className="font-semibold text-slate-800 dark:text-slate-200">{data?.page ?? 1}</span>{' '}
-              of <span className="font-semibold text-slate-800 dark:text-slate-200">{data?.total_pages ?? 1}</span> (
-              <span className="tabular-nums">{data?.total?.toLocaleString() ?? 0}</span> total titles
-              {isFetching ? ' · updating...' : ''})
+          {/* Table Footer (Infinite or Paged) */}
+          {scrollMode === 'infinite' ? (
+            <div className="border-t border-slate-200 dark:border-white/10 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 dark:text-slate-400">
+              <div ref={sentinelRef} className="h-1 w-full" />
+              <div>
+                Loaded <span className="font-semibold text-slate-800 dark:text-slate-200">{items.length}</span> of{' '}
+                <span className="font-semibold text-slate-800 dark:text-slate-200">{totalTitles.toLocaleString()}</span> titles
+                {isFetchingNextPage ? ' · loading next batch...' : ''}
+              </div>
+
+              {hasNextPage && !isFetchingNextPage && (
+                <button
+                  type="button"
+                  onClick={() => fetchNextPage()}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1 font-medium hover:border-orange-500 hover:text-orange-500 transition"
+                >
+                  <IconRefresh className="h-3.5 w-3.5" />
+                  <span>Load More</span>
+                </button>
+              )}
+
+              {!hasNextPage && items.length > 0 && (
+                <span className="text-[11px] text-slate-400">End of catalog records</span>
+              )}
             </div>
-            <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-              <button
-                disabled={page <= 1}
-                onClick={() => setPage((p) => Math.max(1, p - 1))}
-                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-              >
-                <IconChevronLeft className="h-3.5 w-3.5" /> Prev
-              </button>
-              <button
-                disabled={!data || page >= data.total_pages}
-                onClick={() => setPage((p) => p + 1)}
-                className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-              >
-                Next <IconChevronRight className="h-3.5 w-3.5" />
-              </button>
+          ) : (
+            <div className="border-t border-slate-200 dark:border-white/10 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-500 dark:text-slate-400">
+              <div className="text-center sm:text-left">
+                Showing page <span className="font-semibold text-slate-800 dark:text-slate-200">{currentPage}</span>{' '}
+                of <span className="font-semibold text-slate-800 dark:text-slate-200">{totalPages}</span> (
+                <span className="tabular-nums">{totalTitles.toLocaleString()}</span> total titles
+                {isFetching ? ' · updating...' : ''})
+              </div>
+              <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
+                <button
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
+                >
+                  <IconChevronLeft className="h-3.5 w-3.5" /> Prev
+                </button>
+                <button
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
+                >
+                  Next <IconChevronRight className="h-3.5 w-3.5" />
+                </button>
+              </div>
             </div>
-          </div>
+          )}
         </div>
+      )}
+
+      {/* Floating Scroll to Top Quick Action */}
+      {showScrollTop && (
+        <button
+          type="button"
+          onClick={() => window.scrollTo({ top: 0, behavior: 'smooth' })}
+          className="fixed bottom-6 right-6 z-40 p-3 rounded-full bg-orange-600 hover:bg-orange-500 text-white shadow-lg transition-all transform hover:scale-110 active:scale-95 border border-white/20"
+          title="Scroll to Top"
+        >
+          <IconArrowUp className="h-4 w-4" />
+        </button>
       )}
     </div>
   );

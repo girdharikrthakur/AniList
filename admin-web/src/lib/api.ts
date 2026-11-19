@@ -22,6 +22,7 @@ import type {
   CommunityPostCard,
   CommunityPostPagination,
   EditorialCurationItem,
+  EditorialCurationUpdatePayload,
   EpisodeItem,
   StreamingLinkItem,
   SyncLogItem,
@@ -307,6 +308,9 @@ export const adminApi = {
 
   createCuration: async (payload: Record<string, unknown>) =>
     (await api.post<EditorialCurationItem>('/admin/curations', payload)).data,
+
+  updateCuration: async (id: number, payload: EditorialCurationUpdatePayload) =>
+    (await api.patch<EditorialCurationItem>(`/admin/curations/${id}`, payload)).data,
 
   deleteCuration: async (id: number) => {
     await api.delete(`/admin/curations/${id}`);

@@ -453,6 +453,15 @@ export interface EditorialCurationItem {
   updated_at: string;
 }
 
+export interface EditorialCurationUpdatePayload {
+  slot_key?: string;
+  priority?: number;
+  custom_title?: string | null;
+  custom_subtitle?: string | null;
+  custom_banner?: string | null;
+  is_active?: boolean;
+}
+
 export interface AdminAuditLogItem {
   id: number;
   actor_id: number | null;
