@@ -12,6 +12,7 @@ import {
   Image as ImageIcon,
   Link2,
   Loader2,
+  Pencil,
   Plus,
   RefreshCw,
   Save,
@@ -21,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { adminApi } from '@/lib/api';
+import type { AnimeRelationItem } from '@/types/admin';
 import { CustomSelect } from './CustomDropdown';
 import { Tooltip } from './CustomTooltip';
 
@@ -91,13 +93,112 @@ export function AnimeInspectorDrawer({
     duration: '',
     season: '',
     season_year: '',
+    start_date: '',
+    end_date: '',
     avg_score: '',
+    imdb_id: '',
+    imdb_rating: '',
     cover_image_large: '',
     banner_image: '',
     description: '',
     genres: '',
     tags: '',
     studios: '',
+    manga_source_type: '',
+    manga_start_chapter: '',
+    manga_start_volume: '',
+    manga_read_url: '',
+  });
+
+  // Relation Modal / Form State
+  const [showRelationModal, setShowRelationModal] = useState(false);
+  const [editingRelIndex, setEditingRelIndex] = useState<number | null>(null);
+  const [relForm, setRelForm] = useState({
+    relation: 'SEQUEL',
+    title: '',
+    type: 'TV',
+    season_year: '',
+    episodes: '',
+    avg_score: '',
+    story_order_weight: '1',
+    is_canon: true,
+    cover_image: '',
+    url: '',
+  });
+
+  const openAddRelationModal = () => {
+    setEditingRelIndex(null);
+    setRelForm({
+      relation: 'SEQUEL',
+      title: '',
+      type: 'TV',
+      season_year: '',
+      episodes: '',
+      avg_score: '',
+      story_order_weight: '1',
+      is_canon: true,
+      cover_image: '',
+      url: '',
+    });
+    setShowRelationModal(true);
+  };
+
+  const openEditRelationModal = (rel: AnimeRelationItem, idx: number) => {
+    setEditingRelIndex(idx);
+    setRelForm({
+      relation: rel.relation || 'SEQUEL',
+      title: rel.title || '',
+      type: rel.type || 'TV',
+      season_year: rel.season_year?.toString() || '',
+      episodes: rel.episodes?.toString() || '',
+      avg_score: rel.avg_score?.toString() || '',
+      story_order_weight: (rel.story_order_weight ?? 0).toString(),
+      is_canon: rel.is_canon !== false,
+      cover_image: rel.cover_image || '',
+      url: rel.url || '',
+    });
+    setShowRelationModal(true);
+  };
+
+  const saveRelationMutation = useMutation({
+    mutationFn: () => {
+      const payload: AnimeRelationItem = {
+        relation: relForm.relation,
+        title: relForm.title.trim(),
+        type: relForm.type || null,
+        season_year: relForm.season_year ? Number(relForm.season_year) : null,
+        episodes: relForm.episodes ? Number(relForm.episodes) : null,
+        avg_score: relForm.avg_score ? Number(relForm.avg_score) : null,
+        story_order_weight: Number(relForm.story_order_weight) || 0,
+        is_canon: relForm.is_canon,
+        cover_image: relForm.cover_image.trim() || null,
+        url: relForm.url.trim() || null,
+      };
+      if (editingRelIndex !== null) {
+        return adminApi.updateAnimeRelation(animeId!, editingRelIndex, payload);
+      } else {
+        return adminApi.addAnimeRelation(animeId!, payload);
+      }
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
+      setShowRelationModal(false);
+      onToast(editingRelIndex !== null ? 'Relation updated!' : 'Relation added!', 'success');
+    },
+    onError: (err: any) => {
+      onToast(err?.response?.data?.detail || 'Failed to save relation.', 'error');
+    },
+  });
+
+  const deleteRelationMutation = useMutation({
+    mutationFn: (index: number) => adminApi.deleteAnimeRelation(animeId!, index),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
+      onToast('Relation removed!', 'success');
+    },
+    onError: (err: any) => {
+      onToast(err?.response?.data?.detail || 'Failed to delete relation.', 'error');
+    },
   });
 
   // New Episode form
@@ -140,13 +241,21 @@ export function AnimeInspectorDrawer({
         duration: detail.duration?.toString() ?? '',
         season: detail.season ?? '',
         season_year: detail.season_year?.toString() ?? '',
+        start_date: detail.start_date ?? '',
+        end_date: detail.end_date ?? '',
         avg_score: detail.avg_score?.toString() ?? '',
+        imdb_id: detail.imdb_id ?? '',
+        imdb_rating: detail.imdb_rating?.toString() ?? '',
         cover_image_large: detail.cover_image_large ?? '',
         banner_image: detail.banner_image ?? '',
         description: detail.description ?? '',
         genres: (detail.genres ?? []).join(', '),
         tags: (detail.tags ?? []).join(', '),
         studios: (detail.studios ?? []).map((s) => s.studio.name).join(', '),
+        manga_source_type: detail.manga_source_type ?? '',
+        manga_start_chapter: detail.manga_start_chapter ?? '',
+        manga_start_volume: detail.manga_start_volume ?? '',
+        manga_read_url: detail.manga_read_url ?? '',
       });
     }
   }, [detail]);
@@ -168,7 +277,11 @@ export function AnimeInspectorDrawer({
         duration: form.duration ? Number(form.duration) : null,
         season: form.season || null,
         season_year: form.season_year ? Number(form.season_year) : null,
+        start_date: form.start_date || null,
+        end_date: form.end_date || null,
         avg_score: form.avg_score ? Number(form.avg_score) : null,
+        imdb_id: form.imdb_id.trim() || null,
+        imdb_rating: form.imdb_rating ? Number(form.imdb_rating) : null,
         cover_image_large: form.cover_image_large.trim() || null,
         cover_image_medium: form.cover_image_large.trim() || null,
         banner_image: form.banner_image.trim() || null,
@@ -176,6 +289,10 @@ export function AnimeInspectorDrawer({
         genres: splitCsv(form.genres),
         tags: splitCsv(form.tags),
         studios: splitCsv(form.studios),
+        manga_source_type: form.manga_source_type.trim() || null,
+        manga_start_chapter: form.manga_start_chapter.trim() || null,
+        manga_start_volume: form.manga_start_volume.trim() || null,
+        manga_read_url: form.manga_read_url.trim() || null,
       });
     },
     onSuccess: () => {
@@ -704,6 +821,32 @@ export function AnimeInspectorDrawer({
                   value={form.avg_score}
                   onChange={(v) => setForm({ ...form, avg_score: v })}
                 />
+                <Field
+                  label="Release Date (Airing Start)"
+                  type="date"
+                  value={form.start_date}
+                  onChange={(v) => setForm({ ...form, start_date: v })}
+                />
+                <Field
+                  label="Conclusion Date (Airing End)"
+                  type="date"
+                  value={form.end_date}
+                  onChange={(v) => setForm({ ...form, end_date: v })}
+                />
+                <Field
+                  label="IMDb ID"
+                  placeholder="tt0111161"
+                  value={form.imdb_id}
+                  onChange={(v) => setForm({ ...form, imdb_id: v })}
+                />
+                <Field
+                  label="IMDb Rating (0 - 10)"
+                  type="number"
+                  step="0.1"
+                  placeholder="8.8"
+                  value={form.imdb_rating}
+                  onChange={(v) => setForm({ ...form, imdb_rating: v })}
+                />
               </div>
 
               <Field
@@ -742,6 +885,64 @@ export function AnimeInspectorDrawer({
                   onChange={(e) => setForm({ ...form, description: e.target.value })}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-sm text-slate-900 dark:text-slate-100 focus:border-amber-500 focus:outline-none"
                 />
+              </div>
+
+              {/* Manga / Source Adaptation Bridge */}
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-4 space-y-3">
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Source Adaptation Bridge (Where Anime Left Off)
+                </h4>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Source Type
+                    </label>
+                    <CustomSelect
+                      value={form.manga_source_type}
+                      onChange={(val) => setForm({ ...form, manga_source_type: val })}
+                      options={[
+                        { value: '', label: 'Unspecified' },
+                        ...['Manga', 'Light Novel', 'Webtoon', 'Visual Novel', 'Original'].map((o) => ({ value: o, label: o })),
+                      ]}
+                      placement="auto"
+                      size="md"
+                      className="w-full"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Start Chapter
+                    </label>
+                    <input
+                      placeholder="e.g. 102 or Ch. 45"
+                      value={form.manga_start_chapter}
+                      onChange={(e) => setForm({ ...form, manga_start_chapter: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Start Volume
+                    </label>
+                    <input
+                      placeholder="e.g. Vol. 12"
+                      value={form.manga_start_volume}
+                      onChange={(e) => setForm({ ...form, manga_start_volume: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Official Read / Source URL
+                    </label>
+                    <input
+                      placeholder="https://viz.com/shonenjump/..."
+                      value={form.manga_read_url}
+                      onChange={(e) => setForm({ ...form, manga_read_url: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                </div>
               </div>
 
               {/* Danger Zone */}
@@ -1199,12 +1400,22 @@ export function AnimeInspectorDrawer({
               {tab === 'relations' && (
                 <div className="space-y-4">
                   <div className="flex items-center justify-between">
-                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                      Franchise Watch Order & Relations ({detail.relations?.length ?? 0})
-                    </h4>
-                    <span className="text-[11px] text-slate-400">
-                      Ingested graph sequence & prequels/sequels
-                    </span>
+                    <div>
+                      <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                        Franchise Watch Order &amp; Relations ({detail.relations?.length ?? 0})
+                      </h4>
+                      <span className="text-[11px] text-slate-400">
+                        Interactive chronological timeline, release order &amp; canon classification
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={openAddRelationModal}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white px-3 py-1.5 text-xs font-semibold shadow-xs transition cursor-pointer"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>Add Relation</span>
+                    </button>
                   </div>
 
                   {(!detail.relations || detail.relations.length === 0) ? (
@@ -1213,14 +1424,23 @@ export function AnimeInspectorDrawer({
                       <p className="text-xs text-slate-400">
                         No franchise relations cached in DB yet.
                       </p>
-                      <button
-                        onClick={() => catchEverythingMutation.mutate()}
-                        disabled={catchEverythingMutation.isPending}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-semibold shadow-sm transition-all cursor-pointer"
-                      >
-                        <Database className="h-3.5 w-3.5" />
-                        Catch Everything Now
-                      </button>
+                      <div className="flex items-center justify-center gap-2">
+                        <button
+                          onClick={openAddRelationModal}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white px-3 py-1.5 text-xs font-semibold shadow-xs transition cursor-pointer"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          <span>Attach Relation</span>
+                        </button>
+                        <button
+                          onClick={() => catchEverythingMutation.mutate()}
+                          disabled={catchEverythingMutation.isPending}
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white px-3 py-1.5 text-xs font-semibold shadow-sm transition-all cursor-pointer"
+                        >
+                          <Database className="h-3.5 w-3.5" />
+                          <span>Catch Everything Now</span>
+                        </button>
+                      </div>
                     </div>
                   ) : (
                     <div className="space-y-2.5">
@@ -1247,9 +1467,21 @@ export function AnimeInspectorDrawer({
                               )}
                             </div>
                             <div className="min-w-0">
-                              <div className="flex items-center gap-2">
+                              <div className="flex flex-wrap items-center gap-2">
                                 <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400">
                                   {rel.relation}
+                                </span>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                    rel.is_canon !== false
+                                      ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                                      : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                                  }`}
+                                >
+                                  {rel.is_canon !== false ? 'Canon Core' : 'Non-Canon / Spin-Off'}
+                                </span>
+                                <span className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-700 dark:text-slate-300">
+                                  Watch Order #{rel.story_order_weight ?? 0}
                                 </span>
                                 {rel.type && (
                                   <span className="rounded bg-slate-200/80 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] text-slate-600 dark:text-slate-300">
@@ -1272,12 +1504,29 @@ export function AnimeInspectorDrawer({
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-3 shrink-0">
+                          <div className="flex items-center gap-1.5 shrink-0">
                             {rel.avg_score != null && (
-                              <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                              <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-xs font-bold text-emerald-600 dark:text-emerald-400 mr-1">
                                 {rel.avg_score.toFixed(1)}
                               </span>
                             )}
+                            <button
+                              type="button"
+                              onClick={() => openEditRelationModal(rel, idx)}
+                              className="rounded p-1.5 text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800 hover:text-slate-700 dark:hover:text-slate-200 transition cursor-pointer"
+                              title="Edit relation & watch order"
+                            >
+                              <Pencil className="h-3.5 w-3.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => deleteRelationMutation.mutate(idx)}
+                              disabled={deleteRelationMutation.isPending}
+                              className="rounded p-1.5 text-slate-400 hover:bg-rose-500/15 hover:text-rose-500 transition cursor-pointer"
+                              title="Remove relation"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
                             {rel.url && (
                               <a
                                 href={rel.url}
@@ -1321,6 +1570,187 @@ export function AnimeInspectorDrawer({
           </div>
         )}
       </div>
+
+      {/* Franchise Relation Add / Edit Modal */}
+      {showRelationModal && (
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto">
+          <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d111a] shadow-2xl overflow-hidden animate-scale-in my-8">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.02]">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                  {editingRelIndex !== null ? 'Edit Franchise Relation' : 'Attach Franchise Relation'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Configure watch order chronology, canon classification, and media type.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowRelationModal(false)}
+                className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 transition"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                saveRelationMutation.mutate();
+              }}
+              className="p-6 space-y-4"
+            >
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Relation Type *
+                  </label>
+                  <CustomSelect
+                    value={relForm.relation}
+                    onChange={(val) => setRelForm({ ...relForm, relation: val })}
+                    options={['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SPIN_OFF', 'ALTERNATIVE', 'OTHER'].map((o) => ({
+                      value: o,
+                      label: o,
+                    }))}
+                    placement="auto"
+                    size="md"
+                    className="w-full"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Format
+                  </label>
+                  <CustomSelect
+                    value={relForm.type}
+                    onChange={(val) => setRelForm({ ...relForm, type: val })}
+                    options={['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'].map((o) => ({
+                      value: o,
+                      label: o,
+                    }))}
+                    placement="auto"
+                    size="md"
+                    className="w-full"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Related Anime Title *
+                  </label>
+                  <input
+                    required
+                    placeholder="e.g. Demon Slayer: Entertainment District Arc"
+                    value={relForm.title}
+                    onChange={(e) => setRelForm({ ...relForm, title: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-white/[0.03] px-3 py-1.5 text-xs text-slate-900 dark:text-slate-100"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Story / Watch Order Weight
+                  </label>
+                  <input
+                    type="number"
+                    value={relForm.story_order_weight}
+                    onChange={(e) => setRelForm({ ...relForm, story_order_weight: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-white/[0.03] px-3 py-1.5 text-xs font-mono"
+                    placeholder="-1, 0, 1, 2..."
+                  />
+                  <p className="text-[10px] text-slate-400 mt-0.5">Lower numbers watch first</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Canon Classification
+                  </label>
+                  <button
+                    type="button"
+                    onClick={() => setRelForm({ ...relForm, is_canon: !relForm.is_canon })}
+                    className={`w-full py-1.5 px-3 rounded-lg text-xs font-bold uppercase transition flex items-center justify-center gap-1.5 ${
+                      relForm.is_canon
+                        ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                        : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                    }`}
+                  >
+                    {relForm.is_canon ? 'Canon Core' : 'Non-Canon / Spin-Off'}
+                  </button>
+                  <p className="text-[10px] text-slate-400 mt-0.5">Used by Canon-only filter</p>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Release Year
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="2023"
+                    value={relForm.season_year}
+                    onChange={(e) => setRelForm({ ...relForm, season_year: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-white/[0.03] px-3 py-1.5 text-xs font-mono"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Episodes Count
+                  </label>
+                  <input
+                    type="number"
+                    placeholder="12"
+                    value={relForm.episodes}
+                    onChange={(e) => setRelForm({ ...relForm, episodes: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-white/[0.03] px-3 py-1.5 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    Cover Image URL
+                  </label>
+                  <input
+                    placeholder="https://..."
+                    value={relForm.cover_image}
+                    onChange={(e) => setRelForm({ ...relForm, cover_image: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-white/[0.03] px-3 py-1.5 text-xs font-mono"
+                  />
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    External / Details URL
+                  </label>
+                  <input
+                    placeholder="https://anilist.co/anime/... or anitrack URL"
+                    value={relForm.url}
+                    onChange={(e) => setRelForm({ ...relForm, url: e.target.value })}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-white/[0.03] px-3 py-1.5 text-xs font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center justify-end gap-2.5 pt-3 border-t border-slate-100 dark:border-white/5">
+                <button
+                  type="button"
+                  onClick={() => setShowRelationModal(false)}
+                  className="px-4 py-2 rounded-xl text-xs font-semibold text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5 transition"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={saveRelationMutation.isPending || !relForm.title.trim()}
+                  className="px-4 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white text-xs font-semibold transition shadow-xs"
+                >
+                  {saveRelationMutation.isPending ? 'Saving...' : editingRelIndex !== null ? 'Update Relation' : 'Attach Relation'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

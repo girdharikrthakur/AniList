@@ -5,6 +5,15 @@ import { adminApi } from '@/lib/api';
 import { CustomSelect } from './CustomDropdown';
 import type { BulkImportResponse } from '@/types/admin';
 
+interface DraftRelation {
+  relation: string;
+  title: string;
+  type: string;
+  season_year?: number;
+  story_order_weight: number;
+  is_canon: boolean;
+}
+
 const INITIAL_CREATE_FORM = {
   title_romaji: '',
   title_english: '',
@@ -13,15 +22,23 @@ const INITIAL_CREATE_FORM = {
   status: 'FINISHED',
   season: '',
   season_year: '',
+  start_date: '',
+  end_date: '',
   episodes: '',
   duration: '',
   avg_score: '',
+  imdb_id: '',
+  imdb_rating: '',
   cover_image_large: '',
   banner_image: '',
   genres: 'Action, Adventure',
   tags: '',
   studios: '',
   description: '',
+  manga_source_type: '',
+  manga_start_chapter: '',
+  manga_start_volume: '',
+  manga_read_url: '',
 };
 
 const splitCsv = (raw: string) =>
@@ -41,6 +58,33 @@ export function CreateAnimeModal({
 }) {
   const qc = useQueryClient();
   const [form, setForm] = useState(INITIAL_CREATE_FORM);
+  const [relations, setRelations] = useState<DraftRelation[]>([]);
+  const [relRelation, setRelRelation] = useState('SEQUEL');
+  const [relTitle, setRelTitle] = useState('');
+  const [relType, setRelType] = useState('TV');
+  const [relYear, setRelYear] = useState('');
+  const [relOrderWeight, setRelOrderWeight] = useState('1');
+  const [relIsCanon, setRelIsCanon] = useState(true);
+
+  const handleAddRelation = () => {
+    if (!relTitle.trim()) return;
+    setRelations((prev) => [
+      ...prev,
+      {
+        relation: relRelation,
+        title: relTitle.trim(),
+        type: relType,
+        season_year: relYear ? Number(relYear) : undefined,
+        story_order_weight: Number(relOrderWeight) || 0,
+        is_canon: relIsCanon,
+      },
+    ]);
+    setRelTitle('');
+  };
+
+  const handleRemoveRelation = (idx: number) => {
+    setRelations((prev) => prev.filter((_, i) => i !== idx));
+  };
 
   const mutation = useMutation({
     mutationFn: () =>
@@ -52,20 +96,37 @@ export function CreateAnimeModal({
         status: form.status,
         season: form.season || null,
         season_year: form.season_year ? Number(form.season_year) : null,
+        start_date: form.start_date || null,
+        end_date: form.end_date || null,
         episodes: form.episodes ? Number(form.episodes) : null,
         duration: form.duration ? Number(form.duration) : null,
         avg_score: form.avg_score ? Number(form.avg_score) : null,
+        imdb_id: form.imdb_id.trim() || null,
+        imdb_rating: form.imdb_rating ? Number(form.imdb_rating) : null,
         cover_image_large: form.cover_image_large.trim() || null,
         banner_image: form.banner_image.trim() || null,
         description: form.description.trim() || null,
         genres: splitCsv(form.genres),
         tags: splitCsv(form.tags),
         studios: splitCsv(form.studios),
+        manga_source_type: form.manga_source_type.trim() || null,
+        manga_start_chapter: form.manga_start_chapter.trim() || null,
+        manga_start_volume: form.manga_start_volume.trim() || null,
+        manga_read_url: form.manga_read_url.trim() || null,
+        relations: relations.map((r) => ({
+          relation: r.relation,
+          title: r.title,
+          type: r.type,
+          season_year: r.season_year,
+          story_order_weight: r.story_order_weight,
+          is_canon: r.is_canon,
+        })),
       }),
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin-anime'] });
       qc.invalidateQueries({ queryKey: ['admin-analytics'] });
       setForm(INITIAL_CREATE_FORM);
+      setRelations([]);
       onToast('Custom anime created!', 'success');
       onClose();
     },
@@ -223,6 +284,48 @@ export function CreateAnimeModal({
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
               />
             </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Release Date (Airing Start)</label>
+              <input
+                type="date"
+                value={form.start_date}
+                onChange={(e) => setForm({ ...form, start_date: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">Conclusion Date (Airing End)</label>
+              <input
+                type="date"
+                value={form.end_date}
+                onChange={(e) => setForm({ ...form, end_date: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="mb-1 block text-xs font-semibold">IMDb ID</label>
+              <input
+                placeholder="tt0111161"
+                value={form.imdb_id}
+                onChange={(e) => setForm({ ...form, imdb_id: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm font-mono"
+              />
+            </div>
+            <div>
+              <label className="mb-1 block text-xs font-semibold">IMDb Rating (0 - 10)</label>
+              <input
+                type="number"
+                min={0}
+                max={10}
+                step="0.1"
+                placeholder="8.8"
+                value={form.imdb_rating}
+                onChange={(e) => setForm({ ...form, imdb_rating: e.target.value })}
+                className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+              />
+            </div>
           </div>
 
           <div>
@@ -275,6 +378,206 @@ export function CreateAnimeModal({
               onChange={(e) => setForm({ ...form, description: e.target.value })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
             />
+          </div>
+
+          {/* Manga / Source Adaptation Bridge */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-4 space-y-3">
+            <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+              Source Adaptation Bridge (Where Anime Left Off)
+            </h4>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Source Type</label>
+                <CustomSelect
+                  value={form.manga_source_type}
+                  onChange={(val) => setForm({ ...form, manga_source_type: val })}
+                  options={[
+                    { value: '', label: 'Unspecified' },
+                    ...['Manga', 'Light Novel', 'Webtoon', 'Visual Novel', 'Original'].map((o) => ({ value: o, label: o })),
+                  ]}
+                  placement="auto"
+                  size="md"
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Start Chapter</label>
+                <input
+                  placeholder="e.g. 102 or Ch. 45"
+                  value={form.manga_start_chapter}
+                  onChange={(e) => setForm({ ...form, manga_start_chapter: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Start Volume</label>
+                <input
+                  placeholder="e.g. Vol. 12"
+                  value={form.manga_start_volume}
+                  onChange={(e) => setForm({ ...form, manga_start_volume: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-semibold">Official Read / Source URL</label>
+                <input
+                  placeholder="https://viz.com/shonenjump/..."
+                  value={form.manga_read_url}
+                  onChange={(e) => setForm({ ...form, manga_read_url: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Franchise Watch Order & Relations */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-4 space-y-3">
+            <div className="flex items-center justify-between">
+              <div>
+                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                  Franchise Watch Order &amp; Relations ({relations.length})
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Link related prequels, sequels, or side stories and configure watch order weights &amp; canon status.
+                </p>
+              </div>
+            </div>
+
+            {/* Add Relation Row */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 p-3 space-y-3">
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5">
+                <div className="sm:col-span-3">
+                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Relation Type</label>
+                  <CustomSelect
+                    value={relRelation}
+                    onChange={(val) => setRelRelation(val)}
+                    options={['PREQUEL', 'SEQUEL', 'PARENT', 'SIDE_STORY', 'SPIN_OFF', 'ALTERNATIVE', 'OTHER'].map((o) => ({
+                      value: o,
+                      label: o,
+                    }))}
+                    placement="auto"
+                    size="sm"
+                    className="w-full"
+                  />
+                </div>
+                <div className="sm:col-span-5">
+                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Related Title *</label>
+                  <input
+                    placeholder="e.g. Demon Slayer Season 2"
+                    value={relTitle}
+                    onChange={(e) => setRelTitle(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Format</label>
+                  <CustomSelect
+                    value={relType}
+                    onChange={(val) => setRelType(val)}
+                    options={['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'].map((o) => ({
+                      value: o,
+                      label: o,
+                    }))}
+                    placement="auto"
+                    size="sm"
+                    className="w-full"
+                  />
+                </div>
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Release Year</label>
+                  <input
+                    type="number"
+                    placeholder="2023"
+                    value={relYear}
+                    onChange={(e) => setRelYear(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-2 py-1.5 text-xs text-center font-mono"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+                <div className="flex items-center gap-4">
+                  <div className="flex items-center gap-1.5">
+                    <label className="text-[10px] font-semibold text-slate-500">Story Order Weight:</label>
+                    <input
+                      type="number"
+                      value={relOrderWeight}
+                      onChange={(e) => setRelOrderWeight(e.target.value)}
+                      className="w-14 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1 text-xs text-center font-mono"
+                    />
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <label className="text-[10px] font-semibold text-slate-500">Canon:</label>
+                    <button
+                      type="button"
+                      onClick={() => setRelIsCanon(!relIsCanon)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase transition ${
+                        relIsCanon
+                          ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30'
+                          : 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border border-amber-500/30'
+                      }`}
+                    >
+                      {relIsCanon ? 'Canon Core' : 'Non-Canon / Spin-Off'}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={handleAddRelation}
+                  disabled={!relTitle.trim()}
+                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer transition shadow-xs"
+                >
+                  <Plus className="h-3 w-3" />
+                  <span>Attach Relation</span>
+                </button>
+              </div>
+            </div>
+
+            {/* List of Added Relations */}
+            {relations.length > 0 && (
+              <div className="space-y-2 pt-1">
+                {relations.map((r, idx) => (
+                  <div
+                    key={idx}
+                    className="flex items-center justify-between gap-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-3 py-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-600 dark:text-amber-400 shrink-0">
+                        {r.relation}
+                      </span>
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase shrink-0 ${
+                          r.is_canon
+                            ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                            : 'bg-amber-500/15 text-amber-600 dark:text-amber-400'
+                        }`}
+                      >
+                        {r.is_canon ? 'Canon' : 'Non-Canon'}
+                      </span>
+                      <span className="rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 text-[10px] font-mono text-slate-500 shrink-0">
+                        Order #{r.story_order_weight}
+                      </span>
+                      <span className="truncate font-medium text-slate-800 dark:text-slate-200">
+                        {r.title}
+                      </span>
+                      {r.season_year && (
+                        <span className="text-[10px] text-slate-400 font-mono shrink-0">
+                          ({r.season_year})
+                        </span>
+                      )}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveRelation(idx)}
+                      className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition shrink-0"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         </div>
 

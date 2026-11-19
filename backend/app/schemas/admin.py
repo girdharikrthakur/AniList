@@ -3,7 +3,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.auth.permissions import normalize_permissions
-from app.schemas.anime import AnimeListItem, normalize_media_url
+from app.schemas.anime import AnimeListItem, AnimeRelationItem, normalize_media_url
 from app.schemas.user import AppEmailStr, _validate_password_strength, _validate_username
 
 
@@ -66,6 +66,22 @@ class AdminAnalyticsOverview(BaseModel):
     zero_result_searches: List[ZeroResultQueryItem] = []
 
 
+class AnimeRelationUpsert(BaseModel):
+    relation: str = Field(..., max_length=50)  # PREQUEL, SEQUEL, PARENT, SIDE_STORY, SPIN_OFF, ALTERNATIVE, OTHER
+    title: str = Field(..., min_length=1, max_length=500)
+    anilist_id: Optional[int] = None
+    mal_id: Optional[int] = None
+    type: Optional[str] = Field(None, max_length=50)
+    status: Optional[str] = Field(None, max_length=50)
+    season_year: Optional[int] = None
+    episodes: Optional[int] = None
+    avg_score: Optional[float] = None
+    cover_image: Optional[str] = None
+    url: Optional[str] = None
+    story_order_weight: Optional[int] = 0
+    is_canon: Optional[bool] = True
+
+
 class CustomAnimeCreate(BaseModel):
     title_romaji: str = Field(..., min_length=1, max_length=500)
     title_english: Optional[str] = Field(None, max_length=500)
@@ -77,13 +93,23 @@ class CustomAnimeCreate(BaseModel):
     duration: Optional[int] = Field(None, ge=1)
     season: Optional[str] = Field(None, pattern="^(SPRING|SUMMER|FALL|WINTER)$")
     season_year: Optional[int] = Field(None, ge=1950, le=2035)
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
     cover_image_large: Optional[str] = None
     cover_image_medium: Optional[str] = None
     banner_image: Optional[str] = None
     avg_score: Optional[float] = Field(None, ge=0.0, le=10.0)
+    imdb_id: Optional[str] = None
+    imdb_rating: Optional[float] = Field(None, ge=0.0, le=10.0)
+    manga_source_type: Optional[str] = None
+    manga_start_chapter: Optional[str] = None
+    manga_start_volume: Optional[str] = None
+    manga_adaptation_notes: Optional[str] = None
+    manga_read_url: Optional[str] = None
     genres: List[str] = []
     tags: List[str] = []
     studios: List[str] = []
+    relations: List[AnimeRelationUpsert] = []
 
     @field_validator("cover_image_large", "cover_image_medium", "banner_image")
     @classmethod
@@ -102,6 +128,8 @@ class CustomAnimeUpdate(BaseModel):
     duration: Optional[int] = Field(None, ge=0)
     season: Optional[str] = Field(None, pattern="^(SPRING|SUMMER|FALL|WINTER)$")
     season_year: Optional[int] = Field(None, ge=1950, le=2035)
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
     cover_image_large: Optional[str] = None
     cover_image_medium: Optional[str] = None
     banner_image: Optional[str] = None
@@ -109,9 +137,15 @@ class CustomAnimeUpdate(BaseModel):
     popularity: Optional[int] = Field(None, ge=0)
     imdb_id: Optional[str] = None
     imdb_rating: Optional[float] = Field(None, ge=0.0, le=10.0)
+    manga_source_type: Optional[str] = None
+    manga_start_chapter: Optional[str] = None
+    manga_start_volume: Optional[str] = None
+    manga_adaptation_notes: Optional[str] = None
+    manga_read_url: Optional[str] = None
     genres: Optional[List[str]] = None
     tags: Optional[List[str]] = None
     studios: Optional[List[str]] = None
+    relations: Optional[List[AnimeRelationUpsert]] = None
 
     @field_validator("cover_image_large", "cover_image_medium", "banner_image")
     @classmethod

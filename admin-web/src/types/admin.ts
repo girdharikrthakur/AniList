@@ -314,6 +314,8 @@ export interface AnimeRelationItem {
   avg_score?: number | null;
   cover_image?: string | null;
   url?: string | null;
+  story_order_weight?: number | null;
+  is_canon?: boolean | null;
 }
 
 export interface AnimeDetail {
@@ -333,6 +335,8 @@ export interface AnimeDetail {
   duration: number | null;
   season: string | null;
   season_year: number | null;
+  start_date?: string | null;
+  end_date?: string | null;
   avg_score: number | null;
   popularity: number | null;
   trending?: number | null;
@@ -347,6 +351,11 @@ export interface AnimeDetail {
   gallery_images?: AnimeImageItem[];
   characters?: CharacterItem[];
   relations?: AnimeRelationItem[];
+  manga_source_type?: string | null;
+  manga_start_chapter?: string | null;
+  manga_start_volume?: string | null;
+  manga_adaptation_notes?: string | null;
+  manga_read_url?: string | null;
   imdb_id?: string | null;
   imdb_rating?: number | null;
   imdb_votes?: string | null;
@@ -1105,5 +1114,49 @@ export interface RetentionPurgeResponse {
   search_queries_purged: number;
   executed_at: string;
 }
+
+export interface SourceLogItem {
+  id: number;
+  source: 'anilist' | 'imdb' | 'jikan' | 'kitsu' | 'background_sync' | string;
+  action: string;
+  item_identifier: string | null;
+  status: 'SUCCESS' | 'FAILED' | 'RATE_LIMITED' | 'TIMEOUT' | 'CIRCUIT_OPEN' | string;
+  http_status: number | null;
+  error_message: string | null;
+  latency_ms: number | null;
+  request_meta: string | null;
+  created_at: string;
+}
+
+export interface SourceLogPagination {
+  items: SourceLogItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+}
+
+export interface SourceHealthItem {
+  name: string;
+  label: string;
+  status: 'HEALTHY' | 'CIRCUIT_OPEN' | 'DEGRADED' | string;
+  is_open: boolean;
+  failures: number;
+  failure_threshold: number;
+  reset_timeout_seconds: number;
+  recent_success_rate: number;
+  recent_total_calls: number;
+  recent_error_count: number;
+  recent_rate_limit_count: number;
+  avg_latency_ms: number | null;
+  last_request_at: string | null;
+  last_error_message: string | null;
+}
+
+export interface SourceHealthResponse {
+  sources: SourceHealthItem[];
+  timestamp: string;
+}
+
 
 

@@ -50,6 +50,7 @@ from app.schemas.admin import (
     BulkImportResponse,
     CustomAnimeCreate,
     CustomAnimeUpdate,
+    AnimeRelationUpsert,
     EditorialCurationCreate,
     EditorialCurationItem,
     EditorialCurationUpdate,
@@ -182,6 +183,8 @@ def _to_anime_detail_response(anime: Anime) -> AnimeDetailResponse:
         duration=anime.duration,
         season=anime.season,
         season_year=anime.season_year,
+        start_date=anime.start_date,
+        end_date=anime.end_date,
         avg_score=anime.avg_score,
         popularity=anime.popularity,
         trending=anime.trending,
@@ -192,6 +195,11 @@ def _to_anime_detail_response(anime: Anime) -> AnimeDetailResponse:
         imdb_id=anime.imdb_id,
         imdb_rating=anime.imdb_rating,
         imdb_votes=anime.imdb_votes,
+        manga_source_type=anime.manga_source_type,
+        manga_start_chapter=anime.manga_start_chapter,
+        manga_start_volume=anime.manga_start_volume,
+        manga_adaptation_notes=anime.manga_adaptation_notes,
+        manga_read_url=anime.manga_read_url,
         genres=genres,
         tags=tags,
         characters=anime.characters or [],
@@ -382,6 +390,63 @@ async def backfill_catalog_relations(
 ):
     """Scan and backfill franchise relations graph (Story order, Release order, Canon only) for catalog titles."""
     return await AnimeService.backfill_relations(db, limit=limit)
+
+
+@router.get("/anime/{anime_id}/relations", response_model=List[AnimeRelationItem])
+async def list_anime_relations(
+    anime_id: int,
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Retrieve full franchise watch order & relation graph for an anime."""
+    raw = await AdminService.list_anime_relations(db, anime_id)
+    return [AnimeRelationItem.model_validate(r) for r in raw]
+
+
+@router.post("/anime/{anime_id}/relations", response_model=List[AnimeRelationItem], status_code=status.HTTP_201_CREATED)
+async def add_anime_relation(
+    anime_id: int,
+    data: AnimeRelationUpsert,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("catalog:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Add a new franchise relation (with story watch order weight and canon status)."""
+    raw = await AdminService.add_anime_relation(
+        db, anime_id, data, actor=current_user, ip_address=_client_ip(request)
+    )
+    return [AnimeRelationItem.model_validate(r) for r in raw]
+
+
+@router.put("/anime/{anime_id}/relations/{relation_index}", response_model=List[AnimeRelationItem])
+async def update_anime_relation(
+    anime_id: int,
+    relation_index: int,
+    data: AnimeRelationUpsert,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("catalog:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Update an existing franchise relation's order, canon flag, or metadata."""
+    raw = await AdminService.update_anime_relation(
+        db, anime_id, relation_index, data, actor=current_user, ip_address=_client_ip(request)
+    )
+    return [AnimeRelationItem.model_validate(r) for r in raw]
+
+
+@router.delete("/anime/{anime_id}/relations/{relation_index}", response_model=List[AnimeRelationItem])
+async def delete_anime_relation(
+    anime_id: int,
+    relation_index: int,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("catalog:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Remove a franchise relation from an anime."""
+    raw = await AdminService.delete_anime_relation(
+        db, anime_id, relation_index, actor=current_user, ip_address=_client_ip(request)
+    )
+    return [AnimeRelationItem.model_validate(r) for r in raw]
 
 
 @router.delete("/anime/{id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -14,6 +14,7 @@ import type {
   AdminUserPagination,
   AnimeDetail,
   AnimeImageItem,
+  AnimeRelationItem,
   BehaviorAnalyticsSummary,
   CreatorOpportunitiesResponse,
   CohortRetentionResponse,
@@ -39,6 +40,9 @@ import type {
   EpisodeItem,
   StreamingLinkItem,
   SyncLogItem,
+  SourceHealthResponse,
+  SourceLogPagination,
+  SourceLogItem,
   ServerLogsResponse,
   StorageBatchCacheResponse,
   StorageConfig,
@@ -326,6 +330,18 @@ export const adminApi = {
   catchEverything: async (animeId: number) =>
     (await api.post<AnimeCacheAuditStatus>(`/admin/anime/${animeId}/catch-everything`)).data,
 
+  getAnimeRelations: async (animeId: number) =>
+    (await api.get<AnimeRelationItem[]>(`/admin/anime/${animeId}/relations`)).data,
+
+  addAnimeRelation: async (animeId: number, payload: AnimeRelationItem) =>
+    (await api.post<AnimeRelationItem[]>(`/admin/anime/${animeId}/relations`, payload)).data,
+
+  updateAnimeRelation: async (animeId: number, index: number, payload: AnimeRelationItem) =>
+    (await api.put<AnimeRelationItem[]>(`/admin/anime/${animeId}/relations/${index}`, payload)).data,
+
+  deleteAnimeRelation: async (animeId: number, index: number) =>
+    (await api.delete<AnimeRelationItem[]>(`/admin/anime/${animeId}/relations/${index}`)).data,
+
   refreshAnimeMetrics: async (animeId: number) =>
     (await api.post<AnimeCacheAuditStatus>(`/admin/anime/${animeId}/refresh-metrics`)).data,
 
@@ -458,6 +474,20 @@ export const adminApi = {
 
   listSyncLogs: async (limit = 25) =>
     (await api.get<SyncLogItem[]>('/admin/sync/logs', { params: { limit } })).data,
+
+  listSourceLogs: async (params?: {
+    source?: string;
+    status?: string;
+    search?: string;
+    page?: number;
+    page_size?: number;
+  }) => (await api.get<SourceLogPagination>('/admin/source-logs', { params })).data,
+
+  getSourcesHealth: async () =>
+    (await api.get<SourceHealthResponse>('/admin/sources/health')).data,
+
+  resetSourceBreaker: async (source: string) =>
+    (await api.post<{ success: boolean; message: string }>(`/admin/sources/${source}/reset-breaker`)).data,
 
   triggerSync: async (job: 'all' | 'trending' | 'airing' | 'metadata') =>
     (await api.post<{ message: string; status: string }>('/admin/sync/trigger', { job })).data,

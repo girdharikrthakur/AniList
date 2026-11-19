@@ -30,7 +30,7 @@ from app.models.source_log import ExternalSourceLog
 from app.models.user import User, EmailOTP, OAuthAccount
 from app.models.watchlist import Watchlist
 from app.services.sync_version_service import SyncVersionService
-from app.schemas.anime import AnimeImageCreate
+from app.schemas.anime import AnimeImageCreate, AnimeRelationItem
 from app.config import settings
 from app.services.email_service import EmailService
 from app.services.sync.source_logger import SourceLogger
@@ -43,6 +43,7 @@ from app.schemas.admin import (
     AdminBulkActionResponse,
     AdminDashboardStats,
     AdminEpisodeUpsert,
+    AnimeRelationUpsert,
     AdminHallOfFameResponse,
     AdminHallOfFameSlotItem,
     AdminHallOfFameSlotUpdate,
@@ -729,6 +730,10 @@ class AdminService:
         ip_address: Optional[str] = None,
     ) -> Anime:
         """Create a new custom anime record that will never be overwritten by API sync."""
+        relations_payload = None
+        if data.relations:
+            relations_payload = json.dumps([r.model_dump() for r in data.relations])
+
         anime = Anime(
             title_romaji=data.title_romaji,
             title_english=data.title_english,
@@ -743,7 +748,17 @@ class AdminService:
             duration=data.duration,
             season=data.season,
             season_year=data.season_year,
+            start_date=data.start_date,
+            end_date=data.end_date,
             avg_score=data.avg_score,
+            imdb_id=data.imdb_id,
+            imdb_rating=data.imdb_rating,
+            manga_source_type=data.manga_source_type,
+            manga_start_chapter=data.manga_start_chapter,
+            manga_start_volume=data.manga_start_volume,
+            manga_adaptation_notes=data.manga_adaptation_notes,
+            manga_read_url=data.manga_read_url,
+            relations_json=relations_payload,
             source="custom",
             is_custom=True,
             fetched_at=datetime.utcnow(),
@@ -792,7 +807,7 @@ class AdminService:
         actor: Optional[User] = None,
         ip_address: Optional[str] = None,
     ) -> Anime:
-        """Partially update an anime record (metadata, artwork, genres, tags, studios)."""
+        """Partially update an anime record (metadata, artwork, genres, tags, studios, relations)."""
         anime = await AdminService._reload_anime(db, anime_id)
         payload = data.model_dump(exclude_unset=True)
         diff: Dict[str, Any] = {}
@@ -808,6 +823,8 @@ class AdminService:
             "duration",
             "season",
             "season_year",
+            "start_date",
+            "end_date",
             "cover_image_large",
             "cover_image_medium",
             "banner_image",
@@ -815,6 +832,11 @@ class AdminService:
             "popularity",
             "imdb_id",
             "imdb_rating",
+            "manga_source_type",
+            "manga_start_chapter",
+            "manga_start_volume",
+            "manga_adaptation_notes",
+            "manga_read_url",
         ]
         for field in scalar_fields:
             if field in payload:
@@ -831,6 +853,16 @@ class AdminService:
 
         if "cover_image_large" in payload and "cover_image_medium" not in payload:
             anime.cover_image_medium = payload["cover_image_large"]
+
+        if "relations" in payload and payload["relations"] is not None:
+            relations_list = [
+                r.model_dump() if hasattr(r, "model_dump") else r
+                for r in payload["relations"]
+            ]
+            old_rels = anime.relations_json
+            new_rels = json.dumps(relations_list) if relations_list else None
+            anime.relations_json = new_rels
+            diff["relations"] = {"before": old_rels, "after": new_rels}
 
         if "genres" in payload and payload["genres"] is not None:
             old_genres = [g.genre for g in anime.genres]
@@ -878,6 +910,145 @@ class AdminService:
         )
         await SyncVersionService.bump_domains(db, ["catalog"])
         return await AdminService._reload_anime(db, anime_id)
+
+    @staticmethod
+    async def list_anime_relations(db: AsyncSession, anime_id: int) -> List[Dict[str, Any]]:
+        """List parsed franchise relations for an anime."""
+        anime = await AdminService._reload_anime(db, anime_id)
+        if not getattr(anime, "relations_json", None):
+            return []
+        try:
+            parsed = json.loads(anime.relations_json)
+            return parsed if isinstance(parsed, list) else []
+        except Exception:
+            return []
+
+    @staticmethod
+    async def add_anime_relation(
+        db: AsyncSession,
+        anime_id: int,
+        data: AnimeRelationUpsert,
+        actor: Optional[User] = None,
+        ip_address: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Add a new franchise relation (Watch order, Canon, Sequence) to an anime."""
+        anime = await AdminService._reload_anime(db, anime_id)
+        rels: List[Dict[str, Any]] = []
+        if getattr(anime, "relations_json", None):
+            try:
+                parsed = json.loads(anime.relations_json)
+                if isinstance(parsed, list):
+                    rels = parsed
+            except Exception:
+                rels = []
+
+        rel_dict = data.model_dump()
+        rels.append(rel_dict)
+        anime.relations_json = json.dumps(rels)
+        await db.commit()
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="anime.relation.add",
+            target_type="anime",
+            target_id=str(anime_id),
+            summary=f"Added relation '{data.title}' ({data.relation}) to anime #{anime_id}",
+            changes=rel_dict,
+            ip_address=ip_address,
+        )
+        await cache_service.delete(f"detail:{anime_id}", f"anime_ext:{anime_id}")
+        await SyncVersionService.bump_domains(db, ["catalog"])
+        return rels
+
+    @staticmethod
+    async def update_anime_relation(
+        db: AsyncSession,
+        anime_id: int,
+        relation_index: int,
+        data: AnimeRelationUpsert,
+        actor: Optional[User] = None,
+        ip_address: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Update an existing franchise relation by its array index."""
+        anime = await AdminService._reload_anime(db, anime_id)
+        rels: List[Dict[str, Any]] = []
+        if getattr(anime, "relations_json", None):
+            try:
+                parsed = json.loads(anime.relations_json)
+                if isinstance(parsed, list):
+                    rels = parsed
+            except Exception:
+                rels = []
+
+        if relation_index < 0 or relation_index >= len(rels):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Relation index {relation_index} out of range",
+            )
+
+        old_val = rels[relation_index]
+        new_val = data.model_dump()
+        rels[relation_index] = new_val
+        anime.relations_json = json.dumps(rels)
+        await db.commit()
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="anime.relation.update",
+            target_type="anime",
+            target_id=str(anime_id),
+            summary=f"Updated relation #{relation_index} for anime #{anime_id}",
+            changes={"before": old_val, "after": new_val},
+            ip_address=ip_address,
+        )
+        await cache_service.delete(f"detail:{anime_id}", f"anime_ext:{anime_id}")
+        await SyncVersionService.bump_domains(db, ["catalog"])
+        return rels
+
+    @staticmethod
+    async def delete_anime_relation(
+        db: AsyncSession,
+        anime_id: int,
+        relation_index: int,
+        actor: Optional[User] = None,
+        ip_address: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Remove a franchise relation by its array index."""
+        anime = await AdminService._reload_anime(db, anime_id)
+        rels: List[Dict[str, Any]] = []
+        if getattr(anime, "relations_json", None):
+            try:
+                parsed = json.loads(anime.relations_json)
+                if isinstance(parsed, list):
+                    rels = parsed
+            except Exception:
+                rels = []
+
+        if relation_index < 0 or relation_index >= len(rels):
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Relation index {relation_index} out of range",
+            )
+
+        removed = rels.pop(relation_index)
+        anime.relations_json = json.dumps(rels) if rels else None
+        await db.commit()
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="anime.relation.delete",
+            target_type="anime",
+            target_id=str(anime_id),
+            summary=f"Deleted relation #{relation_index} ('{removed.get('title')}') from anime #{anime_id}",
+            changes={"removed": removed},
+            ip_address=ip_address,
+        )
+        await cache_service.delete(f"detail:{anime_id}", f"anime_ext:{anime_id}")
+        await SyncVersionService.bump_domains(db, ["catalog"])
+        return rels
 
     @staticmethod
     async def import_from_anilist(
