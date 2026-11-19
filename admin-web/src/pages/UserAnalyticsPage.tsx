@@ -19,6 +19,9 @@ import {
   IconDownload,
   IconTrash,
   IconTable,
+  IconCopy,
+  IconCpu,
+  IconDevice,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
 import { BulkActionBar } from '../components/BulkActionBar';
@@ -29,6 +32,8 @@ import type {
   UserBehaviorInsights,
   UserTimelineResponse,
   RawBehaviorEventItem,
+  DeviceTelemetryAnalytics,
+  DeviceFleetItem,
 } from '../types/admin';
 
 interface UserAnalyticsPageProps {
@@ -38,7 +43,7 @@ interface UserAnalyticsPageProps {
 
 type MainAnalyticsTab = 'behavior' | 'ratings' | 'telemetry';
 
-export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast }) => {
+export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, onNavigate }) => {
   const qc = useQueryClient();
   const [mainTab, setMainTab] = useState<MainAnalyticsTab>('behavior');
 
@@ -221,6 +226,42 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
     enabled: mainTab === 'telemetry',
     staleTime: 30_000,
   });
+
+  const deviceTelemetryQuery = useQuery({
+    queryKey: ['admin-analytics-telemetry', 30],
+    queryFn: () => adminApi.getDeviceTelemetryAnalytics(30),
+    enabled: mainTab === 'telemetry',
+    staleTime: 30_000,
+  });
+
+  const [copiedFp, setCopiedFp] = useState<string | null>(null);
+
+  const handleCopyFingerprint = (fp: string) => {
+    navigator.clipboard.writeText(fp).catch(() => {});
+    setCopiedFp(fp);
+    onToast(`Copied fingerprint: ${fp}`);
+    setTimeout(() => {
+      setCopiedFp((prev) => (prev === fp ? null : prev));
+    }, 2000);
+  };
+
+  const parseHardwareDetails = (propertiesJson?: string | null) => {
+    if (!propertiesJson) return null;
+    try {
+      const parsed = JSON.parse(propertiesJson);
+      return {
+        fingerprint: (parsed.device_fingerprint || parsed.fingerprint) as string | undefined,
+        model: (parsed.device_model || parsed.model) as string | undefined,
+        cores: parsed.cpu_cores as number | undefined,
+        ram: parsed.total_ram as string | undefined,
+        viewport: (parsed.viewport || parsed.viewport_resolution) as string | undefined,
+        dpr: (parsed.dpr || parsed.device_pixel_ratio) as number | undefined,
+        hz: (parsed.refresh_rate_hz || parsed.refresh_rate) as number | undefined,
+      };
+    } catch {
+      return null;
+    }
+  };
 
   const handleExportRawJson = () => {
     const items = rawEventsQuery.data?.items ?? [];
@@ -1155,6 +1196,99 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
             </div>
           </div>
 
+          {/* Hardware Fleet & Fingerprints Spotlight */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="flex items-center gap-2">
+                <IconCpu className="h-4 w-4 text-orange-500" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                  Detected Hardware Fleet &amp; Device Fingerprints
+                </h3>
+                <span className="rounded-full bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20 px-2 py-0.5 text-[10px] font-mono font-bold">
+                  {deviceTelemetryQuery.data?.total_unique_devices ?? 0} Devices
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                  <strong className="text-amber-500 font-mono">{deviceTelemetryQuery.data?.total_guest_devices ?? 0}</strong> Guests · <strong className="text-emerald-500 font-mono">{deviceTelemetryQuery.data?.total_authenticated_devices ?? 0}</strong> Members
+                </span>
+                {onNavigate && (
+                  <button
+                    type="button"
+                    onClick={() => onNavigate('analytics')}
+                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 text-xs font-semibold transition cursor-pointer"
+                  >
+                    <span>Full Fleet Analytics &rarr;</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {/* Quick Fleet Cards */}
+            {deviceTelemetryQuery.isLoading ? (
+              <div className="py-4 text-center text-xs text-slate-400 font-sans">
+                Scanning device fingerprints...
+              </div>
+            ) : (deviceTelemetryQuery.data?.device_fleet?.length ?? 0) === 0 ? (
+              <div className="py-4 text-center text-xs text-slate-400 font-sans">
+                Awaiting client device signals in current 30-day window.
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 pt-1">
+                {(deviceTelemetryQuery.data?.device_fleet ?? []).slice(0, 6).map((item) => (
+                  <div
+                    key={item.fingerprint}
+                    className="p-3 rounded-lg border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02] flex flex-col justify-between gap-2"
+                  >
+                    <div className="flex items-center justify-between gap-1.5">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span
+                          title={item.fingerprint}
+                          className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate max-w-[130px]"
+                        >
+                          {item.fingerprint}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyFingerprint(item.fingerprint)}
+                          title="Copy fingerprint"
+                          className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition cursor-pointer"
+                        >
+                          {copiedFp === item.fingerprint ? (
+                            <IconCheck size={12} className="text-emerald-500" />
+                          ) : (
+                            <IconCopy size={12} />
+                          )}
+                        </button>
+                      </div>
+                      <span
+                        className={`text-[9px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded ${
+                          item.is_guest
+                            ? 'bg-amber-500/10 text-amber-600 dark:text-amber-400'
+                            : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
+                        }`}
+                      >
+                        {item.is_guest ? 'Guest' : `Member (${item.user_count})`}
+                      </span>
+                    </div>
+
+                    <div className="text-[11px] text-slate-600 dark:text-slate-300 font-semibold truncate">
+                      {item.device_model}
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+                      <span className="capitalize">{item.platform_os}</span>
+                      {item.cpu_cores && <span>• {item.cpu_cores}c</span>}
+                      {item.total_ram && <span>• {item.total_ram}</span>}
+                      {item.viewport_resolution && <span>• {item.viewport_resolution}</span>}
+                      {item.refresh_rate_hz && <span>• {item.refresh_rate_hz}Hz</span>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
           {/* Raw Telemetry Event Stream Filter Bar */}
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1171,7 +1305,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                 <button
                   type="button"
                   onClick={handleExportRawCsv}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold transition cursor-pointer"
                 >
                   <IconDownload className="h-3.5 w-3.5" />
                   <span>Export CSV</span>
@@ -1179,7 +1313,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                 <button
                   type="button"
                   onClick={handleExportRawJson}
-                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold transition"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 text-xs font-semibold transition cursor-pointer"
                 >
                   <IconDownload className="h-3.5 w-3.5" />
                   <span>Export JSON</span>
@@ -1188,16 +1322,16 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                   type="button"
                   onClick={() => rawEventsQuery.refetch()}
                   disabled={rawEventsQuery.isFetching}
-                  className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 transition"
+                  className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:bg-slate-50 dark:hover:bg-white/5 transition cursor-pointer"
                 >
                   <IconRefresh className={`h-3.5 w-3.5 ${rawEventsQuery.isFetching ? 'animate-spin text-orange-500' : 'text-slate-400'}`} />
                 </button>
               </div>
             </div>
 
-            {/* Filter Pills & Keyword Search */}
-            <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 pt-1">
-              <div className="sm:col-span-6 relative">
+            {/* Filter Pills & Keyword Search (Non-overflowing Responsive Flexbox Layout) */}
+            <div className="flex flex-col lg:flex-row items-stretch lg:items-center justify-between gap-3 pt-1">
+              <div className="relative flex-1 min-w-[280px]">
                 <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                 <input
                   type="text"
@@ -1206,13 +1340,13 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                     setRawSearch(e.target.value);
                     setRawPage(1);
                   }}
-                  placeholder="Filter by event name, username, session ID, or JSON payload keywords..."
+                  placeholder="Filter by event name, username, session ID, fingerprint, or JSON keywords..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] outline-none focus:border-orange-500 font-mono"
                 />
               </div>
 
-              {/* Category Filter */}
-              <div className="sm:col-span-3 flex items-center gap-1 overflow-x-auto text-[11px]">
+              {/* Category Filter Pills (Wrap cleanly without horizontal squeezing or clipping) */}
+              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
                 {['ALL', 'discovery', 'search', 'navigation', 'engagement'].map((cat) => (
                   <button
                     key={cat}
@@ -1221,9 +1355,9 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                       setRawCategory(cat);
                       setRawPage(1);
                     }}
-                    className={`px-2 py-1 rounded-md font-semibold transition whitespace-nowrap ${
+                    className={`px-2.5 py-1 rounded-md font-semibold transition whitespace-nowrap cursor-pointer ${
                       rawCategory === cat
-                        ? 'bg-orange-500 text-white'
+                        ? 'bg-orange-500 text-white shadow-xs'
                         : 'border border-slate-200 dark:border-white/10 text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
                     }`}
                   >
@@ -1232,8 +1366,8 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                 ))}
               </div>
 
-              {/* Device Filter */}
-              <div className="sm:col-span-3 flex items-center justify-end gap-1 text-[11px]">
+              {/* Device Filter Pills */}
+              <div className="flex items-center gap-1 text-[11px] shrink-0">
                 {['ALL', 'mobile', 'desktop'].map((dev) => (
                   <button
                     key={dev}
@@ -1242,9 +1376,9 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                       setRawDeviceClass(dev);
                       setRawPage(1);
                     }}
-                    className={`px-2 py-1 rounded-md font-semibold transition whitespace-nowrap ${
+                    className={`px-2.5 py-1 rounded-md font-semibold transition whitespace-nowrap cursor-pointer ${
                       rawDeviceClass === dev
-                        ? 'bg-slate-800 dark:bg-white text-white dark:text-slate-900'
+                        ? 'bg-slate-800 dark:bg-white text-white dark:text-slate-900 shadow-xs'
                         : 'border border-slate-200 dark:border-white/10 text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
                     }`}
                   >
@@ -1262,11 +1396,11 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] text-[11px] font-semibold uppercase tracking-wider text-slate-500 font-sans">
                     <th className="px-4 py-2.5">Time</th>
-                    <th className="px-4 py-2.5">Actor / Session</th>
+                    <th className="px-4 py-2.5">Actor &amp; Device Fingerprint</th>
                     <th className="px-4 py-2.5">Event Name</th>
                     <th className="px-4 py-2.5">Category</th>
                     <th className="px-4 py-2.5">Screen</th>
-                    <th className="px-4 py-2.5">Hardware / OS</th>
+                    <th className="px-4 py-2.5">Hardware &amp; Specs</th>
                     <th className="px-4 py-2.5">Dwell</th>
                     <th className="px-4 py-2.5 text-right">Payload</th>
                   </tr>
@@ -1286,58 +1420,131 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                       </td>
                     </tr>
                   ) : (
-                    rawEventsQuery.data?.items.map((e) => (
-                      <tr key={e.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02] transition">
-                        <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap text-[11px]">
-                          {new Date(e.created_at).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                            second: '2-digit',
-                          })}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          {e.username ? (
-                            <span className="font-bold text-orange-600 dark:text-orange-400 font-sans">
-                              {e.username}
+                    rawEventsQuery.data?.items.map((e) => {
+                      const hw = parseHardwareDetails(e.properties_json);
+                      const effectiveFp = hw?.fingerprint || e.device_id;
+                      return (
+                        <tr key={e.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02] transition">
+                          <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap text-[11px]">
+                            {new Date(e.created_at).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                              second: '2-digit',
+                            })}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            {e.username ? (
+                              <div className="space-y-0.5">
+                                <span className="font-bold text-orange-600 dark:text-orange-400 font-sans block">
+                                  {e.username}
+                                </span>
+                                {effectiveFp && (
+                                  <div className="flex items-center gap-1">
+                                    <span
+                                      title={effectiveFp}
+                                      className="inline-block max-w-[105px] truncate rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono text-slate-600 dark:text-slate-300"
+                                    >
+                                      {effectiveFp}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyFingerprint(effectiveFp)}
+                                      title="Copy device fingerprint"
+                                      className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition cursor-pointer"
+                                    >
+                                      {copiedFp === effectiveFp ? (
+                                        <IconCheck size={11} className="text-emerald-500" />
+                                      ) : (
+                                        <IconCopy size={11} />
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="space-y-0.5">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="rounded bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wider font-sans">
+                                    Guest
+                                  </span>
+                                  <span className="text-slate-400 text-[10px] font-mono">#{e.session_id.slice(-6)}</span>
+                                </div>
+                                {effectiveFp ? (
+                                  <div className="flex items-center gap-1">
+                                    <span
+                                      title={effectiveFp}
+                                      className="inline-block max-w-[110px] truncate rounded bg-slate-100 dark:bg-slate-800 px-1.5 py-0.2 text-[10px] font-mono font-semibold text-slate-700 dark:text-slate-300"
+                                    >
+                                      {effectiveFp}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleCopyFingerprint(effectiveFp)}
+                                      title="Copy device fingerprint"
+                                      className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition cursor-pointer"
+                                    >
+                                      {copiedFp === effectiveFp ? (
+                                        <IconCheck size={11} className="text-emerald-500" />
+                                      ) : (
+                                        <IconCopy size={11} />
+                                      )}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span className="text-[10px] text-slate-400 font-sans italic">no fp</span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-bold text-slate-900 dark:text-slate-100">
+                            {e.event_name}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300 text-[10px] font-sans font-semibold">
+                              {e.category}
                             </span>
-                          ) : (
-                            <span className="text-slate-400 text-[11px]">Guest #{e.session_id.slice(-6)}</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 font-bold text-slate-900 dark:text-slate-100">
-                          {e.event_name}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/10 text-slate-600 dark:text-slate-300 text-[10px] font-sans font-semibold">
-                            {e.category}
-                          </span>
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400 text-[11px]">
-                          {e.screen || '—'}
-                        </td>
-                        <td className="px-4 py-2.5 text-slate-400 text-[11px]">
-                          {e.device_class || 'unknown'} · {e.platform || 'web'}
-                        </td>
-                        <td className="px-4 py-2.5 font-sans">
-                          {e.duration_ms ? (
-                            <span className="text-sky-500 font-medium text-[11px]">
-                              {(e.duration_ms / 1000).toFixed(1)}s
-                            </span>
-                          ) : (
-                            <span className="text-slate-400 text-[11px]">—</span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 text-right">
-                          <button
-                            type="button"
-                            onClick={() => setInspectEventItem(e)}
-                            className="px-2 py-1 rounded bg-slate-100 dark:bg-white/10 hover:bg-orange-500 hover:text-white text-slate-600 dark:text-slate-300 text-[10px] font-sans font-semibold transition"
-                          >
-                            Inspect JSON
-                          </button>
-                        </td>
-                      </tr>
-                    ))
+                          </td>
+                          <td className="px-4 py-2.5 text-slate-500 dark:text-slate-400 text-[11px]">
+                            {e.screen || '—'}
+                          </td>
+                          <td className="px-4 py-2.5 text-[11px]">
+                            <div className="space-y-0.5">
+                              <div
+                                className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[170px]"
+                                title={hw?.model || e.device_class || 'Standard Client'}
+                              >
+                                {hw?.model || (e.device_class ? `${e.device_class} (${e.platform || 'web'})` : 'Standard Client')}
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1 text-[10px] text-slate-500 dark:text-slate-400 font-mono">
+                                <span className="capitalize">{e.platform || 'web'}</span>
+                                {hw?.cores ? <span>• {hw.cores}c</span> : null}
+                                {hw?.ram ? <span>• {hw.ram}</span> : null}
+                                {hw?.viewport ? <span>• {hw.viewport}</span> : null}
+                                {hw?.hz ? <span>• {hw.hz}Hz</span> : null}
+                              </div>
+                            </div>
+                          </td>
+                          <td className="px-4 py-2.5 font-sans">
+                            {e.duration_ms ? (
+                              <span className="text-sky-500 font-medium text-[11px]">
+                                {(e.duration_ms / 1000).toFixed(1)}s
+                              </span>
+                            ) : (
+                              <span className="text-slate-400 text-[11px]">—</span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 text-right">
+                            <button
+                              type="button"
+                              onClick={() => setInspectEventItem(e)}
+                              className="px-2 py-1 rounded bg-slate-100 dark:bg-white/10 hover:bg-orange-500 hover:text-white text-slate-600 dark:text-slate-300 text-[10px] font-sans font-semibold transition cursor-pointer"
+                            >
+                              Inspect JSON
+                            </button>
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -1390,25 +1597,70 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast })
                 </div>
 
                 <div className="p-5 space-y-4 max-h-[70vh] overflow-y-auto text-xs">
-                  {/* Metadata Chips */}
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
-                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
-                      <span className="text-slate-400 block text-[10px]">Actor</span>
-                      <span className="font-semibold">{inspectEventItem.username || 'Anonymous'}</span>
-                    </div>
-                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
-                      <span className="text-slate-400 block text-[10px]">Device Class</span>
-                      <span className="font-semibold capitalize">{inspectEventItem.device_class || 'unknown'}</span>
-                    </div>
-                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
-                      <span className="text-slate-400 block text-[10px]">Platform</span>
-                      <span className="font-semibold capitalize">{inspectEventItem.platform || 'web'}</span>
-                    </div>
-                    <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
-                      <span className="text-slate-400 block text-[10px]">Dwell Time</span>
-                      <span className="font-semibold">{inspectEventItem.duration_ms ? `${(inspectEventItem.duration_ms / 1000).toFixed(1)}s` : '0s'}</span>
-                    </div>
-                  </div>
+                  {/* Metadata Chips & Hardware Telemetry Snapshot */}
+                  {(() => {
+                    const hw = parseHardwareDetails(inspectEventItem.properties_json);
+                    const effectiveFp = hw?.fingerprint || inspectEventItem.device_id;
+                    return (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">Actor</span>
+                            <span className="font-semibold">{inspectEventItem.username || 'Guest'}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">Device Class</span>
+                            <span className="font-semibold capitalize">{inspectEventItem.device_class || 'unknown'}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">Platform</span>
+                            <span className="font-semibold capitalize">{inspectEventItem.platform || 'web'}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">Dwell Time</span>
+                            <span className="font-semibold">{inspectEventItem.duration_ms ? `${(inspectEventItem.duration_ms / 1000).toFixed(1)}s` : '0s'}</span>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">Device Fingerprint</span>
+                            <div className="flex items-center justify-between gap-1 mt-0.5">
+                              <span className="font-mono font-bold text-slate-800 dark:text-slate-200 truncate">
+                                {effectiveFp || 'Unassigned'}
+                              </span>
+                              {effectiveFp && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyFingerprint(effectiveFp)}
+                                  className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 cursor-pointer"
+                                  title="Copy fingerprint"
+                                >
+                                  {copiedFp === effectiveFp ? <IconCheck size={12} className="text-emerald-500" /> : <IconCopy size={12} />}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">Hardware Model</span>
+                            <span className="font-semibold truncate block mt-0.5">{hw?.model || 'Standard Client'}</span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">CPU &amp; RAM</span>
+                            <span className="font-mono text-[10px] block mt-0.5">
+                              {hw?.cores ? `${hw.cores} cores` : '—'} {hw?.ram ? `· ${hw.ram}` : ''}
+                            </span>
+                          </div>
+                          <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
+                            <span className="text-slate-400 block text-[10px]">Display &amp; Refresh</span>
+                            <span className="font-mono text-[10px] block mt-0.5">
+                              {hw?.viewport || 'Dynamic'} {hw?.hz ? `· ${hw.hz}Hz` : ''}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Raw JSON Code Viewer */}
                   <div>
