@@ -819,10 +819,11 @@ async def list_community_ratings(
     _: Annotated[User, Depends(require_roles("moderator"))],
     db: Annotated[AsyncSession, Depends(get_db)],
     q: Optional[str] = Query(None),
+    user_id: Optional[int] = Query(None),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=100),
 ):
-    return await AdminService.list_ratings(db, q=q, page=page, per_page=per_page)
+    return await AdminService.list_ratings(db, q=q, user_id=user_id, page=page, per_page=per_page)
 
 
 @router.post("/ratings/bulk-delete", response_model=BulkDeleteResponse)

@@ -57,7 +57,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
   const [activeSubTab, setActiveSubTab] = useState<'profile' | 'timeline'>('profile');
   const [timelineFilter, setTimelineFilter] = useState<string>('ALL');
 
-  // 1. Fetch user directory
+  // 1. Fetch user directory (available across all tabs for scoping)
   const usersQuery = useQuery({
     queryKey: ['admin-analytics-users-list', userSearch, roleFilter, userPage],
     queryFn: () =>
@@ -65,18 +65,12 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
         q: userSearch.trim() || undefined,
         role: roleFilter || undefined,
         page: userPage,
-        per_page: 15,
+        per_page: 25,
       }),
-    enabled: mainTab === 'behavior',
+    staleTime: 60_000,
   });
 
   const usersList: AdminUserItem[] = usersQuery.data?.items ?? [];
-
-  useEffect(() => {
-    if (selectedUserId === null && usersList.length > 0) {
-      setSelectedUserId(usersList[0].id);
-    }
-  }, [usersList, selectedUserId]);
 
   const insightsQuery = useQuery<UserBehaviorInsights>({
     queryKey: ['admin-user-insights', selectedUserId],
@@ -141,10 +135,11 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
   const [selectedRatingIds, setSelectedRatingIds] = useState<Set<number>>(new Set());
 
   const ratingsQuery = useQuery({
-    queryKey: ['admin-ratings', ratingSearch, ratingPage],
+    queryKey: ['admin-ratings', ratingSearch, ratingPage, selectedUserId],
     queryFn: () =>
       adminApi.listRatings({
         q: ratingSearch.trim() || undefined,
+        user_id: selectedUserId ?? undefined,
         page: ratingPage,
         per_page: 20,
       }),
@@ -206,13 +201,14 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
   const [inspectEventItem, setInspectEventItem] = useState<RawBehaviorEventItem | null>(null);
 
   const rawEventsQuery = useQuery({
-    queryKey: ['admin-raw-events', rawSearch, rawCategory, rawDeviceClass, rawPlatform, rawPage],
+    queryKey: ['admin-raw-events', rawSearch, rawCategory, rawDeviceClass, rawPlatform, selectedUserId, rawPage],
     queryFn: () =>
       adminApi.getRawBehaviorEvents({
         q: rawSearch.trim() || undefined,
         category: rawCategory === 'ALL' ? undefined : rawCategory,
         device_class: rawDeviceClass === 'ALL' ? undefined : rawDeviceClass,
         platform: rawPlatform === 'ALL' ? undefined : rawPlatform,
+        user_id: selectedUserId ?? undefined,
         page: rawPage,
         per_page: 25,
       }),
@@ -361,6 +357,88 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
         </div>
       </div>
 
+      {/* Persistent Active Scope Ribbon (Visible on all tabs: Behavioral Profiles, Ratings & Reviews, Device Telemetry) */}
+      <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 flex items-center gap-1.5 shrink-0">
+            <IconTarget className="h-3.5 w-3.5 text-orange-500" />
+            Active Audience Scope:
+          </span>
+
+          {selectedUserId === null ? (
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-orange-500/10 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-xs font-bold">
+              <IconUsers className="h-3.5 w-3.5" />
+              <span>All Users (Global Audience)</span>
+              <span className="font-mono text-[10px] px-1.5 py-0.2 rounded bg-orange-500/20 font-bold uppercase tracking-wider">
+                Unfiltered
+              </span>
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-2 px-2.5 py-1 rounded-lg bg-orange-500/10 border border-orange-500/30 text-orange-600 dark:text-orange-400 text-xs font-bold">
+              <div className="h-5 w-5 rounded bg-orange-500 text-white text-[10px] flex items-center justify-center font-bold shrink-0">
+                {(selectedUser?.username || 'U').slice(0, 2).toUpperCase()}
+              </div>
+              <span className="truncate max-w-[140px] sm:max-w-none">{selectedUser?.username || `User #${selectedUserId}`}</span>
+              <span className="font-mono text-[10px] opacity-75">#{selectedUserId}</span>
+              {selectedUser?.email && (
+                <span className="text-[11px] font-normal text-slate-500 dark:text-slate-400 truncate max-w-[160px] sm:max-w-none">
+                  ({selectedUser.email})
+                </span>
+              )}
+            </div>
+          )}
+
+          <span className="text-[11px] text-slate-400 hidden xl:inline">
+            {selectedUserId === null
+              ? 'Displaying global aggregated data across all members & guests.'
+              : `Scoped strictly to user #${selectedUserId} across all 3 analytics tabs.`}
+          </span>
+        </div>
+
+        {/* Scope Actions: Quick switcher & Clear button */}
+        <div className="flex items-center gap-2 self-start md:self-auto">
+          {selectedUserId !== null && (
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedUserId(null);
+                onToast('Reset scope to All Users (Global Audience).');
+              }}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-white/10 hover:border-orange-500/50 bg-slate-50 dark:bg-white/[0.03] text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+            >
+              <IconUsers className="h-3.5 w-3.5 text-orange-500" />
+              <span>View All Users</span>
+            </button>
+          )}
+
+          <div className="relative">
+            <select
+              value={selectedUserId ?? ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) {
+                  setSelectedUserId(null);
+                  onToast('Viewing all user data.');
+                } else {
+                  const uid = Number(val);
+                  setSelectedUserId(uid);
+                  const u = usersList.find((item) => item.id === uid);
+                  onToast(`Scoped to ${u?.username || `User #${uid}`}.`);
+                }
+              }}
+              className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] text-slate-700 dark:text-slate-200 outline-none focus:border-orange-500 font-sans cursor-pointer"
+            >
+              <option value="">Switch Scope: All Users (Global)</option>
+              {usersList.map((u) => (
+                <option key={u.id} value={u.id}>
+                  {u.username} (#{u.id}) {u.role ? `[${u.role}]` : ''}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+      </div>
+
       {/* ========================================================= */}
       {/* SECTION 1: Behavioral Profiles & User Taste Radar         */}
       {/* ========================================================= */}
@@ -416,6 +494,42 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
 
             {/* Users Scrollable List */}
             <div className="space-y-1 max-h-[560px] overflow-y-auto pr-1">
+              {/* Option to Select ALL USERS (Global Audience) */}
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedUserId(null);
+                  onToast('Selected All Users (Global Audience).');
+                }}
+                className={`w-full text-left p-2.5 rounded-xl border transition flex items-center justify-between gap-2.5 mb-1.5 cursor-pointer ${
+                  selectedUserId === null
+                    ? 'border-orange-500/60 bg-orange-500/[0.08] shadow-xs'
+                    : 'border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.01] hover:border-slate-300 dark:hover:border-white/20'
+                }`}
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="h-8 w-8 rounded-lg bg-gradient-to-br from-orange-500/20 to-orange-600/30 text-orange-600 dark:text-orange-400 font-bold text-xs flex items-center justify-center shrink-0 border border-orange-500/30">
+                    <IconUsers className="h-4 w-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                        All Users (Global Audience)
+                      </span>
+                      <span className="font-mono text-[9px] uppercase tracking-wider text-orange-600 dark:text-orange-400 bg-orange-500/10 px-1.5 py-0.5 rounded font-bold">
+                        GLOBAL
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate">
+                      View all community ratings &amp; raw telemetry
+                    </p>
+                  </div>
+                </div>
+                {selectedUserId === null && (
+                  <span className="h-2 w-2 rounded-full bg-orange-500 shrink-0" />
+                )}
+              </button>
+
               {usersQuery.isLoading ? (
                 <div className="p-8 text-center text-xs text-slate-400 space-y-2">
                   <IconRefresh className="h-4 w-4 animate-spin mx-auto text-orange-500" />
@@ -503,14 +617,73 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
           {/* Right Column: Telemetry & Insights for Selected User (8 cols on lg) */}
           <div className="lg:col-span-8 space-y-4">
             {!selectedUserId ? (
-              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-12 text-center text-slate-400">
-                <IconTarget className="h-10 w-10 text-slate-300 dark:text-slate-600 mx-auto mb-3" />
-                <h3 className="text-sm font-semibold text-slate-700 dark:text-slate-300 mb-1">
-                  No User Selected
-                </h3>
-                <p className="text-xs max-w-sm mx-auto">
-                  Select a user from the directory on the left to inspect their calibrated engagement profile and activity stream.
-                </p>
+              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-6 sm:p-8 shadow-xs space-y-4">
+                <div className="flex items-center gap-3">
+                  <div className="h-12 w-12 rounded-xl bg-gradient-to-br from-orange-500/20 to-orange-600/30 text-orange-600 dark:text-orange-400 font-bold text-base flex items-center justify-center shrink-0 border border-orange-500/30">
+                    <IconUsers className="h-6 w-6" />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
+                        Global Audience Engagement Overview
+                      </h3>
+                      <span className="rounded-full border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                        Global Scope
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 dark:text-slate-400">
+                      Aggregated audience behavioral metrics across all registered accounts and guest visitors.
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                  <div className="p-3.5 rounded-lg border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02]">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Audience Size</span>
+                    <div className="text-xl font-bold text-slate-900 dark:text-white font-mono mt-0.5">
+                      {usersQuery.data?.total ? `${usersQuery.data.total}` : '0'}
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Registered accounts</p>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02]">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Community Moderation</span>
+                    <div className="text-xl font-bold text-orange-500 font-mono mt-0.5">
+                      {scoreStats.count.toLocaleString()}
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Community scores recorded</p>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02]">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Live Hardware Fleet</span>
+                    <div className="text-xl font-bold text-sky-500 font-mono mt-0.5">
+                      {deviceTelemetryQuery.data?.total_unique_devices ?? 0}
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Fingerprinted devices</p>
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-orange-500/[0.05] border border-orange-500/20 text-xs text-slate-600 dark:text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p>
+                    Select an individual user from the <strong>Audience Directory</strong> to inspect their personal calibrated taste profile, watch dwell times, and chronological activity audit stream.
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setMainTab('ratings')}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-orange-500/60 bg-white dark:bg-[#141b29] text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                    >
+                      All Ratings &rarr;
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMainTab('telemetry')}
+                      className="px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-orange-500/60 bg-white dark:bg-[#141b29] text-xs font-semibold text-slate-700 dark:text-slate-200 transition cursor-pointer"
+                    >
+                      All Telemetry &rarr;
+                    </button>
+                  </div>
+                </div>
               </div>
             ) : (
               <>
@@ -543,6 +716,19 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                   </div>
 
                   <div className="flex items-center gap-2 self-start sm:self-auto">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedUserId(null);
+                        onToast('Switched to All Users (Global Audience).');
+                      }}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-orange-500/50 bg-slate-50 dark:bg-white/[0.03] text-xs font-semibold text-slate-600 dark:text-slate-300 transition cursor-pointer"
+                      title="Clear selection and view All Users"
+                    >
+                      <IconUsers className="h-3.5 w-3.5 text-orange-500" />
+                      <span className="hidden sm:inline">All Users</span>
+                    </button>
+
                     <button
                       type="button"
                       onClick={handleRefreshUser}
@@ -837,22 +1023,86 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
       {/* ========================================================= */}
       {mainTab === 'ratings' && (
         <div className="space-y-4 animate-tab-enter gpu-layer">
+          {/* Active User Scope Banner for Ratings & Reviews */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-orange-500/10 border border-orange-500/30 text-orange-500 font-bold text-xs flex items-center justify-center shrink-0">
+                {selectedUserId === null ? (
+                  <IconUsers className="h-5 w-5" />
+                ) : (
+                  (selectedUser?.username || 'U').slice(0, 2).toUpperCase()
+                )}
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    {selectedUserId === null
+                      ? 'Community Ratings: All Users (Global Audience)'
+                      : `Community Ratings by ${selectedUser?.username || `User #${selectedUserId}`}`}
+                  </span>
+                  {selectedUserId !== null && (
+                    <>
+                      <span className="font-mono text-[10px] text-slate-400 bg-slate-100 dark:bg-white/5 px-1.5 py-0.2 rounded">
+                        #{selectedUserId}
+                      </span>
+                      <span className="rounded-full border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                        Scoped to User
+                      </span>
+                    </>
+                  )}
+                  {selectedUserId === null && (
+                    <span className="rounded-full border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Global Feed
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedUserId === null
+                    ? 'Showing community reviews across all accounts. Select a user from the Audience Directory or scope dropdown to filter.'
+                    : `Showing reviews and satisfaction scores submitted exclusively by ${selectedUser?.email || `user #${selectedUserId}`}.`}
+                </p>
+              </div>
+            </div>
+
+            {selectedUserId !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedUserId(null);
+                  onToast('Reset ratings filter to All Users.');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-orange-500/50 bg-slate-50 dark:bg-white/[0.03] text-xs font-semibold text-slate-700 dark:text-slate-200 transition shrink-0 cursor-pointer"
+              >
+                <IconUsers className="h-3.5 w-3.5 text-orange-500" />
+                <span>View All Community Ratings</span>
+              </button>
+            )}
+          </div>
+
           {/* Rating KPIs & Score Distribution Strip */}
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Total User Ratings</span>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                {selectedUserId === null ? 'Total User Ratings' : `Ratings by ${selectedUser?.username || `#${selectedUserId}`}`}
+              </span>
               <div className="text-2xl font-bold text-slate-900 dark:text-white font-mono mt-0.5">
                 {scoreStats.count.toLocaleString()}
               </div>
-              <p className="text-[11px] text-slate-400 mt-0.5">Community scores recorded</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {selectedUserId === null ? 'Community scores recorded' : 'Scores by this reviewer'}
+              </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs">
-              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Average Community Score</span>
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                {selectedUserId === null ? 'Average Community Score' : 'User Average Score'}
+              </span>
               <div className="text-2xl font-bold text-orange-500 font-mono mt-0.5">
                 {scoreStats.avg} <span className="text-xs text-slate-400 font-normal">/ 10.0</span>
               </div>
-              <p className="text-[11px] text-slate-400 mt-0.5">Calibrated mean satisfaction</p>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                {selectedUserId === null ? 'Calibrated mean satisfaction' : 'Mean rating across scored titles'}
+              </p>
             </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs flex flex-col justify-between">
@@ -1079,6 +1329,62 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
       {/* ========================================================= */}
       {mainTab === 'telemetry' && (
         <div className="space-y-5 animate-tab-enter gpu-layer">
+          {/* Active User Scope Banner for Device & Raw Telemetry */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-orange-500/10 border border-orange-500/30 text-orange-500 font-bold text-xs flex items-center justify-center shrink-0">
+                {selectedUserId === null ? (
+                  <IconZap className="h-5 w-5" />
+                ) : (
+                  (selectedUser?.username || 'U').slice(0, 2).toUpperCase()
+                )}
+              </div>
+              <div>
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    {selectedUserId === null
+                      ? 'Live Telemetry & Device Fleet: All Users & Guests'
+                      : `Telemetry & Device Signals for ${selectedUser?.username || `User #${selectedUserId}`}`}
+                  </span>
+                  {selectedUserId !== null && (
+                    <>
+                      <span className="font-mono text-[10px] text-slate-400 bg-slate-100 dark:bg-white/5 px-1.5 py-0.2 rounded">
+                        #{selectedUserId}
+                      </span>
+                      <span className="rounded-full border border-orange-500/30 bg-orange-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                        Scoped to User
+                      </span>
+                    </>
+                  )}
+                  {selectedUserId === null && (
+                    <span className="rounded-full border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.04] px-2 py-0.5 text-[9px] font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                      Global Fleet
+                    </span>
+                  )}
+                </div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {selectedUserId === null
+                    ? 'Streaming navigation, views, hardware fingerprints, and engagement signals across all registered users and guest visitors.'
+                    : `Filtering event stream and hardware telemetry strictly to sessions by ${selectedUser?.email || `user #${selectedUserId}`}.`}
+                </p>
+              </div>
+            </div>
+
+            {selectedUserId !== null && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSelectedUserId(null);
+                  onToast('Reset telemetry filter to All Users & Guests.');
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 hover:border-orange-500/50 bg-slate-50 dark:bg-white/[0.03] text-xs font-semibold text-slate-700 dark:text-slate-200 transition shrink-0 cursor-pointer"
+              >
+                <IconUsers className="h-3.5 w-3.5 text-orange-500" />
+                <span>View All Users &amp; Guests</span>
+              </button>
+            )}
+          </div>
+
           {/* Graphical Summary Cards: Hardware & Environments */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {/* 1. Device Class Breakdown */}

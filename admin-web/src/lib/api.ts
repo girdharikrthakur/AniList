@@ -437,7 +437,7 @@ export const adminApi = {
   bulkUserAction: async (ids: number[], action: 'activate' | 'suspend' | 'delete') =>
     (await api.post<AdminBulkActionResponse>('/admin/users/bulk-action', { ids, action })).data,
 
-  listRatings: async (params: { q?: string; page?: number; per_page?: number }) =>
+  listRatings: async (params: { q?: string; user_id?: number; page?: number; per_page?: number }) =>
     (await api.get<AdminRatingPagination>('/admin/ratings', { params })).data,
 
   deleteRating: async (ratingId: number) => {

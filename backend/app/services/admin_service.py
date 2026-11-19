@@ -1846,6 +1846,7 @@ class AdminService:
         db: AsyncSession,
         *,
         q: Optional[str] = None,
+        user_id: Optional[int] = None,
         page: int = 1,
         per_page: int = 20,
     ) -> AdminRatingPagination:
@@ -1859,6 +1860,10 @@ class AdminService:
             .join(User, AnimeRating.user_id == User.id)
             .join(Anime, AnimeRating.anime_id == Anime.id)
         )
+
+        if user_id is not None:
+            stmt = stmt.where(AnimeRating.user_id == user_id)
+            count_stmt = count_stmt.where(AnimeRating.user_id == user_id)
 
         if q and q.strip():
             term = f"%{q.strip()}%"

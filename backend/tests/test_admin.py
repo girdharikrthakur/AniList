@@ -213,6 +213,15 @@ async def test_admin_access_and_custom_anime_flow():
         res_gone = await client.get(f"/api/v1/admin/anime/{anime_id}", headers=admin_headers)
         assert res_gone.status_code == 404
 
+        # Ratings list endpoint verification (with and without user_id filter)
+        res_ratings_all = await client.get("/api/v1/admin/ratings", headers=admin_headers)
+        assert res_ratings_all.status_code == 200
+        assert "items" in res_ratings_all.json()
+
+        res_ratings_user = await client.get(f"/api/v1/admin/ratings?user_id={normal_user.id}", headers=admin_headers)
+        assert res_ratings_user.status_code == 200
+        assert "items" in res_ratings_user.json()
+
         # Trigger manual sync
         res_sync = await client.post("/api/v1/admin/sync/trigger", headers=admin_headers)
         assert res_sync.status_code == 202
