@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../lib/api';
 import type { AdminUserReportItem } from '../types/admin';
+import type { NavSection } from '../components/CommandPalette';
 import {
   IconFlag,
   IconCheckCircle,
@@ -14,9 +15,10 @@ import {
 
 interface ReportsPageProps {
   onToast: (msg: string, tone: 'ok' | 'err') => void;
+  onNavigate?: (tab: NavSection) => void;
 }
 
-export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast }) => {
+export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate }) => {
   const queryClient = useQueryClient();
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
@@ -467,7 +469,30 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast }) => {
                     <div>Active Route: {selectedReport.active_route}</div>
                   )}
                   {selectedReport.target_id && (
-                    <div>Target ID: {selectedReport.target_type}:{selectedReport.target_id}</div>
+                    <div className="flex items-center justify-between">
+                      <div>Target: {selectedReport.target_type}:{selectedReport.target_id}</div>
+                      {onNavigate && selectedReport.target_type === 'anime' && (
+                        <button
+                          type="button"
+                          onClick={() => onNavigate('catalog')}
+                          className="text-orange-500 hover:underline font-semibold cursor-pointer"
+                        >
+                          View Catalog &rarr;
+                        </button>
+                      )}
+                    </div>
+                  )}
+                  {selectedReport.reporter_id && onNavigate && (
+                    <div className="flex items-center justify-between pt-1 border-t border-zinc-200/50 dark:border-zinc-800/50">
+                      <div>Reporter: #{selectedReport.reporter_id} {selectedReport.reporter_email ? `(${selectedReport.reporter_email})` : ''}</div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate('user-analytics')}
+                        className="text-orange-500 hover:underline font-semibold cursor-pointer"
+                      >
+                        Inspect User Telemetry &rarr;
+                      </button>
+                    </div>
                   )}
                 </div>
               </div>

@@ -490,7 +490,12 @@ const AdminShell: React.FC = () => {
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
             )}
-            {activeTab === 'posts' && <PostsStudioPage onToast={pushToast} />}
+            {activeTab === 'posts' && (
+              <PostsStudioPage
+                onToast={pushToast}
+                onNavigate={(tab) => setActiveTab(tab as NavSection)}
+              />
+            )}
             {activeTab === 'users' && (
               <UsersRatingsPage currentUserId={user.id} onToast={pushToast} />
             )}
@@ -500,7 +505,12 @@ const AdminShell: React.FC = () => {
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
             )}
-            {activeTab === 'reports' && <ReportsPage onToast={pushToast} />}
+            {activeTab === 'reports' && (
+              <ReportsPage
+                onToast={pushToast}
+                onNavigate={(tab) => setActiveTab(tab as NavSection)}
+              />
+            )}
             {activeTab === 'sync' && <SyncTelemetryPage onToast={pushToast} />}
             {activeTab === 'audit' && (
               <AuditPage

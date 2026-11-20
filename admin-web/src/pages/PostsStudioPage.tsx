@@ -33,9 +33,11 @@ import { Tooltip } from '../components/CustomTooltip';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorStateCard } from '../components/ErrorStateCard';
 import type { CommunityContentBlock, CommunityPostCard } from '../types/admin';
+import type { NavSection } from '../components/CommandPalette';
 
 interface PostsStudioPageProps {
   onToast: (msg: string, tone?: 'ok' | 'err' | 'success' | 'error') => void;
+  onNavigate?: (tab: NavSection) => void;
 }
 
 const DRAFT_STORAGE_KEY = 'anitrack_admin_post_draft_v1';
@@ -145,7 +147,7 @@ function renderInlineTokens(
   });
 }
 
-export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({ onToast }) => {
+export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({ onToast, onNavigate }) => {
   const qc = useQueryClient();
   const [filterType, setFilterType] = useState<'news' | 'social'>('news');
   const [editingId, setEditingId] = useState<number | null>(null);

@@ -21,7 +21,7 @@ import {
   IconUsers,
   IconFilm,
   IconZap,
-  IconStar,
+  IconBookmarkRibbon,
 } from './MinimalistIcons';
 
 interface UserAnalyticsDrawerProps {
@@ -87,7 +87,7 @@ export const UserAnalyticsDrawer: React.FC<UserAnalyticsDrawerProps> = ({
   const formatEventIcon = (name: string) => {
     if (name.includes('view') || name.includes('detail')) return <Eye className="h-3.5 w-3.5 text-sky-400" />;
     if (name.includes('search')) return <Search className="h-3.5 w-3.5 text-amber-400" />;
-    if (name.includes('rating')) return <IconStar className="h-3.5 w-3.5 text-yellow-400" />;
+    if (name.includes('rating')) return <IconBookmarkRibbon className="h-3.5 w-3.5 text-amber-500" />;
     if (name.includes('watchlist')) return <Bookmark className="h-3.5 w-3.5 text-orange-400" />;
     if (name.includes('trailer') || name.includes('play')) return <Play className="h-3.5 w-3.5 text-rose-400" />;
     return <Activity className="h-3.5 w-3.5 text-slate-400" />;

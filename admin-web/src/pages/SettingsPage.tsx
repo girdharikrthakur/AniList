@@ -701,7 +701,7 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
               .map((entry, i) => (
                 <div key={i} className="flex items-start gap-2 animate-fade-in">
                   <span
-                    className={`mt-px shrink-0 ${
+                    className={`mt-px shrink-0 flex items-center justify-center ${
                       entry?.type === 'ok'
                         ? 'text-emerald-400'
                         : entry?.type === 'err'
@@ -711,7 +711,15 @@ export const SettingsPage: React.FC<SettingsPageProps> = ({ onToast, onNavigate 
                         : 'text-slate-400'
                     }`}
                   >
-                    {entry?.type === 'ok' ? '✓' : entry?.type === 'err' ? '✗' : entry?.type === 'skip' ? '→' : '·'}
+                    {entry?.type === 'ok' ? (
+                      <IconCheck className="h-3 w-3" />
+                    ) : entry?.type === 'err' ? (
+                      <IconX className="h-3 w-3" />
+                    ) : entry?.type === 'skip' ? (
+                      <span className="font-mono text-xs">&rarr;</span>
+                    ) : (
+                      <span className="font-mono text-xs">&bull;</span>
+                    )}
                   </span>
                   <span
                     className={

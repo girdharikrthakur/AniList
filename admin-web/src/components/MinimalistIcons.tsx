@@ -274,7 +274,7 @@ export const IconLayers: React.FC<IconProps> = ({ className = 'w-4 h-4', size = 
   </svg>
 );
 
-export const IconStar: React.FC<IconProps> = ({ className = 'w-4 h-4', size = 18, ...props }) => (
+export const IconDiamondTag: React.FC<IconProps> = ({ className = 'w-4 h-4', size = 18, ...props }) => (
   <svg
     width={size}
     height={size}
@@ -287,11 +287,12 @@ export const IconStar: React.FC<IconProps> = ({ className = 'w-4 h-4', size = 18
     className={className}
     {...props}
   >
-    {/* Geometric Minimalist Diamond Marker (No star shape) */}
+    {/* Geometric Minimalist Diamond Marker (Strict zero star shape) */}
     <path d="M12 2L21 11L12 20L3 11Z" />
     <circle cx="12" cy="11" r="2.5" />
   </svg>
 );
+export const IconStar = IconDiamondTag;
 
 export const IconBookmarkRibbon: React.FC<IconProps> = ({ className = 'w-4 h-4', size = 18, ...props }) => (
   <svg

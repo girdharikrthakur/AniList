@@ -13,20 +13,56 @@ class AddCustomAnimeScreen extends ConsumerStatefulWidget {
 
 class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
   final _formKey = GlobalKey<FormState>();
+
+  // Core Metadata
   final _titleRomajiController = TextEditingController();
   final _titleEnglishController = TextEditingController();
+  final _titleNativeController = TextEditingController();
   final _descriptionController = TextEditingController();
   final _episodesController = TextEditingController();
   final _durationController = TextEditingController();
   final _scoreController = TextEditingController();
   final _coverUrlController = TextEditingController();
+  final _bannerUrlController = TextEditingController();
+
+  // Release Dates & Seasonality
+  final _startDateController = TextEditingController();
+  final _endDateController = TextEditingController();
+  final _seasonYearController = TextEditingController();
+
+  // Studios & Tags
+  final _studiosController = TextEditingController();
+  final _tagsController = TextEditingController();
+
+  // Manga / Adaptation Source Bridge
+  final _mangaStartChapterController = TextEditingController();
+  final _mangaStartVolumeController = TextEditingController();
+  final _mangaReadUrlController = TextEditingController();
+
+  // Franchise Relation Input
+  final _relTitleController = TextEditingController();
+  final _relYearController = TextEditingController();
+  final _relOrderWeightController = TextEditingController(text: '1');
 
   String _format = 'TV';
   String _status = 'FINISHED';
+  String? _season = 'SPRING';
+  String _mangaSourceType = 'Manga';
+
+  // Relation draft inputs
+  String _relRelation = 'SEQUEL';
+  String _relType = 'TV';
+  bool _relIsCanon = true;
+
   final List<String> _selectedGenres = [];
+  final List<Map<String, dynamic>> _relations = [];
 
   static const List<String> _formats = ['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'];
-  static const List<String> _statuses = ['RELEASING', 'FINISHED', 'NOT_YET_RELEASED'];
+  static const List<String> _statuses = ['RELEASING', 'FINISHED', 'NOT_YET_RELEASED', 'CANCELLED', 'HIATUS'];
+  static const List<String> _seasons = ['SPRING', 'SUMMER', 'FALL', 'WINTER'];
+  static const List<String> _mangaSourceTypes = ['Manga', 'Light Novel', 'Webtoon', 'Visual Novel', 'Original'];
+  static const List<String> _relationTypes = ['SEQUEL', 'PREQUEL', 'SIDE_STORY', 'SPIN_OFF', 'ALTERNATIVE', 'PARENT', 'SUMMARY'];
+
   static const List<String> _allGenres = [
     'Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy',
     'Mystery', 'Psychological', 'Romance', 'Sci-Fi', 'Supernatural'
@@ -36,12 +72,72 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
   void dispose() {
     _titleRomajiController.dispose();
     _titleEnglishController.dispose();
+    _titleNativeController.dispose();
     _descriptionController.dispose();
     _episodesController.dispose();
     _durationController.dispose();
     _scoreController.dispose();
     _coverUrlController.dispose();
+    _bannerUrlController.dispose();
+    _startDateController.dispose();
+    _endDateController.dispose();
+    _seasonYearController.dispose();
+    _studiosController.dispose();
+    _tagsController.dispose();
+    _mangaStartChapterController.dispose();
+    _mangaStartVolumeController.dispose();
+    _mangaReadUrlController.dispose();
+    _relTitleController.dispose();
+    _relYearController.dispose();
+    _relOrderWeightController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pickDate(TextEditingController controller) async {
+    final now = DateTime.now();
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: now,
+      firstDate: DateTime(1960),
+      lastDate: DateTime(2035),
+    );
+    if (picked != null) {
+      final yyyy = picked.year.toString().padLeft(4, '0');
+      final mm = picked.month.toString().padLeft(2, '0');
+      final dd = picked.day.toString().padLeft(2, '0');
+      controller.text = '$yyyy-$mm-$dd';
+    }
+  }
+
+  void _handleAddRelation() {
+    final title = _relTitleController.text.trim();
+    if (title.isEmpty) {
+      AniToast.error(context, 'Please enter a related anime title');
+      return;
+    }
+
+    final year = int.tryParse(_relYearController.text.trim());
+    final weight = int.tryParse(_relOrderWeightController.text.trim()) ?? 1;
+
+    setState(() {
+      _relations.add({
+        'relation': _relRelation,
+        'title': title,
+        'type': _relType,
+        'season_year': ?year,
+        'story_order_weight': weight,
+        'is_canon': _relIsCanon,
+      });
+      _relTitleController.clear();
+      _relYearController.clear();
+      _relOrderWeightController.text = '${weight + 1}';
+    });
+  }
+
+  void _handleRemoveRelation(int index) {
+    setState(() {
+      _relations.removeAt(index);
+    });
   }
 
   Future<void> _submit() async {
@@ -53,10 +149,27 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
       parsedScore = (parsedScore / 10.0).clamp(0.0, 10.0);
     }
 
+    final yearText = _seasonYearController.text.trim();
+    final parsedYear = yearText.isNotEmpty ? int.tryParse(yearText) : null;
+
+    final studiosList = _studiosController.text
+        .split(',')
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    final tagsList = _tagsController.text
+        .split(',')
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList();
+
     final payload = <String, dynamic>{
       'title_romaji': _titleRomajiController.text.trim(),
       if (_titleEnglishController.text.trim().isNotEmpty)
         'title_english': _titleEnglishController.text.trim(),
+      if (_titleNativeController.text.trim().isNotEmpty)
+        'title_native': _titleNativeController.text.trim(),
       if (_descriptionController.text.trim().isNotEmpty)
         'description': _descriptionController.text.trim(),
       'format': _format,
@@ -66,9 +179,29 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
       if (_durationController.text.trim().isNotEmpty)
         'duration': int.parse(_durationController.text.trim()),
       'avg_score': ?parsedScore,
+      if (_startDateController.text.trim().isNotEmpty)
+        'start_date': _startDateController.text.trim(),
+      if (_endDateController.text.trim().isNotEmpty)
+        'end_date': _endDateController.text.trim(),
+      if (_season != null && _season!.isNotEmpty)
+        'season': _season,
+      'season_year': ?parsedYear,
       if (_coverUrlController.text.trim().isNotEmpty)
         'cover_image_large': _coverUrlController.text.trim(),
+      if (_bannerUrlController.text.trim().isNotEmpty)
+        'banner_image': _bannerUrlController.text.trim(),
+      if (_mangaSourceType.isNotEmpty)
+        'manga_source_type': _mangaSourceType,
+      if (_mangaStartChapterController.text.trim().isNotEmpty)
+        'manga_start_chapter': _mangaStartChapterController.text.trim(),
+      if (_mangaStartVolumeController.text.trim().isNotEmpty)
+        'manga_start_volume': _mangaStartVolumeController.text.trim(),
+      if (_mangaReadUrlController.text.trim().isNotEmpty)
+        'manga_read_url': _mangaReadUrlController.text.trim(),
       'genres': _selectedGenres,
+      if (studiosList.isNotEmpty) 'studios': studiosList,
+      if (tagsList.isNotEmpty) 'tags': tagsList,
+      if (_relations.isNotEmpty) 'relations': _relations,
     };
 
     final ok = await ref.read(adminActionsProvider.notifier).createCustomAnime(payload);
@@ -82,6 +215,22 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
         ref.read(adminActionsProvider.notifier).lastError ?? 'Failed to create custom anime',
       );
     }
+  }
+
+  Widget _buildSectionHeader(String title, IconData icon) {
+    return Padding(
+      padding: const EdgeInsets.only(top: 24, bottom: 12),
+      child: Row(
+        children: [
+          Icon(icon, size: 18, color: Theme.of(context).colorScheme.primary),
+          const SizedBox(width: 8),
+          Text(
+            title,
+            style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -100,24 +249,42 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
+              // Section 1: Basic Information
+              _buildSectionHeader('Basic Information', Symbols.movie),
               TextFormField(
                 controller: _titleRomajiController,
                 decoration: const InputDecoration(
                   labelText: 'Romaji Title (Required) *',
                   border: OutlineInputBorder(),
                 ),
-                validator: (v) => v == null || v.trim().isEmpty ? 'Title is required' : null,
+                validator: (v) => v == null || v.trim().isEmpty ? 'Romaji title is required' : null,
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
 
-              TextFormField(
-                controller: _titleEnglishController,
-                decoration: const InputDecoration(
-                  labelText: 'English Title (Optional)',
-                  border: OutlineInputBorder(),
-                ),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _titleEnglishController,
+                      decoration: const InputDecoration(
+                        labelText: 'English Title (Optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _titleNativeController,
+                      decoration: const InputDecoration(
+                        labelText: 'Native / JP Title (Optional)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
 
               // Format & Status Row
               Row(
@@ -130,7 +297,7 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                       onChanged: (v) => setState(() => _format = v!),
                     ),
                   ),
-                  const SizedBox(width: 16),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: DropdownButtonFormField<String>(
                       initialValue: _status,
@@ -141,9 +308,9 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                   ),
                 ],
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
 
-              // Episodes & Duration & Score Row
+              // Episodes, Duration & Score Row
               LayoutBuilder(
                 builder: (context, constraints) {
                   final epField = TextFormField(
@@ -173,7 +340,7 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                   final scoreField = TextFormField(
                     controller: _scoreController,
                     keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: const InputDecoration(labelText: 'Score (0-10)', border: OutlineInputBorder()),
+                    decoration: const InputDecoration(labelText: 'Score (0.0-10.0)', border: OutlineInputBorder()),
                     validator: (v) {
                       final trimmed = v?.trim() ?? '';
                       if (trimmed.isEmpty) return null;
@@ -204,8 +371,73 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                   );
                 },
               ),
-              const SizedBox(height: 16),
 
+              // Section 2: Release Schedule & Seasonality
+              _buildSectionHeader('Release Schedule & Seasonality', Symbols.calendar_today),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _startDateController,
+                      readOnly: true,
+                      onTap: () => _pickDate(_startDateController),
+                      decoration: const InputDecoration(
+                        labelText: 'Start Release Date',
+                        border: OutlineInputBorder(),
+                        suffixIcon: Icon(Symbols.calendar_month, size: 18),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _endDateController,
+                      readOnly: true,
+                      onTap: () => _pickDate(_endDateController),
+                      decoration: const InputDecoration(
+                        labelText: 'End Release Date',
+                        border: OutlineInputBorder(),
+                        suffixIcon: Icon(Symbols.calendar_month, size: 18),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: DropdownButtonFormField<String>(
+                      initialValue: _season,
+                      decoration: const InputDecoration(labelText: 'Premier Season', border: OutlineInputBorder()),
+                      items: _seasons.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                      onChanged: (v) => setState(() => _season = v),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _seasonYearController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Season Year (e.g. 2024)',
+                        border: OutlineInputBorder(),
+                      ),
+                      validator: (v) {
+                        final trimmed = v?.trim() ?? '';
+                        if (trimmed.isEmpty) return null;
+                        final parsed = int.tryParse(trimmed);
+                        if (parsed == null || parsed < 1960 || parsed > 2035) return '1960-2035';
+                        return null;
+                      },
+                    ),
+                  ),
+                ],
+              ),
+
+              // Section 3: Media Assets & Metadata
+              _buildSectionHeader('Media Assets & Synopsis', Symbols.image),
               TextFormField(
                 controller: _coverUrlController,
                 decoration: const InputDecoration(
@@ -213,7 +445,34 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                   border: OutlineInputBorder(),
                 ),
               ),
-              const SizedBox(height: 16),
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: _bannerUrlController,
+                decoration: const InputDecoration(
+                  labelText: 'Banner Image URL (Optional)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: _studiosController,
+                decoration: const InputDecoration(
+                  labelText: 'Animation Studios (Comma-separated, e.g. MAPPA, Wit Studio)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: _tagsController,
+                decoration: const InputDecoration(
+                  labelText: 'Custom Tags (Comma-separated, e.g. Shounen, Dark Fantasy)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
 
               TextFormField(
                 controller: _descriptionController,
@@ -223,9 +482,9 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                   border: OutlineInputBorder(),
                 ),
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 16),
 
-              const Text('Genres', style: TextStyle(fontWeight: FontWeight.bold)),
+              const Text('Genres', style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13)),
               const SizedBox(height: 8),
               Wrap(
                 spacing: 8,
@@ -246,6 +505,184 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                     },
                   );
                 }).toList(),
+              ),
+
+              // Section 4: Franchise Watch Order & Relations
+              _buildSectionHeader('Franchise Watch Order & Relations', Symbols.schema),
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(color: Theme.of(context).dividerColor),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          flex: 3,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _relRelation,
+                            decoration: const InputDecoration(labelText: 'Relation', border: OutlineInputBorder()),
+                            items: _relationTypes.map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
+                            onChanged: (v) => setState(() => _relRelation = v!),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          flex: 2,
+                          child: DropdownButtonFormField<String>(
+                            initialValue: _relType,
+                            decoration: const InputDecoration(labelText: 'Type', border: OutlineInputBorder()),
+                            items: _formats.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
+                            onChanged: (v) => setState(() => _relType = v!),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+
+                    TextFormField(
+                      controller: _relTitleController,
+                      decoration: const InputDecoration(
+                        labelText: 'Related Anime Title',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                    const SizedBox(height: 10),
+
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextFormField(
+                            controller: _relYearController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'Year', border: OutlineInputBorder()),
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: TextFormField(
+                            controller: _relOrderWeightController,
+                            keyboardType: TextInputType.number,
+                            decoration: const InputDecoration(labelText: 'Watch Order #', border: OutlineInputBorder()),
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        Row(
+                          children: [
+                            const Text('Canon:', style: TextStyle(fontSize: 12)),
+                            Switch(
+                              value: _relIsCanon,
+                              onChanged: (v) => setState(() => _relIsCanon = v),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+
+                    Align(
+                      alignment: Alignment.centerRight,
+                      child: AniButton.outline(
+                        label: 'Add Relation',
+                        icon: Symbols.add,
+                        size: AniButtonSize.small,
+                        onPressed: _handleAddRelation,
+                      ),
+                    ),
+
+                    if (_relations.isNotEmpty) ...[
+                      const Divider(height: 24),
+                      ListView.separated(
+                        shrinkWrap: true,
+                        physics: const NeverScrollableScrollPhysics(),
+                        itemCount: _relations.length,
+                        separatorBuilder: (_, _) => const SizedBox(height: 6),
+                        itemBuilder: (context, idx) {
+                          final r = _relations[idx];
+                          return Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(8),
+                              color: Theme.of(context).colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(
+                                  child: Column(
+                                    crossAxisAlignment: CrossAxisAlignment.start,
+                                    children: [
+                                      Text(
+                                        '${r['relation']} → ${r['title']}',
+                                        style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                      ),
+                                      Text(
+                                        'Order #${r['story_order_weight']} • ${r['type']} • ${r['is_canon'] ? "Canon" : "Non-Canon"}${r['season_year'] != null ? " (${r['season_year']})" : ""}',
+                                        style: TextStyle(fontSize: 11, color: Theme.of(context).colorScheme.outline),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                                IconButton(
+                                  icon: const Icon(Symbols.close, size: 16),
+                                  onPressed: () => _handleRemoveRelation(idx),
+                                  tooltip: 'Remove',
+                                ),
+                              ],
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+
+              // Section 5: Manga / Novel Adaptation Bridge
+              _buildSectionHeader('Manga / Novel Adaptation Bridge', Symbols.book),
+              DropdownButtonFormField<String>(
+                initialValue: _mangaSourceType,
+                decoration: const InputDecoration(labelText: 'Source Material Type', border: OutlineInputBorder()),
+                items: _mangaSourceTypes.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
+                onChanged: (v) => setState(() => _mangaSourceType = v!),
+              ),
+              const SizedBox(height: 12),
+
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _mangaStartChapterController,
+                      decoration: const InputDecoration(
+                        labelText: 'Continues At Chapter',
+                        border: OutlineInputBorder(),
+                        hintText: 'e.g. Ch. 102',
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _mangaStartVolumeController,
+                      decoration: const InputDecoration(
+                        labelText: 'Continues At Volume',
+                        border: OutlineInputBorder(),
+                        hintText: 'e.g. Vol. 12',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: _mangaReadUrlController,
+                decoration: const InputDecoration(
+                  labelText: 'Official Source / Purchase URL (Optional)',
+                  border: OutlineInputBorder(),
+                ),
               ),
               const SizedBox(height: 32),
 
