@@ -3,11 +3,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
 
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/shared/design_system/ani_button.dart';
 import 'package:anitrack/shared/design_system/ani_dialog.dart';
 
@@ -170,12 +170,7 @@ class LaunchAdDialog extends StatelessWidget {
                 label: actionLabel,
                 icon: Symbols.open_in_new,
                 onPressed: () async {
-                  final uri = Uri.tryParse(actionUrl);
-                  if (uri != null) {
-                    try {
-                      await launchUrl(uri, mode: LaunchMode.externalApplication);
-                    } catch (_) {}
-                  }
+                  await safeLaunchExternalUrl(actionUrl);
                   if (context.mounted) {
                     Navigator.of(context).pop();
                   }

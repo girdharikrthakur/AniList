@@ -3,10 +3,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:anitrack/core/l10n/anime_l10n_mapper.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/anime_detail/providers/anime_detail_provider.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/profile/providers/taste_dna_provider.dart';
@@ -15,6 +17,7 @@ import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
 import 'package:anitrack/shared/design_system/ani_button.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/anime_reminder_bell.dart';
 
 /// Frosted glass Quick-Peek overlay for inspecting anime metadata and
 /// performing instant watchlist actions without leaving the current screen.
@@ -49,6 +52,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -121,6 +125,8 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                         if (bannerUrl != null)
                           CachedNetworkImage(
                             imageUrl: bannerUrl,
+                            memCacheWidth: 960,
+                            memCacheHeight: 420,
                             fit: BoxFit.cover,
                             errorWidget: (_, _, _) => Container(
                               color: colorScheme.surfaceContainerHighest,
@@ -154,7 +160,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                             clipBehavior: Clip.antiAlias,
                             child: IconButton(
                               icon: const Icon(Symbols.close, size: 18, color: Colors.white),
-                              tooltip: 'Close quick peek',
+                              tooltip: l10n.quickPeekCloseTooltip,
                               onPressed: () => Navigator.of(context).pop(),
                             ),
                           ),
@@ -190,6 +196,8 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                                 child: coverUrl != null
                                     ? CachedNetworkImage(
                                         imageUrl: coverUrl,
+                                        memCacheWidth: 220,
+                                        memCacheHeight: 320,
                                         fit: BoxFit.cover,
                                         errorWidget: (_, _, _) => Container(
                                           color: colorScheme.surfaceContainerHighest,
@@ -222,8 +230,8 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                                       spacing: 6,
                                       runSpacing: 4,
                                       children: [
-                                        if (format != null) _MetaPill(label: format),
-                                        if (episodes != null) _MetaPill(label: '$episodes Eps'),
+                                        if (format != null) _MetaPill(label: AnimeL10nMapper.format(l10n, format)),
+                                        if (episodes != null) _MetaPill(label: l10n.epsShort(episodes)),
                                         if (year != null) _MetaPill(label: '$year'),
                                         if (studioName != null) _MetaPill(label: studioName, accent: true),
                                       ],
@@ -254,14 +262,14 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                               _RatingBadge(
                                 icon: Symbols.leaderboard,
                                 iconColor: const Color(0xFFFBBF24),
-                                label: 'Score',
+                                label: l10n.quickPeekScore,
                                 value: avgScore.toStringAsFixed(1),
                               ),
                             if (imdbRating != null)
                               _RatingBadge(
                                 icon: Symbols.analytics,
                                 iconColor: const Color(0xFFF5C518),
-                                label: 'Rating',
+                                label: l10n.quickPeekRating,
                                 value: imdbVotes != null
                                     ? '${imdbRating.toStringAsFixed(1)} ($imdbVotes)'
                                     : imdbRating.toStringAsFixed(1),
@@ -275,7 +283,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                                   child: _RatingBadge(
                                     icon: Symbols.radar,
                                     iconColor: colorScheme.primary,
-                                    label: 'Match',
+                                    label: l10n.quickPeekMatch,
                                     value: '${match.scorePercent}%',
                                   ),
                                 );
@@ -309,7 +317,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                                   ),
                                 ),
                                 child: Text(
-                                  g,
+                                  AnimeL10nMapper.genre(l10n, g),
                                   style: TextStyle(
                                     fontSize: 10.5,
                                     fontWeight: FontWeight.w600,
@@ -361,23 +369,37 @@ class AnimeQuickPeekModal extends ConsumerWidget {
                             if (trailerUrl != null && trailerUrl.isNotEmpty)
                               AniButton.ghost(
                                 icon: Symbols.play_circle,
-                                label: 'Trailer',
-                                onPressed: () async {
-                                  final uri = Uri.tryParse(trailerUrl);
-                                  if (uri != null) {
-                                    await launchUrl(uri, mode: LaunchMode.externalApplication);
-                                  }
-                                },
+                                label: l10n.quickPeekTrailer,
+                                onPressed: () => safeLaunchExternalUrl(
+                                  trailerUrl,
+                                  context: context,
+                                  failureMessage: 'Could not open trailer link.',
+                                ),
                               )
                             else
                               const SizedBox.shrink(),
-                            AniButton.primary(
-                              icon: Symbols.open_in_new,
-                              label: 'Full Details',
-                              onPressed: () {
-                                Navigator.of(context).pop();
-                                context.push(AppRoutes.animeDetailRoute(anime.id), extra: anime);
-                              },
+                            Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                AnimeReminderBellButton(
+                                  animeId: anime.id,
+                                  animeTitle: anime.displayTitle,
+                                  route: AppRoutes.animeDetailRoute(anime.id),
+                                  label: 'Notify',
+                                ),
+                                const SizedBox(width: 8),
+                                AniButton.primary(
+                                  icon: Symbols.open_in_new,
+                                  label: l10n.quickPeekFullDetails,
+                                  onPressed: () {
+                                    Navigator.of(context).pop();
+                                    context.push(
+                                      AppRoutes.animeDetailRoute(anime.id),
+                                      extra: anime,
+                                    );
+                                  },
+                                ),
+                              ],
                             ),
                           ],
                         ),
@@ -401,13 +423,14 @@ class AnimeQuickPeekModal extends ConsumerWidget {
     required bool isAuthenticated,
     required ColorScheme colorScheme,
   }) {
+    final l10n = context.l10n;
     if (watchlistEntry == null) {
       return Row(
         children: [
           Expanded(
             child: AniButton.tonal(
               icon: Symbols.play_arrow,
-              label: 'Start Watching',
+              label: l10n.quickPeekStartWatching,
               onPressed: () => _handleAdd(context, ref, 'WATCHING', isAuthenticated),
             ),
           ),
@@ -415,7 +438,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
           Expanded(
             child: AniButton.ghost(
               icon: Symbols.bookmark_add,
-              label: 'Plan to Watch',
+              label: l10n.watchlistPlanToWatch,
               onPressed: () => _handleAdd(context, ref, 'PLAN_TO_WATCH', isAuthenticated),
             ),
           ),
@@ -439,7 +462,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
           const SizedBox(width: 8),
           Expanded(
             child: Text(
-              watchlistEntry.status.replaceAll('_', ' '),
+              AnimeL10nMapper.watchlistStatus(l10n, watchlistEntry.status),
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
@@ -454,7 +477,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
             icon: const Icon(Symbols.remove, size: 16),
-            tooltip: 'Decrement episode',
+            tooltip: l10n.quickPeekDecrementEp,
             onPressed: watchlistEntry.progress > 0
                 ? () {
                     ref.read(watchlistProvider.notifier).updateProgress(
@@ -467,7 +490,7 @@ class AnimeQuickPeekModal extends ConsumerWidget {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 6),
             child: Text(
-              'Ep ${watchlistEntry.progress} / $totalLabel',
+              '${l10n.epShort(watchlistEntry.progress)} / $totalLabel',
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
             ),
           ),
@@ -476,13 +499,13 @@ class AnimeQuickPeekModal extends ConsumerWidget {
             constraints: const BoxConstraints(minWidth: 28, minHeight: 28),
             padding: EdgeInsets.zero,
             icon: Icon(Symbols.add, size: 16, color: colorScheme.primary),
-            tooltip: 'Increment episode',
+            tooltip: l10n.quickPeekIncrementEp,
             onPressed: (totalEpisodes == null || totalEpisodes == 0 || watchlistEntry.progress < totalEpisodes)
                 ? () async {
                     final nextEp = watchlistEntry.progress + 1;
                     await ref.read(watchlistProvider.notifier).incrementProgress(anime.id);
                     if (!context.mounted) return;
-                    InAppNotification.success(context, 'Episode $nextEp recorded');
+                    InAppNotification.success(context, l10n.quickPeekEpisodeRecorded(nextEp));
                   }
                 : null,
           ),
@@ -497,9 +520,10 @@ class AnimeQuickPeekModal extends ConsumerWidget {
     String status,
     bool isAuthenticated,
   ) async {
+    final l10n = context.l10n;
     if (!isAuthenticated) {
       Navigator.of(context).pop();
-      InAppNotification.info(context, 'Sign in to add anime to your watchlist');
+      InAppNotification.info(context, l10n.quickPeekSignInPrompt);
       context.push(AppRoutes.login);
       return;
     }
@@ -511,9 +535,12 @@ class AnimeQuickPeekModal extends ConsumerWidget {
         );
     if (!context.mounted) return;
     if (ok) {
-      InAppNotification.success(context, 'Added to ${status.replaceAll('_', ' ').toLowerCase()}');
+      InAppNotification.success(
+        context,
+        l10n.quickPeekAddedTo(AnimeL10nMapper.watchlistStatus(l10n, status)),
+      );
     } else {
-      InAppNotification.error(context, 'Could not update watchlist');
+      InAppNotification.error(context, l10n.quickPeekUpdateFailed);
     }
   }
 

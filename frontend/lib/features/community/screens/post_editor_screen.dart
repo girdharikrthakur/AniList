@@ -1,18 +1,24 @@
+import 'dart:convert';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
-import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
 import 'package:anitrack/features/community/widgets/rich_block_renderer.dart';
+import 'package:anitrack/features/community/widgets/social_composer_view.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/anime_catalog_picker_dialog.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
 
 class PostEditorScreen extends ConsumerStatefulWidget {
@@ -43,6 +49,11 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
   final TextEditingController _titleCtrl = TextEditingController();
   final TextEditingController _coverCtrl = TextEditingController();
   final TextEditingController _sourceCtrl = TextEditingController();
+  final TextEditingController _sourceUrlCtrl = TextEditingController();
+  final TextEditingController _socialBodyCtrl = TextEditingController();
+  final TextEditingController _socialYoutubeCtrl = TextEditingController();
+  final TextEditingController _socialSpoilerTitleCtrl = TextEditingController();
+  final TextEditingController _socialSpoilerTextCtrl = TextEditingController();
   late String _postType;
   String _categoryTag = 'Discussion';
   PostStyleModel _style = const PostStyleModel();
@@ -51,10 +62,35 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
   bool _isPinned = false;
 
   final List<ContentBlockModel> _blocks = [];
+  final List<String> _socialImageUrls = [];
+  bool _socialShowYoutubeInput = false;
+  bool _socialSpoilerEnabled = false;
   bool _loadingExisting = false;
   Object? _loadExistingError;
   bool _saving = false;
   bool _mobilePreview = false;
+  String _initialSnapshot = '';
+
+  String _computeSnapshot() {
+    return jsonEncode({
+      'postType': _postType,
+      'title': _titleCtrl.text.trim(),
+      'cover': _coverCtrl.text.trim(),
+      'source': _sourceCtrl.text.trim(),
+      'sourceUrl': _sourceUrlCtrl.text.trim(),
+      'tag': _categoryTag,
+      'style': _style.toJson(),
+      'animeId': _linkedAnimeId,
+      'pinned': _isPinned,
+      'blocks': _blocks.map((b) => b.toJson()).toList(),
+      'socialBody': _socialBodyCtrl.text.trim(),
+      'socialImages': _socialImageUrls,
+      'socialYoutube': _socialYoutubeCtrl.text.trim(),
+      'socialSpoilerEnabled': _socialSpoilerEnabled,
+      'socialSpoilerTitle': _socialSpoilerTitleCtrl.text.trim(),
+      'socialSpoilerText': _socialSpoilerTextCtrl.text.trim(),
+    });
+  }
 
   static const _accents = [
     ('indigo', 'Indigo', Color(0xFF6366F1)),
@@ -74,6 +110,14 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     'Showcase',
   ];
 
+  static const _socialTags = [
+    'Discussion',
+    'Review',
+    'Recommendation',
+    'Episode',
+    'Showcase',
+  ];
+
   @override
   void initState() {
     super.initState();
@@ -83,6 +127,8 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     }
     if (widget.initialCategoryTag != null && _tags.contains(widget.initialCategoryTag)) {
       _categoryTag = widget.initialCategoryTag!;
+    } else if (_postType == 'news') {
+      _categoryTag = 'News';
     }
     _linkedAnimeId = widget.initialLinkedAnimeId;
     _linkedAnimeTitle = widget.initialLinkedAnimeTitle;
@@ -103,17 +149,21 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     if (widget.editPostId != null) {
       _loadExistingPost(widget.editPostId!);
     } else {
+      final initialBody = widget.initialBody ?? '';
+      _socialBodyCtrl.text = initialBody;
       _blocks.add(ContentBlockModel(
         id: _newId(),
         type: 'paragraph',
-        text: widget.initialBody ?? '',
+        text: initialBody,
       ));
+      _initialSnapshot = _computeSnapshot();
     }
   }
 
   String _newId() => 'b_${DateTime.now().microsecondsSinceEpoch}_${_blocks.length}';
 
   final Map<String, TextEditingController> _blockTextCtrls = {};
+  final Map<String, TextEditingController> _blockImageCtrls = {};
 
   TextEditingController _ctrlForBlock(ContentBlockModel block) {
     final existing = _blockTextCtrls[block.id];
@@ -125,6 +175,19 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     }
     final ctrl = TextEditingController(text: block.text ?? '');
     _blockTextCtrls[block.id] = ctrl;
+    return ctrl;
+  }
+
+  TextEditingController _ctrlForImageUrl(ContentBlockModel block) {
+    final existing = _blockImageCtrls[block.id];
+    if (existing != null) {
+      if (existing.text != (block.url ?? '')) {
+        existing.text = block.url ?? '';
+      }
+      return existing;
+    }
+    final ctrl = TextEditingController(text: block.url ?? '');
+    _blockImageCtrls[block.id] = ctrl;
     return ctrl;
   }
 
@@ -163,11 +226,18 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     });
   }
 
-  ({int words, int minutes}) _computeReadingStats() {
+  ({int words, int minutes}) _computeReadingStats({required bool isEditorialMode}) {
     final buf = StringBuffer(_titleCtrl.text);
-    for (final b in _blocks) {
-      if ((b.text ?? '').isNotEmpty) buf.write(' ${b.text}');
-      if ((b.caption ?? '').isNotEmpty) buf.write(' ${b.caption}');
+    if (isEditorialMode) {
+      for (final b in _blocks) {
+        if ((b.text ?? '').isNotEmpty) buf.write(' ${b.text}');
+        if ((b.caption ?? '').isNotEmpty) buf.write(' ${b.caption}');
+      }
+    } else {
+      if (_socialBodyCtrl.text.trim().isNotEmpty) buf.write(' ${_socialBodyCtrl.text}');
+      if (_socialSpoilerEnabled && _socialSpoilerTextCtrl.text.trim().isNotEmpty) {
+        buf.write(' ${_socialSpoilerTextCtrl.text}');
+      }
     }
     final words = buf
         .toString()
@@ -177,6 +247,78 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
         .length;
     final minutes = words == 0 ? 1 : (words / 200).ceil().clamp(1, 60);
     return (words: words, minutes: minutes);
+  }
+
+  void _populateSocialFieldsFromBlocks(List<ContentBlockModel> sourceBlocks, String fallbackBody) {
+    final paragraphs = <String>[];
+    _socialImageUrls.clear();
+    String ytUrl = '';
+    _socialSpoilerEnabled = false;
+    _socialSpoilerTitleCtrl.clear();
+    _socialSpoilerTextCtrl.clear();
+
+    for (final b in sourceBlocks) {
+      if ((b.type == 'paragraph' || b.type == 'quote') && (b.text ?? '').trim().isNotEmpty) {
+        paragraphs.add(b.text!.trim());
+      } else if (b.type == 'image' && (b.url ?? '').trim().isNotEmpty && _socialImageUrls.length < 4) {
+        _socialImageUrls.add(b.url!.trim());
+      } else if (b.type == 'youtube' && ytUrl.isEmpty && (b.url ?? '').trim().isNotEmpty) {
+        ytUrl = b.url!.trim();
+      } else if (b.type == 'spoiler' && !_socialSpoilerEnabled) {
+        _socialSpoilerEnabled = true;
+        _socialSpoilerTitleCtrl.text = b.title ?? '';
+        _socialSpoilerTextCtrl.text = b.text ?? '';
+      }
+    }
+    if (paragraphs.isNotEmpty) {
+      _socialBodyCtrl.text = paragraphs.join('\n\n');
+    } else if (fallbackBody.trim().isNotEmpty) {
+      _socialBodyCtrl.text = fallbackBody.trim();
+    }
+    if (_socialImageUrls.isEmpty && _coverCtrl.text.trim().isNotEmpty) {
+      _socialImageUrls.add(_coverCtrl.text.trim());
+    }
+    _socialYoutubeCtrl.text = ytUrl;
+    _socialShowYoutubeInput = ytUrl.isNotEmpty;
+  }
+
+  List<ContentBlockModel> _buildSocialBlocks() {
+    final blocks = <ContentBlockModel>[];
+    final body = _socialBodyCtrl.text.trim();
+    if (body.isNotEmpty) {
+      blocks.add(ContentBlockModel(id: 'social_p_0', type: 'paragraph', text: body));
+    }
+    for (int i = 0; i < _socialImageUrls.length && i < 4; i++) {
+      final url = _socialImageUrls[i].trim();
+      if (url.isNotEmpty) {
+        blocks.add(ContentBlockModel(
+          id: 'social_img_$i',
+          type: 'image',
+          url: url,
+          aspectRatio: '16:9',
+        ));
+      }
+    }
+    final ytUrl = _socialYoutubeCtrl.text.trim();
+    if (ytUrl.isNotEmpty) {
+      blocks.add(ContentBlockModel(
+        id: 'social_yt_0',
+        type: 'youtube',
+        url: ytUrl,
+        videoId: extractYouTubeId(ytUrl),
+      ));
+    }
+    if (_socialSpoilerEnabled && _socialSpoilerTextCtrl.text.trim().isNotEmpty) {
+      blocks.add(ContentBlockModel(
+        id: 'social_sp_0',
+        type: 'spoiler',
+        title: _socialSpoilerTitleCtrl.text.trim().isEmpty
+            ? 'Spoiler Warning'
+            : _socialSpoilerTitleCtrl.text.trim(),
+        text: _socialSpoilerTextCtrl.text.trim(),
+      ));
+    }
+    return blocks;
   }
 
   Future<void> _loadExistingPost(int postId) async {
@@ -190,6 +332,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       _titleCtrl.text = post.title ?? '';
       _coverCtrl.text = post.coverImageUrl ?? '';
       _sourceCtrl.text = post.sourceName ?? '';
+      _sourceUrlCtrl.text = post.sourceUrl ?? '';
       _postType = post.postType;
       _categoryTag = post.categoryTag;
       _style = post.style;
@@ -202,6 +345,8 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       } else if (post.body.isNotEmpty) {
         _blocks.add(ContentBlockModel(id: _newId(), type: 'paragraph', text: post.body));
       }
+      _populateSocialFieldsFromBlocks(_blocks, post.body);
+      _initialSnapshot = _computeSnapshot();
     } catch (e) {
       if (!mounted) return;
       setState(() => _loadExistingError = e);
@@ -215,142 +360,65 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     _titleCtrl.dispose();
     _coverCtrl.dispose();
     _sourceCtrl.dispose();
+    _sourceUrlCtrl.dispose();
+    _socialBodyCtrl.dispose();
+    _socialYoutubeCtrl.dispose();
+    _socialSpoilerTitleCtrl.dispose();
+    _socialSpoilerTextCtrl.dispose();
     for (final c in _blockTextCtrls.values) {
+      c.dispose();
+    }
+    for (final c in _blockImageCtrls.values) {
       c.dispose();
     }
     super.dispose();
   }
 
   Future<String?> _pickAndUploadImage() async {
-    final picked = await FilePicker.pickFiles(
-      type: FileType.image,
-      withData: true,
-    );
-    if (picked == null || picked.files.isEmpty) return null;
-    final file = picked.files.first;
-    final bytes = file.bytes;
-    if (bytes == null) return null;
-    final uploaded = await ref
-        .read(communityActionsProvider.notifier)
-        .uploadImage(bytes, file.name);
-    if (uploaded == null && mounted) {
-      AniToast.error(
-        context,
-        'Image upload failed (max 8 MB PNG/JPG/WEBP/GIF).',
+    try {
+      final picked = await FilePicker.pickFiles(
+        type: FileType.image,
+        withData: true,
       );
+      if (picked == null || picked.files.isEmpty) return null;
+      final file = picked.files.first;
+      final bytes = file.bytes;
+      if (bytes == null) {
+        if (mounted) {
+          AniToast.warning(
+            context,
+            'Could not read the selected image. Please try another file.',
+          );
+        }
+        return null;
+      }
+      final uploaded = await ref
+          .read(communityActionsProvider.notifier)
+          .uploadImage(bytes, file.name);
+      if (uploaded == null && mounted) {
+        AniToast.error(
+          context,
+          'Image upload failed (max 8 MB PNG/JPG/WEBP/GIF).',
+        );
+      }
+      return uploaded;
+    } catch (_) {
+      if (mounted) {
+        AniToast.error(
+          context,
+          'Unable to open image picker. Please check media permissions.',
+        );
+      }
+      return null;
     }
-    return uploaded;
   }
 
-  Future<Map<String, dynamic>?> _pickAnimeFromCatalog() async {
-    final dio = ref.read(dioProvider);
-    final queryCtrl = TextEditingController();
-    List<dynamic> results = [];
-    String? searchError;
-    bool searching = false;
-
-    Future<void> runSearch(
-      BuildContext ctx,
-      void Function(void Function()) setModalState,
-    ) async {
-      final q = queryCtrl.text.trim();
-      if (q.isEmpty) return;
-      setModalState(() {
-        searching = true;
-        searchError = null;
-      });
-      try {
-        final res = await dio.get('/search/anime', queryParameters: {'q': q});
-        if (!ctx.mounted) return;
-        setModalState(() {
-          results =
-              (res.data as Map<String, dynamic>)['items'] as List<dynamic>? ??
-                  [];
-          searching = false;
-        });
-      } catch (e) {
-        if (!ctx.mounted) return;
-        setModalState(() {
-          searchError = 'Failed to search catalog. Please try again.';
-          searching = false;
-        });
-      }
-    }
-
-    return AniDialog.show<Map<String, dynamic>>(
-      context: context,
-      icon: Symbols.movie,
+  Future<AnimeModel?> _pickAnimeFromCatalog() {
+    return AnimeCatalogPickerDialog.show(
+      context,
+      ref,
       title: 'Attach Anime from AniTrack',
-      maxWidth: 460,
-      child: StatefulBuilder(
-        builder: (ctx, setModalState) => Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            TextField(
-              controller: queryCtrl,
-              decoration: InputDecoration(
-                hintText: 'Search anime title...',
-                suffixIcon: IconButton(
-                  icon: searching
-                      ? const SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(strokeWidth: 2),
-                        )
-                      : const Icon(Symbols.search),
-                  onPressed: searching ? null : () => runSearch(ctx, setModalState),
-                ),
-              ),
-              onSubmitted: (_) => runSearch(ctx, setModalState),
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              height: 240,
-              child: searchError != null
-                  ? Center(
-                      child: Text(
-                        searchError!,
-                        style: TextStyle(color: Theme.of(ctx).colorScheme.error),
-                      ),
-                    )
-                  : results.isEmpty
-                      ? const Center(
-                          child: Text('Type a title and press Enter to search.'),
-                        )
-                      : ListView.builder(
-                          itemCount: results.length,
-                          itemBuilder: (_, idx) {
-                            final item = results[idx] as Map<String, dynamic>;
-                            final title = (item['title_english'] as String?)
-                                        ?.isNotEmpty ==
-                                    true
-                                ? item['title_english'] as String
-                                : item['title_romaji'] as String? ?? 'Untitled';
-                            return ListTile(
-                              title: Text(title,
-                                  maxLines: 1, overflow: TextOverflow.ellipsis),
-                              subtitle: Text(
-                                  '${item['format'] ?? ''} · Score ${item['avg_score'] ?? '—'}'),
-                              onTap: () => Navigator.pop(ctx, {
-                                'id': item['id'],
-                                'title': title,
-                                'cover': item['cover_image_large'],
-                                'score': item['avg_score'],
-                              }),
-                            );
-                          },
-                        ),
-            ),
-          ],
-        ),
-      ),
-      actions: [
-        AniButton.ghost(
-          onPressed: () => Navigator.pop(context),
-          label: 'Cancel',
-        ),
-      ],
-    ).whenComplete(queryCtrl.dispose);
+    );
   }
 
   void _addBlock(String type) {
@@ -383,32 +451,109 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
 
   Future<void> _addAnimeBlock() async {
     final picked = await _pickAnimeFromCatalog();
-    if (picked == null) return;
+    if (picked == null || !mounted) return;
     setState(() {
       _blocks.add(ContentBlockModel(
         id: _newId(),
         type: 'anime_card',
-        animeId: picked['id'] as int?,
-        animeTitle: picked['title'] as String?,
-        animeCover: picked['cover'] as String?,
-        animeScore: (picked['score'] as num?)?.toDouble(),
+        animeId: picked.id,
+        animeTitle: picked.displayTitle,
+        animeCover: picked.coverImageLarge ?? picked.coverImageMedium,
+        animeScore: picked.avgScore,
       ));
     });
   }
 
-  Future<void> _submit({required String status}) async {
-    final payload = <String, dynamic>{
-      'post_type': _postType,
-      'status': status,
-      'title': _titleCtrl.text.trim().isEmpty ? null : _titleCtrl.text.trim(),
-      'content_blocks': _blocks.map((b) => b.toJson()).toList(),
-      'style': _style.toJson(),
-      'cover_image_url': _coverCtrl.text.trim().isEmpty ? null : _coverCtrl.text.trim(),
-      'category_tag': _categoryTag,
-      'source_name': _sourceCtrl.text.trim().isEmpty ? null : _sourceCtrl.text.trim(),
-      'linked_anime_id': _linkedAnimeId,
-      'is_pinned': _isPinned,
-    };
+  Future<void> _openAddSocialImageDialog() async {
+    if (_socialImageUrls.length >= 4) {
+      AniToast.info(context, 'You can attach up to 4 images per post.');
+      return;
+    }
+    final urlCtrl = TextEditingController();
+    final result = await showAniDialog<String>(
+      context: context,
+      builder: (ctx) => AniDialog(
+        title: 'Attach Photo',
+        icon: Symbols.image,
+        actions: [
+          AniButton.ghost(
+            label: 'Cancel',
+            onPressed: () => Navigator.of(ctx).pop(),
+          ),
+          AniButton.primary(
+            label: 'Add',
+            onPressed: () {
+              final raw = urlCtrl.text.trim();
+              if (raw.isEmpty) return;
+              final valid = resolveCommunityMediaUrl(raw);
+              if (valid == null) {
+                AniToast.error(ctx, 'Enter a valid http(s) or /media/ image URL.');
+                return;
+              }
+              Navigator.of(ctx).pop(valid);
+            },
+          ),
+        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AniButton.tonal(
+              isFullWidth: true,
+              icon: Symbols.upload,
+              label: 'Upload Image from Device',
+              onPressed: () async {
+                final uploaded = await _pickAndUploadImage();
+                if (uploaded != null && ctx.mounted) {
+                  Navigator.of(ctx).pop(uploaded);
+                }
+              },
+            ),
+            const SizedBox(height: 12),
+            AniTextField(
+              controller: urlCtrl,
+              hintText: 'Or paste https:// image URL...',
+              prefixIcon: Symbols.link,
+            ),
+          ],
+        ),
+      ),
+    );
+    urlCtrl.dispose();
+    if (result != null && result.isNotEmpty && mounted) {
+      setState(() {
+        if (_socialImageUrls.length < 4) {
+          _socialImageUrls.add(result);
+        }
+      });
+    }
+  }
+
+  Future<void> _submit({required String status, required bool isEditorialMode}) async {
+    final effectiveBlocks = isEditorialMode ? _blocks : _buildSocialBlocks();
+    final payload = isEditorialMode
+        ? <String, dynamic>{
+            if (widget.editPostId == null) 'post_type': _postType,
+            'status': status,
+            'title': _titleCtrl.text.trim().isEmpty ? null : _titleCtrl.text.trim(),
+            'content_blocks': effectiveBlocks.map((b) => b.toJson()).toList(),
+            'style': _style.toJson(),
+            'cover_image_url': _coverCtrl.text.trim().isEmpty ? null : _coverCtrl.text.trim(),
+            'category_tag': _categoryTag,
+            'source_name': _sourceCtrl.text.trim().isEmpty ? null : _sourceCtrl.text.trim(),
+            'source_url': _sourceUrlCtrl.text.trim().isEmpty ? null : _sourceUrlCtrl.text.trim(),
+            'linked_anime_id': _linkedAnimeId,
+            'is_pinned': _isPinned,
+          }
+        : <String, dynamic>{
+            if (widget.editPostId == null) 'post_type': 'social',
+            'status': status,
+            'title': _titleCtrl.text.trim().isEmpty ? null : _titleCtrl.text.trim(),
+            'body': _socialBodyCtrl.text.trim(),
+            'content_blocks': effectiveBlocks.map((b) => b.toJson()).toList(),
+            'category_tag': _socialTags.contains(_categoryTag) ? _categoryTag : 'Discussion',
+            'linked_anime_id': _linkedAnimeId,
+          };
 
     setState(() => _saving = true);
     final notifier = ref.read(communityActionsProvider.notifier);
@@ -421,12 +566,14 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     if (saved == null) {
       AniToast.error(
         context,
-        'Could not save post. Add a title or at least one text/media block.',
+        isEditorialMode
+            ? 'Could not save post. Add a title or at least one text/media block.'
+            : 'Could not save post. Write something or attach an image/video.',
       );
       return;
     }
 
-    if (status == 'published') {
+    if (saved.status == 'published') {
       try {
         ref.read(analyticsServiceProvider).track(
           'post_publish',
@@ -434,18 +581,24 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
           screen: '/post-editor',
           postId: saved.id,
           animeId: _linkedAnimeId,
-          properties: {'post_type': _postType},
+          properties: {'post_type': isEditorialMode ? _postType : 'social'},
         );
       } catch (_) {}
     }
 
-    AniToast.success(
-      context,
-      status == 'draft'
-          ? 'Draft saved!'
-          : (widget.editPostId != null ? 'Post updated!' : 'Post published!'),
-    );
-    context.pushReplacement(AppRoutes.postDetailRoute(saved.id));
+    _initialSnapshot = _computeSnapshot();
+
+    final feedbackMsg = saved.status == 'draft'
+        ? 'Draft saved!'
+        : saved.status == 'pending_review'
+            ? 'Submitted for moderator review.'
+            : (widget.editPostId != null ? 'Post updated!' : 'Post published!');
+    AniToast.success(context, feedbackMsg);
+    if (widget.editPostId != null && context.canPop()) {
+      context.pop(true);
+    } else {
+      context.pushReplacement(AppRoutes.postDetailRoute(saved.id));
+    }
   }
 
   @override
@@ -453,24 +606,28 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final authState = ref.watch(authStateProvider);
-    final isStaff = authState is Authenticated && authState.user.isAdmin;
+    final currentUser = authState is Authenticated ? authState.user : null;
+    final canPublishEditorial = currentUser?.canPublishPosts ?? false;
+    final isEditorialMode = canPublishEditorial && _postType == 'news';
     final width = MediaQuery.sizeOf(context).width;
     final isSplitDesktop = width >= 1080;
 
     if (_loadingExisting) {
       return ShimmerPostDetailPage(
-        title: widget.editPostId != null ? 'Edit Rich Post' : 'Rich Post Studio',
+        title: isEditorialMode
+            ? (widget.editPostId != null ? 'Edit Editorial Post' : 'Editorial Post Studio')
+            : (widget.editPostId != null ? 'Edit Post' : 'Create Post'),
       );
     }
 
     if (_loadExistingError != null) {
       return Scaffold(
         appBar: AppBar(
-          title: const Text('Edit Rich Post'),
+          title: Text(context.l10n.communityEditPostTitle),
           leading: IconButton(
             icon: const Icon(Symbols.arrow_back),
             onPressed: () {
-              if (Navigator.of(context).canPop()) {
+              if (context.canPop()) {
                 context.pop();
               } else {
                 context.go(AppRoutes.feed);
@@ -488,7 +645,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
           },
           secondaryLabel: 'Back to Feed',
           onSecondaryAction: () {
-            if (Navigator.of(context).canPop()) {
+            if (context.canPop()) {
               context.pop();
             } else {
               context.go(AppRoutes.feed);
@@ -498,31 +655,24 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       );
     }
 
-    final stats = _computeReadingStats();
-    final hasUnsavedContent = !_saving &&
-        (_titleCtrl.text.trim().isNotEmpty ||
-            _blocks.any((b) => (b.text ?? '').trim().isNotEmpty || (b.url ?? '').trim().isNotEmpty));
+    final stats = _computeReadingStats(isEditorialMode: isEditorialMode);
+    final hasUnsavedContent = !_saving && _computeSnapshot() != _initialSnapshot;
+    final screenTitle = isEditorialMode
+        ? (widget.editPostId != null ? 'Edit Editorial Post' : 'Editorial Post Studio')
+        : (widget.editPostId != null ? 'Edit Post' : 'Create Post');
 
     return PopScope(
       canPop: !hasUnsavedContent,
       onPopInvokedWithResult: (didPop, _) async {
         if (didPop) return;
-        final discard = await showDialog<bool>(
+        final discard = await AniDialog.confirm(
           context: context,
-          builder: (ctx) => AlertDialog(
-            title: const Text('Discard unsaved draft?'),
-            content: const Text('You have unsaved changes in this post. Leave without publishing?'),
-            actions: [
-              TextButton(
-                onPressed: () => Navigator.of(ctx).pop(false),
-                child: const Text('Keep Editing'),
-              ),
-              FilledButton(
-                onPressed: () => Navigator.of(ctx).pop(true),
-                child: const Text('Discard'),
-              ),
-            ],
-          ),
+          icon: Symbols.warning,
+          title: 'Discard unsaved draft?',
+          message: 'You have unsaved changes in this post. Leave without publishing?',
+          confirmLabel: 'Discard',
+          cancelLabel: 'Keep Editing',
+          isDestructive: true,
         );
         if (discard == true && context.mounted) {
           try {
@@ -531,10 +681,14 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
               category: 'community',
               screen: '/post-editor',
               animeId: _linkedAnimeId,
-              properties: {'post_type': _postType},
+              properties: {'post_type': isEditorialMode ? _postType : 'social'},
             );
           } catch (_) {}
-          Navigator.of(context).pop();
+          if (context.canPop()) {
+            context.pop();
+          } else {
+            context.go(isEditorialMode ? AppRoutes.feed : AppRoutes.social);
+          }
         }
       },
       child: Scaffold(
@@ -543,12 +697,14 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              widget.editPostId != null ? 'Edit Rich Post' : 'Rich Post Studio',
+              screenTitle,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
             ),
             Text(
-              '${stats.words} words · ~${stats.minutes} min read',
+              isEditorialMode
+                  ? '${stats.words} words · ~${stats.minutes} min read'
+                  : '${stats.words} words',
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: theme.textTheme.labelSmall?.copyWith(color: cs.onSurfaceVariant),
@@ -564,7 +720,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
             ),
           AniButton.ghost(
             size: AniButtonSize.small,
-            onPressed: _saving ? null : () => _submit(status: 'draft'),
+            onPressed: _saving ? null : () => _submit(status: 'draft', isEditorialMode: isEditorialMode),
             label: width < 520 ? 'Draft' : 'Save Draft',
           ),
           const SizedBox(width: 4),
@@ -573,26 +729,82 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
             child: AniButton.primary(
               size: AniButtonSize.small,
               isLoading: _saving,
-              onPressed: _saving ? null : () => _submit(status: 'published'),
-              icon: Symbols.publish,
+              onPressed: _saving
+                  ? null
+                  : () => _submit(status: 'published', isEditorialMode: isEditorialMode),
+              icon: isEditorialMode ? Symbols.publish : Symbols.send,
               label: _saving
                   ? 'Saving'
                   : (widget.editPostId != null
                       ? (width < 520 ? 'Save' : 'Update Post')
-                      : 'Publish'),
+                      : (isEditorialMode ? 'Publish' : 'Post')),
             ),
           ),
         ],
       ),
-      body: isSplitDesktop
-          ? Row(
-              children: [
-                Expanded(flex: 6, child: _buildComposerPane(theme, cs, isStaff)),
-                const VerticalDivider(width: 1),
-                Expanded(flex: 5, child: _buildPreviewPane(theme, cs)),
-              ],
-            )
-          : (_mobilePreview ? _buildPreviewPane(theme, cs) : _buildComposerPane(theme, cs, isStaff)),
+      body: isEditorialMode
+          ? (isSplitDesktop
+              ? Row(
+                  children: [
+                    Expanded(flex: 6, child: _buildComposerPane(theme, cs, canPublishEditorial)),
+                    const VerticalDivider(width: 1),
+                    Expanded(flex: 5, child: _buildPreviewPane(theme, cs)),
+                  ],
+                )
+              : (_mobilePreview
+                  ? _buildPreviewPane(theme, cs)
+                  : _buildComposerPane(theme, cs, canPublishEditorial)))
+          : SocialComposerView(
+              currentUser: currentUser,
+              titleController: _titleCtrl,
+              bodyController: _socialBodyCtrl,
+              youtubeController: _socialYoutubeCtrl,
+              spoilerTitleController: _socialSpoilerTitleCtrl,
+              spoilerTextController: _socialSpoilerTextCtrl,
+              categoryTag: _socialTags.contains(_categoryTag) ? _categoryTag : 'Discussion',
+              tags: _socialTags,
+              onCategoryChanged: (v) => setState(() => _categoryTag = v),
+              imageUrls: _socialImageUrls,
+              onAddImagePressed: _openAddSocialImageDialog,
+              onRemoveImage: (idx) => setState(() {
+                if (idx >= 0 && idx < _socialImageUrls.length) {
+                  _socialImageUrls.removeAt(idx);
+                }
+              }),
+              showYoutubeInput: _socialShowYoutubeInput,
+              onToggleYoutubeInput: () =>
+                  setState(() => _socialShowYoutubeInput = !_socialShowYoutubeInput),
+              onClearYoutube: () => setState(() {
+                _socialYoutubeCtrl.clear();
+                _socialShowYoutubeInput = false;
+              }),
+              spoilerEnabled: _socialSpoilerEnabled,
+              onToggleSpoiler: () => setState(() {
+                _socialSpoilerEnabled = !_socialSpoilerEnabled;
+                if (!_socialSpoilerEnabled) {
+                  _socialSpoilerTitleCtrl.clear();
+                  _socialSpoilerTextCtrl.clear();
+                }
+              }),
+              linkedAnimeTitle: _linkedAnimeTitle,
+              onPickAnime: () async {
+                final picked = await _pickAnimeFromCatalog();
+                if (!mounted) return;
+                if (picked != null) {
+                  setState(() {
+                    _linkedAnimeId = picked.id;
+                    _linkedAnimeTitle = picked.displayTitle;
+                  });
+                }
+              },
+              onClearAnime: () => setState(() {
+                _linkedAnimeId = null;
+                _linkedAnimeTitle = null;
+              }),
+              onChanged: () => setState(() {}),
+              isSplitDesktop: isSplitDesktop,
+              showMobilePreview: _mobilePreview,
+            ),
       ),
     );
   }
@@ -606,10 +818,10 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           // Style & Post Configuration Card
-          Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
+          GlassContainer(
+            borderRadius: BorderRadius.circular(18),
+            padding: const EdgeInsets.all(16),
+            child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
@@ -622,7 +834,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                     runSpacing: 10,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
-                      if (isStaff)
+                      if (isStaff && widget.editPostId == null)
                         SegmentedButton<String>(
                           showSelectedIcon: false,
                           segments: const [
@@ -683,7 +895,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                               color: a.$3,
                               shape: BoxShape.circle,
                               border: Border.all(
-                                color: _style.accent == a.$1 ? Colors.white : Colors.transparent,
+                                color: _style.accent == a.$1 ? theme.colorScheme.onSurface : Colors.transparent,
                                 width: 2.5,
                               ),
                               boxShadow: _style.accent == a.$1
@@ -696,16 +908,27 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                         size: AniButtonSize.small,
                         onPressed: () async {
                           final picked = await _pickAnimeFromCatalog();
+                          if (!mounted) return;
                           if (picked != null) {
                             setState(() {
-                              _linkedAnimeId = picked['id'] as int?;
-                              _linkedAnimeTitle = picked['title'] as String?;
+                              _linkedAnimeId = picked.id;
+                              _linkedAnimeTitle = picked.displayTitle;
                             });
                           }
                         },
                         icon: Symbols.movie,
                         label: _linkedAnimeTitle ?? 'Tag Anime',
                       ),
+                      if (_linkedAnimeId != null)
+                        IconButton(
+                          tooltip: 'Remove Tagged Anime',
+                          visualDensity: VisualDensity.compact,
+                          icon: const Icon(Symbols.close, size: 16),
+                          onPressed: () => setState(() {
+                            _linkedAnimeId = null;
+                            _linkedAnimeTitle = null;
+                          }),
+                        ),
                     ],
                   ),
                   const SizedBox(height: 12),
@@ -725,7 +948,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       SizedBox(
-                        width: 220,
+                        width: 240,
                         child: TextField(
                           controller: _coverCtrl,
                           onChanged: (_) => setState(() {}),
@@ -739,7 +962,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                         size: AniButtonSize.small,
                         onPressed: () async {
                           final url = await _pickAndUploadImage();
-                          if (url != null) {
+                          if (url != null && mounted) {
                             setState(() => _coverCtrl.text = url);
                           }
                         },
@@ -748,21 +971,54 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                       ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 200,
+                        child: TextField(
+                          controller: _sourceCtrl,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Source Attribution (Optional)',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      SizedBox(
+                        width: 240,
+                        child: TextField(
+                          controller: _sourceUrlCtrl,
+                          onChanged: (_) => setState(() {}),
+                          decoration: const InputDecoration(
+                            labelText: 'Source URL (Optional)',
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      if (isStaff)
+                        FilterChip(
+                          avatar: const Icon(Symbols.push_pin, size: 15),
+                          label: const Text('Pin Post'),
+                          selected: _isPinned,
+                          onSelected: (v) => setState(() => _isPinned = v),
+                        ),
+                    ],
+                  ),
                 ],
               ),
-            ),
           ),
 
           const SizedBox(height: 16),
 
           // Add Block Toolbar
-          Container(
+          GlassContainer(
+            borderRadius: BorderRadius.circular(14),
+            gradient: AppSurfaces.panelGradient(context, accentColor: accentColor),
             padding: const EdgeInsets.all(10),
-            decoration: BoxDecoration(
-              color: accentColor.withValues(alpha: 0.08),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: accentColor.withValues(alpha: 0.25)),
-            ),
             child: Wrap(
               spacing: 8,
               runSpacing: 8,
@@ -801,11 +1057,11 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
   ) {
     void replace(ContentBlockModel updated) => setState(() => _blocks[index] = updated);
 
-    return Card(
+    return GlassContainer(
       key: ValueKey(block.id),
-      child: Padding(
-        padding: const EdgeInsets.all(14),
-        child: Column(
+      borderRadius: BorderRadius.circular(16),
+      padding: const EdgeInsets.all(14),
+      child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
@@ -858,6 +1114,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                       ? () => setState(() {
                             final removed = _blocks.removeAt(index);
                             _blockTextCtrls.remove(removed.id)?.dispose();
+                            _blockImageCtrls.remove(removed.id)?.dispose();
                           })
                       : null,
                 ),
@@ -908,9 +1165,8 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: TextFormField(
-                      key: ValueKey('img_${block.id}_${block.url}'),
-                      initialValue: block.url ?? '',
+                    child: TextField(
+                      controller: _ctrlForImageUrl(block),
                       decoration: const InputDecoration(labelText: 'Image URL or Uploaded Path', isDense: true),
                       onChanged: (v) => replace(block.copyWith(url: v)),
                     ),
@@ -920,7 +1176,10 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                     size: AniButtonSize.small,
                     onPressed: () async {
                       final url = await _pickAndUploadImage();
-                      if (url != null) replace(block.copyWith(url: url));
+                      if (url != null && mounted) {
+                        _ctrlForImageUrl(block).text = url;
+                        replace(block.copyWith(url: url));
+                      }
                     },
                     icon: Symbols.upload,
                     label: 'Upload',
@@ -939,19 +1198,19 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                   ),
                   const SizedBox(width: 10),
                   SizedBox(
-                    width: 120,
-                    child: DropdownButtonFormField<String>(
-                      initialValue: block.aspectRatio,
-                      decoration: const InputDecoration(labelText: 'Aspect', isDense: true),
+                    width: 130,
+                    child: AniDropdownFormField<String>(
+                      value: block.aspectRatio,
+                      label: 'Aspect',
+                      isDense: true,
+                      height: 38,
                       items: const [
-                        DropdownMenuItem(value: '16:9', child: Text('16:9')),
-                        DropdownMenuItem(value: '4:3', child: Text('4:3')),
-                        DropdownMenuItem(value: '1:1', child: Text('1:1')),
-                        DropdownMenuItem(value: 'auto', child: Text('Original')),
+                        AniDropdownItem(value: '16:9', label: '16:9'),
+                        AniDropdownItem(value: '4:3', label: '4:3'),
+                        AniDropdownItem(value: '1:1', label: '1:1'),
+                        AniDropdownItem(value: 'auto', label: 'Original'),
                       ],
-                      onChanged: (v) {
-                        if (v != null) replace(block.copyWith(aspectRatio: v));
-                      },
+                      onChanged: (v) => replace(block.copyWith(aspectRatio: v)),
                     ),
                   ),
                 ],
@@ -1041,7 +1300,6 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
             ],
           ],
         ),
-      ),
     );
   }
 
@@ -1089,7 +1347,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     final resolvedCover = resolveCommunityMediaUrl(_coverCtrl.text);
 
     return Container(
-      color: cs.surfaceContainerLowest,
+      decoration: AppSurfaces.panelDecoration(context, radius: 0),
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: Column(

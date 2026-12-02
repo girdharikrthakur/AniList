@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive/hive.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
@@ -173,10 +174,7 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
       'apple' => 'https://music.apple.com/search?term=$query',
       _ => 'https://www.youtube.com/results?search_query=$query',
     };
-    final uri = Uri.tryParse(url);
-    if (uri != null) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
+    await safeLaunchExternalUrl(url, context: context);
   }
 
   @override
@@ -211,10 +209,7 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
             if (themes.openings.isNotEmpty && themes.endings.isNotEmpty)
               Container(
                 padding: const EdgeInsets.all(2),
-                decoration: BoxDecoration(
-                  color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                  borderRadius: BorderRadius.circular(8),
-                ),
+                decoration: AppSurfaces.panelDecoration(context, radius: 8),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
@@ -255,6 +250,7 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
                 child: GlassContainer(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                   borderRadius: BorderRadius.circular(12),
+                  enableBlur: false,
                   child: Row(
                     children: [
                       // OP/ED Vinyl Emblem
@@ -339,7 +335,9 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
                             Symbols.favorite,
                             size: 18,
                             fill: isFav ? 1 : 0,
-                            color: isFav ? const Color(0xFFEC4899) : colorScheme.onSurfaceVariant,
+                            color: isFav
+                                ? AppColors.adaptAccent(context, const Color(0xFFEC4899))
+                                : colorScheme.onSurfaceVariant,
                           ),
                           onPressed: () {
                             final added = ref.read(favoriteThemesProvider.notifier).toggleFavorite(favTrack);

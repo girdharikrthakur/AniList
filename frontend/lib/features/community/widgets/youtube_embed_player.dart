@@ -3,8 +3,8 @@ import 'package:flutter/foundation.dart'
     show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_windows/webview_windows.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 
 class YouTubeEmbedPlayer extends StatefulWidget {
@@ -32,11 +32,31 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
   bool _loadingPlayer = false;
   WebviewController? _controller;
 
-  String get _embedUrl =>
-      'https://www.youtube-nocookie.com/embed/${widget.videoId}?autoplay=1&rel=0${widget.startSeconds > 0 ? '&start=${widget.startSeconds}' : ''}';
+  static const Set<String> _allowedYouTubeHosts = {
+    'youtube.com',
+    'www.youtube.com',
+    'm.youtube.com',
+    'youtu.be',
+  };
 
-  String get _watchUrl =>
-      widget.url?.isNotEmpty == true ? widget.url! : 'https://www.youtube.com/watch?v=${widget.videoId}';
+  String get _safeVideoId => extractYouTubeId(widget.videoId) ?? '';
+
+  String get _embedUrl =>
+      'https://www.youtube-nocookie.com/embed/$_safeVideoId?autoplay=1&rel=0${widget.startSeconds > 0 ? '&start=${widget.startSeconds}' : ''}';
+
+  String get _watchUrl {
+    final candidate = widget.url?.trim();
+    if (candidate != null && candidate.isNotEmpty) {
+      final parsed = Uri.tryParse(candidate);
+      if (parsed != null &&
+          parsed.scheme.toLowerCase() == 'https' &&
+          _allowedYouTubeHosts.contains(parsed.host.toLowerCase()) &&
+          extractYouTubeId(candidate) != null) {
+        return candidate;
+      }
+    }
+    return 'https://www.youtube.com/watch?v=$_safeVideoId';
+  }
 
   @override
   void dispose() {
@@ -46,6 +66,7 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
 
   Future<void> _activatePlayer() async {
     if (_loadingPlayer || _playingInline) return;
+    if (_safeVideoId.isEmpty) return;
     if (widget.compactCardPreview ||
         kIsWeb ||
         defaultTargetPlatform != TargetPlatform.windows) {
@@ -87,17 +108,20 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
   }
 
   Future<void> _openExternal() async {
-    final uri = Uri.tryParse(_watchUrl);
-    if (uri != null) {
-      await launchUrl(uri, mode: LaunchMode.externalApplication);
-    }
+    if (_safeVideoId.isEmpty) return;
+    await safeLaunchExternalUrl(
+      _watchUrl,
+      context: mounted ? context : null,
+      failureMessage: 'Could not open YouTube link.',
+      uriValidator: (uri) => _allowedYouTubeHosts.contains(uri.host.toLowerCase()),
+    );
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final cleanId = extractYouTubeId(widget.videoId) ?? widget.videoId;
+    final cleanId = _safeVideoId.isNotEmpty ? _safeVideoId : widget.videoId;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -195,24 +219,28 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
                             right: 12,
                             child: Row(
                               children: [
-                                Container(
-                                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.7),
-                                    borderRadius: BorderRadius.circular(6),
-                                  ),
-                                  child: Text(
-                                    widget.compactCardPreview
-                                        ? 'YouTube Video Attached'
-                                        : 'Tap to Play Embedded Video',
-                                    style: const TextStyle(
-                                      color: Colors.white,
-                                      fontSize: 11,
-                                      fontWeight: FontWeight.w600,
+                                Flexible(
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(alpha: 0.7),
+                                      borderRadius: BorderRadius.circular(6),
+                                    ),
+                                    child: Text(
+                                      widget.compactCardPreview
+                                          ? 'YouTube Video Attached'
+                                          : 'Tap to Play Embedded Video',
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w600,
+                                      ),
                                     ),
                                   ),
                                 ),
-                                const Spacer(),
+                                const SizedBox(width: 8),
                                 if (!widget.compactCardPreview)
                                   IconButton(
                                     tooltip: 'Open in YouTube',

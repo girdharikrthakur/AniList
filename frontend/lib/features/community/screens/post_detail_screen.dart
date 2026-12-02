@@ -4,16 +4,19 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/data_sync_provider.dart';
 import 'package:anitrack/core/router/guarded_navigation.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
 import 'package:anitrack/features/community/widgets/rich_block_renderer.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
 
 class PostDetailScreen extends ConsumerStatefulWidget {
@@ -96,11 +99,11 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
       error: (err, _) {
         return Scaffold(
           appBar: AppBar(
-            title: const Text('Post'),
+            title: Text(context.l10n.communityPostTitle),
             leading: IconButton(
               icon: const Icon(Symbols.arrow_back),
               onPressed: () {
-                if (Navigator.of(context).canPop()) {
+                if (context.canPop()) {
                   context.pop();
                 } else {
                   context.go(AppRoutes.feed);
@@ -116,7 +119,7 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
             },
             secondaryLabel: 'Back to Feed',
             onSecondaryAction: () {
-              if (Navigator.of(context).canPop()) {
+              if (context.canPop()) {
                 context.pop();
               } else {
                 context.go(AppRoutes.feed);
@@ -128,17 +131,21 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
       data: (post) {
         final accent = resolvePostAccentColor(post.style.accent, cs);
         final canEdit =
-            currentUser != null && (currentUser.id == post.author.id || currentUser.isAdmin);
+            currentUser != null && (currentUser.id == post.author.id || currentUser.canModerate);
         final resolvedCover = resolveCommunityMediaUrl(post.coverImageUrl);
+        final resolvedAuthorAvatar = resolveCommunityMediaUrl(post.author.avatarUrl);
 
         Future<void> handleInteract(String kind, [String reaction = 'heart']) async {
           if (currentUser == null) {
             AniToast.info(context, 'Please sign in to interact.');
             return;
           }
-          await ref
+          final updated = await ref
               .read(communityActionsProvider.notifier)
               .toggleInteraction(post.id, kind: kind, reactionType: reaction);
+          if (updated == null && context.mounted) {
+            AniToast.error(context, 'Could not update interaction. Please try again.');
+          }
         }
 
         return Scaffold(
@@ -166,8 +173,16 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                     if (confirm) {
                       final ok =
                           await ref.read(communityActionsProvider.notifier).deletePost(post.id);
-                      if (ok && context.mounted) {
-                        context.pop();
+                      if (!context.mounted) return;
+                      if (ok) {
+                        AniToast.success(context, 'Post deleted.');
+                        if (context.canPop()) {
+                          context.pop();
+                        } else {
+                          context.go(post.postType == 'news' ? AppRoutes.feed : AppRoutes.social);
+                        }
+                      } else {
+                        AniToast.error(context, 'Could not delete post.');
                       }
                     }
                   },
@@ -194,6 +209,12 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                               imageUrl: resolvedCover,
                               width: double.infinity,
                               fit: BoxFit.cover,
+                              errorWidget: (_, _, _) => Container(
+                                height: 180,
+                                color: cs.surfaceContainerHighest,
+                                alignment: Alignment.center,
+                                child: Icon(Symbols.broken_image, size: 36, color: cs.onSurfaceVariant),
+                              ),
                             ),
                           ),
                         ),
@@ -228,17 +249,21 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                               if (post.status == 'draft')
                                 const Chip(label: Text('DRAFT')),
                               if (post.sourceName?.isNotEmpty == true)
-                                Chip(label: Text('Source: ${post.sourceName}')),
+                                Chip(
+                                  label: Text(
+                                    'Source: ${post.sourceName}',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
                               if (post.sourceUrl?.isNotEmpty == true)
                                 ActionChip(
                                   avatar: const Icon(Symbols.open_in_new, size: 15),
                                   label: const Text('Original Link'),
-                                  onPressed: () {
-                                    final u = Uri.tryParse(post.sourceUrl!);
-                                    if (u != null) {
-                                      launchUrl(u, mode: LaunchMode.externalApplication);
-                                    }
-                                  },
+                                  onPressed: () => safeLaunchExternalUrl(
+                                    post.sourceUrl,
+                                    context: context,
+                                  ),
                                 ),
                             ],
                           ),
@@ -264,13 +289,20 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                               CircleAvatar(
                                 radius: 19,
                                 backgroundColor: accent.withValues(alpha: 0.18),
-                                child: Text(
-                                  post.author.username[0].toUpperCase(),
-                                  style: TextStyle(
-                                    color: accent,
-                                    fontWeight: FontWeight.bold,
-                                  ),
-                                ),
+                                backgroundImage: resolvedAuthorAvatar != null
+                                    ? CachedNetworkImageProvider(resolvedAuthorAvatar)
+                                    : null,
+                                child: resolvedAuthorAvatar != null
+                                    ? null
+                                    : Text(
+                                        post.author.username.isNotEmpty
+                                            ? post.author.username[0].toUpperCase()
+                                            : '?',
+                                        style: TextStyle(
+                                          color: accent,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
                               ),
                               const SizedBox(width: 10),
                               Expanded(
@@ -279,10 +311,14 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                                   children: [
                                     Row(
                                       children: [
-                                        Text(
-                                          post.author.username,
-                                          style: theme.textTheme.titleSmall
-                                              ?.copyWith(fontWeight: FontWeight.bold),
+                                        Flexible(
+                                          child: Text(
+                                            post.author.username,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: theme.textTheme.titleSmall
+                                                ?.copyWith(fontWeight: FontWeight.bold),
+                                          ),
                                         ),
                                         if (post.author.isStaff) ...[
                                           const SizedBox(width: 6),
@@ -300,9 +336,14 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                               ),
                               if (currentUser != null && currentUser.id != post.author.id)
                                 OutlinedButton.icon(
-                                  onPressed: () => ref
-                                      .read(communityActionsProvider.notifier)
-                                      .toggleFollow(post.author.id, post.id),
+                                  onPressed: () async {
+                                    final res = await ref
+                                        .read(communityActionsProvider.notifier)
+                                        .toggleFollow(post.author.id, post.id);
+                                    if (res == null && context.mounted) {
+                                      AniToast.error(context, 'Could not update follow status.');
+                                    }
+                                  },
                                   icon: Icon(
                                     post.viewerFollowingAuthor
                                         ? Symbols.person_check
@@ -336,18 +377,14 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                               ),
                               child: Container(
                                 padding: const EdgeInsets.all(12),
-                                decoration: BoxDecoration(
-                                  color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-                                  borderRadius: BorderRadius.circular(14),
-                                  border: Border.all(color: accent.withValues(alpha: 0.4)),
-                                ),
+                                decoration: AppSurfaces.panelDecoration(context, radius: 14),
                                 child: Row(
                                   children: [
-                                    if (post.linkedAnime!.coverImageLarge != null)
+                                    if (resolveCommunityMediaUrl(post.linkedAnime!.coverImageLarge) != null)
                                       ClipRRect(
                                         borderRadius: BorderRadius.circular(8),
                                         child: CachedNetworkImage(
-                                          imageUrl: post.linkedAnime!.coverImageLarge!,
+                                          imageUrl: resolveCommunityMediaUrl(post.linkedAnime!.coverImageLarge)!,
                                           width: 46,
                                           height: 66,
                                           fit: BoxFit.cover,
@@ -388,12 +425,9 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
 
                           const SizedBox(height: 22),
                           // Full Interaction Strip
-                          Container(
+                          GlassContainer(
+                            borderRadius: BorderRadius.circular(14),
                             padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                            decoration: BoxDecoration(
-                              color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-                              borderRadius: BorderRadius.circular(14),
-                            ),
                             child: Wrap(
                               spacing: 8,
                               runSpacing: 8,
@@ -421,8 +455,9 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                                   ),
                                 AniButton.outline(
                                   size: AniButtonSize.small,
-                                  customColor:
-                                      post.viewerReposted ? const Color(0xFF10B981) : null,
+                                  customColor: post.viewerReposted
+                                      ? AppColors.adaptAccent(context, const Color(0xFF10B981))
+                                      : null,
                                   onPressed: () => handleInteract('repost'),
                                   icon: Symbols.repeat,
                                   label: 'Boost (${post.repostsCount})',
@@ -544,13 +579,33 @@ class _PostDetailScreenState extends ConsumerState<PostDetailScreen> {
                                     accent: accent,
                                     currentUserId: currentUser?.id,
                                     isAdmin: currentUser?.isAdmin ?? false,
-                                    onReply: (c) => setState(() {
-                                      _replyingToId = c.id;
-                                      _replyingToUsername = c.author.username;
-                                    }),
-                                    onDelete: (cid) => ref
-                                        .read(communityActionsProvider.notifier)
-                                        .deleteComment(post.id, cid),
+                                    onReply: (c) {
+                                      if (currentUser == null) {
+                                        AniToast.info(context, 'Please sign in to reply.');
+                                        return;
+                                      }
+                                      setState(() {
+                                        _replyingToId = c.id;
+                                        _replyingToUsername = c.author.username;
+                                      });
+                                    },
+                                    onDelete: (cid) async {
+                                      final confirm = await AniDialog.confirm(
+                                        context: context,
+                                        icon: Symbols.delete_outline,
+                                        title: 'Delete Comment?',
+                                        message: 'Remove this comment permanently?',
+                                        confirmLabel: 'Delete',
+                                        isDestructive: true,
+                                      );
+                                      if (!confirm) return;
+                                      final ok = await ref
+                                          .read(communityActionsProvider.notifier)
+                                          .deleteComment(post.id, cid);
+                                      if (!ok && context.mounted) {
+                                        AniToast.error(context, 'Could not delete comment.');
+                                      }
+                                    },
                                     formatDate: _formatTimestamp,
                                   ),
                               ],
@@ -595,21 +650,16 @@ class _CommentThreadTile extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final canDelete = currentUserId != null && (currentUserId == comment.author.id || isAdmin);
+    final resolvedCommentAvatar = resolveCommunityMediaUrl(comment.author.avatarUrl);
 
     return Padding(
       padding: EdgeInsets.only(left: isReply ? 28 : 0, bottom: 10),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Container(
+          GlassContainer(
+            borderRadius: BorderRadius.circular(14),
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: isReply
-                  ? cs.surfaceContainerHighest.withValues(alpha: 0.28)
-                  : cs.surfaceContainerHighest.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.4)),
-            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -618,20 +668,32 @@ class _CommentThreadTile extends StatelessWidget {
                     CircleAvatar(
                       radius: 12,
                       backgroundColor: accent.withValues(alpha: 0.18),
-                      child: Text(
-                        comment.author.username[0].toUpperCase(),
-                        style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.bold),
-                      ),
+                      backgroundImage: resolvedCommentAvatar != null
+                          ? CachedNetworkImageProvider(resolvedCommentAvatar)
+                          : null,
+                      child: resolvedCommentAvatar != null
+                          ? null
+                          : Text(
+                              comment.author.username.isNotEmpty
+                                  ? comment.author.username[0].toUpperCase()
+                                  : '?',
+                              style: TextStyle(fontSize: 11, color: accent, fontWeight: FontWeight.bold),
+                            ),
                     ),
                     const SizedBox(width: 8),
-                    Text(
-                      comment.author.username,
-                      style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
+                    Flexible(
+                      child: Text(
+                        comment.author.username,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
+                      ),
                     ),
                     if (comment.author.isStaff) ...[
                       const SizedBox(width: 4),
                       Icon(Symbols.verified, size: 13, color: accent, fill: 1),
                     ],
+                    const SizedBox(width: 8),
                     const Spacer(),
                     Text(formatDate(comment.createdAt), style: theme.textTheme.bodySmall),
                   ],

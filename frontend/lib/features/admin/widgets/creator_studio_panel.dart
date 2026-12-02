@@ -2,6 +2,7 @@ import 'dart:ui' as ui;
 
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -124,12 +125,16 @@ class _CreatorStudioPanelState extends ConsumerState<CreatorStudioPanel> {
         bytes: bytes,
       );
       if (!mounted) return;
-      if (savedPath != null) {
+      if (kIsWeb) {
+        AniToast.success(context, 'Downloaded graphic card PNG!');
+      } else if (savedPath != null && savedPath.isNotEmpty) {
         AniToast.success(context, 'Saved graphic card PNG!');
+      } else {
+        AniToast.info(context, 'Export canceled.');
       }
     } catch (e) {
       if (mounted) {
-        AniToast.error(context, 'Export failed: $e');
+        AniToast.error(context, 'Export failed. Please check storage permissions and try again.');
       }
     } finally {
       if (mounted) setState(() => _exportingPng = false);
@@ -570,6 +575,8 @@ class _CreatorStudioPanelState extends ConsumerState<CreatorStudioPanel> {
                       child: CachedNetworkImage(
                         imageUrl: imgUrl,
                         fit: BoxFit.cover,
+                        memCacheWidth: 600,
+                        memCacheHeight: 400,
                         errorWidget: (_, _, _) => const SizedBox.shrink(),
                       ),
                     ),

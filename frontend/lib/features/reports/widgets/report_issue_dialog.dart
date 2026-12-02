@@ -1,15 +1,20 @@
 import 'dart:convert';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart'
+    show defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
+import 'package:anitrack/core/constants/app_constants.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/features/reports/providers/report_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
 class ReportIssueDialog extends ConsumerStatefulWidget {
   final String initialCategory;
+  final String? initialTitle;
   final String? targetType;
   final String? targetId;
   final String? targetTitle;
@@ -19,6 +24,7 @@ class ReportIssueDialog extends ConsumerStatefulWidget {
   const ReportIssueDialog({
     super.key,
     this.initialCategory = 'ui_ux',
+    this.initialTitle,
     this.targetType,
     this.targetId,
     this.targetTitle,
@@ -29,6 +35,7 @@ class ReportIssueDialog extends ConsumerStatefulWidget {
   static Future<void> show(
     BuildContext context, {
     String initialCategory = 'ui_ux',
+    String? initialTitle,
     String? targetType,
     String? targetId,
     String? targetTitle,
@@ -45,6 +52,7 @@ class ReportIssueDialog extends ConsumerStatefulWidget {
         maxWidth: 560,
         child: ReportIssueDialog(
           initialCategory: initialCategory,
+          initialTitle: initialTitle,
           targetType: targetType,
           targetId: targetId,
           targetTitle: targetTitle,
@@ -59,6 +67,7 @@ class ReportIssueDialog extends ConsumerStatefulWidget {
         title: 'Report an Issue or Feedback',
         child: ReportIssueDialog(
           initialCategory: initialCategory,
+          initialTitle: initialTitle,
           targetType: targetType,
           targetId: targetId,
           targetTitle: targetTitle,
@@ -99,7 +108,8 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
     super.initState();
     _selectedCategory = widget.initialCategory;
     _titleController = TextEditingController(
-      text: widget.targetTitle != null ? 'Issue regarding ${widget.targetTitle}' : '',
+      text: widget.initialTitle ??
+          (widget.targetTitle != null ? 'Issue regarding ${widget.targetTitle}' : ''),
     );
     _descController = TextEditingController(text: widget.initialDescription ?? '');
     _stepsController = TextEditingController();
@@ -140,9 +150,21 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
             _screenshotFileName = file.name;
             _screenshotBytesLength = file.bytes!.length;
           });
+        } else if (mounted) {
+          InAppNotification.warning(
+            context,
+            'Could not read the selected image file.',
+          );
         }
       }
-    } catch (_) {}
+    } catch (_) {
+      if (mounted) {
+        InAppNotification.warning(
+          context,
+          'Unable to access image picker. Check file/photo permissions.',
+        );
+      }
+    }
   }
 
   Future<void> _pasteScreenshotFromClipboard() async {
@@ -188,9 +210,9 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
               if (widget.targetTitle != null) 'target_title': widget.targetTitle,
             },
           )
-        : const ReportDiagnostics(
-            platform: 'windows',
-            appVersion: '0.1.0',
+        : ReportDiagnostics(
+            platform: kIsWeb ? 'web' : defaultTargetPlatform.name,
+            appVersion: AppConstants.appVersion,
             osVersion: 'Redacted',
             screenResolution: 'Redacted',
           );
@@ -222,7 +244,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
           context,
           next.isQueuedOffline
               ? 'Report saved offline. Will sync automatically.'
-              : 'Bug report submitted successfully!',
+              : 'Report submitted successfully!',
         );
       } else if (next is ReportSubmitFailure && prev is! ReportSubmitFailure) {
         InAppNotification.error(context, next.message);
@@ -234,8 +256,14 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
     }
 
     final isSubmitting = submitState is ReportSubmitting;
+    final isMobileSheet = MediaQuery.sizeOf(context).width < AppBreakpoints.mobile;
+    final bottomInset = MediaQuery.viewInsetsOf(context).bottom;
 
     return SingleChildScrollView(
+      primary: isMobileSheet ? true : null,
+      padding: isMobileSheet
+          ? EdgeInsets.fromLTRB(16, 14, 16, 20 + bottomInset)
+          : EdgeInsets.only(bottom: bottomInset > 0 ? 8 : 0),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -271,7 +299,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
           ],
 
           // Category Selector Pills
-          Text('Issue Category', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
+          Text(context.l10n.reportCategoryLabel, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
@@ -289,7 +317,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
           const SizedBox(height: 16),
 
           // Title
-          Text('Title', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
+          Text(context.l10n.reportTitleLabel, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
           TextField(
             controller: _titleController,
@@ -305,7 +333,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
           const SizedBox(height: 14),
 
           // Description
-          Text('Details & Description', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
+          Text(context.l10n.reportDetailsLabel, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
           TextField(
             controller: _descController,

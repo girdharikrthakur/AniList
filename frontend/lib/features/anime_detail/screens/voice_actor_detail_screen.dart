@@ -3,9 +3,10 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/router/guarded_navigation.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/anime_detail/models/voice_actor_model.dart';
 import 'package:anitrack/features/anime_detail/providers/voice_actor_provider.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
@@ -57,8 +58,12 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
       body: vaAsync.when(
         data: (va) => _buildContent(context, va),
         loading: () => _buildLoading(context),
-        error: (err, _) => ErrorStateWidget(
-          message: 'Failed to load voice actor details.\n$err',
+        error: (err, _) => ErrorStateWidget.fromError(
+          error: err,
+          subject: 'voice actor',
+          targetType: 'voice_actor',
+          targetId: widget.identifier,
+          targetTitle: widget.initialName ?? widget.identifier,
           onRetry: () => ref.invalidate(voiceActorDetailProvider(widget.identifier)),
         ),
       ),
@@ -160,7 +165,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
               else
                 _buildRolesGrid(context, va.roles, isMobile),
 
-              const SizedBox(height: 48),
+              const SizedBox(height: 24),
             ],
           ),
         ),
@@ -470,12 +475,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
       backgroundColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
       side: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
       onPressed: () async {
-        if (link.url.isNotEmpty) {
-          final uri = Uri.parse(link.url);
-          if (await canLaunchUrl(uri)) {
-            await launchUrl(uri, mode: LaunchMode.externalApplication);
-          }
-        }
+        await safeLaunchExternalUrl(link.url, context: context);
       },
     );
   }
@@ -514,10 +514,9 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
 
     return InkWell(
       onTap: () {
-        final targetId = role.animeId ?? role.anilistId;
-        if (targetId != null && targetId > 0) {
+        if (role.animeId != null && role.animeId! > 0) {
           final partialAnime = AnimeModel(
-            id: targetId,
+            id: role.animeId!,
             anilistId: role.anilistId,
             titleRomaji: role.animeTitle,
             titleEnglish: role.animeTitle,
@@ -527,7 +526,13 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
             seasonYear: role.year,
             avgScore: role.score,
           );
-          context.push('/anime/$targetId', extra: partialAnime);
+          context.push('/anime/${role.animeId}', extra: partialAnime);
+        } else if (role.anilistId != null && role.anilistId! > 0) {
+          GuardedNavigation.openAnimeDetailByAnilistId(
+            context,
+            ref,
+            anilistId: role.anilistId!,
+          );
         } else {
           // If neither ID is available, search for title
           context.push('/search?q=${Uri.encodeComponent(role.animeTitle)}');
@@ -640,14 +645,18 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
                       child: Row(
                         children: [
                           if (role.characterImage != null) ...[
-                            ClipOval(
-                              child: SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CachedNetworkImage(
-                                  imageUrl: role.characterImage!,
-                                  fit: BoxFit.cover,
-                                  errorWidget: (_, _, _) => const Icon(Symbols.person, size: 10),
+                            Semantics(
+                              label: 'Character avatar: ${role.characterName}',
+                              image: true,
+                              child: ClipOval(
+                                child: SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CachedNetworkImage(
+                                    imageUrl: role.characterImage!,
+                                    fit: BoxFit.cover,
+                                    errorWidget: (_, _, _) => const Icon(Symbols.person, size: 10),
+                                  ),
                                 ),
                               ),
                             ),

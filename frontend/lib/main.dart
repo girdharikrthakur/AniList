@@ -5,15 +5,23 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/l10n/app_locale_provider.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
 import 'package:anitrack/core/providers/data_sync_provider.dart';
+import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/router/app_router.dart';
+import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/services/app_background_manager.dart';
 import 'package:anitrack/core/services/app_logger.dart';
+import 'package:anitrack/core/services/platform_notification_service.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/theme_provider.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
+import 'package:anitrack/l10n/generated/app_localizations.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 
 Future<void> _safeOpenBox(String boxName) async {
@@ -27,6 +35,27 @@ Future<void> _safeOpenBox(String boxName) async {
     } catch (e2) {
       developer.log('Critical error recreating box $boxName: $e2', name: 'AniTrack.Hive');
     }
+  }
+}
+
+/// Configures [ImageCache] bounds proportionally to platform RAM budgets and power mode.
+void configureAdaptiveImageCache(
+  ImageCache cache, {
+  TargetPlatform? platform,
+  bool isWeb = kIsWeb,
+  bool lowPowerMode = false,
+}) {
+  final target = platform ?? defaultTargetPlatform;
+  final isMobile = !isWeb &&
+      (target == TargetPlatform.android || target == TargetPlatform.iOS);
+  if (isMobile) {
+    cache.maximumSize = lowPowerMode ? 100 : 180;
+    cache.maximumSizeBytes =
+        lowPowerMode ? 48 * 1024 * 1024 : 96 * 1024 * 1024;
+  } else {
+    cache.maximumSize = lowPowerMode ? 180 : 350;
+    cache.maximumSizeBytes =
+        lowPowerMode ? 128 * 1024 * 1024 : 256 * 1024 * 1024;
   }
 }
 
@@ -54,12 +83,24 @@ void main() async {
     // Custom branded fallback for unhandled widget build exceptions (prevents grey screen of death)
     ErrorWidget.builder = (FlutterErrorDetails details) {
       return Material(
-        color: const Color(0xFF0F141F),
+        color: const Color(0xFF121212),
         child: SafeArea(
-          child: ErrorStateWidget.fromError(
-            error: details.exception,
-            title: 'Display Rendering Exception',
-            retryLabel: 'Return Home',
+          child: Builder(
+            builder: (errContext) {
+              final l10n = errContext.l10n;
+              return ErrorStateWidget.fromError(
+                error: details.exception,
+                title: l10n.errorDisplayRenderingException,
+                retryLabel: l10n.returnHome,
+                onRetry: () {
+                  try {
+                    GoRouter.of(errContext).go(AppRoutes.discover);
+                  } catch (_) {
+                    Navigator.maybeOf(errContext)?.popUntil((r) => r.isFirst);
+                  }
+                },
+              );
+            },
           ),
         ),
       );
@@ -89,9 +130,8 @@ void main() async {
       developer.log('Hive initialization warning: $e', name: 'AniTrack.Hive', error: e, stackTrace: st);
     }
 
-    // Optimize image cache for silky 120 FPS high-refresh-rate scrolling
-    PaintingBinding.instance.imageCache.maximumSize = 350;
-    PaintingBinding.instance.imageCache.maximumSizeBytes = 256 * 1024 * 1024; // 256 MB
+    // Configure bounded image cache appropriate for mobile vs desktop memory budgets
+    configureAdaptiveImageCache(PaintingBinding.instance.imageCache);
 
     runApp(
       const ProviderScope(
@@ -141,64 +181,98 @@ class _AniTrackAppState extends ConsumerState<AniTrackApp>
     _lifecycleListener = AppLifecycleListener(
       onResume: () {
         if (!mounted) return;
+        unawaited(_refreshOsPowerSaveMode());
+        final lowPower = ref.read(effectiveLowPowerModeProvider);
         ref.read(dataSyncProvider.notifier).setForeground(true);
-        ref.read(analyticsServiceProvider).startPeriodicFlush();
+        if (!lowPower) {
+          ref.read(analyticsServiceProvider).startPeriodicFlush();
+          _startForegroundTimer();
+        }
         ref.read(dataSyncProvider.notifier).checkAndSync(
               reason: 'lifecycle_resume',
-              minInterval: const Duration(seconds: 5),
+              minInterval: lowPower
+                  ? const Duration(seconds: 60)
+                  : const Duration(seconds: 5),
             );
-        _startForegroundTimer();
       },
       onInactive: () {
         if (!mounted) return;
         ref.read(dataSyncProvider.notifier).setForeground(false);
+        ref.read(analyticsServiceProvider).flushPendingPersistence();
         unawaited(ref.read(analyticsServiceProvider).flush());
         _stopForegroundTimer();
       },
       onPause: () {
         if (!mounted) return;
         ref.read(dataSyncProvider.notifier).setForeground(false);
+        ref.read(analyticsServiceProvider).flushPendingPersistence();
         unawaited(ref.read(analyticsServiceProvider).flush());
         ref.read(analyticsServiceProvider).stopPeriodicFlush();
         _stopForegroundTimer();
+        _trimImageCacheOnBackground();
       },
       onHide: () {
         if (!mounted) return;
         ref.read(dataSyncProvider.notifier).setForeground(false);
+        ref.read(analyticsServiceProvider).flushPendingPersistence();
         unawaited(ref.read(analyticsServiceProvider).flush());
         _stopForegroundTimer();
+        _trimImageCacheOnBackground();
       },
     );
 
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
+      unawaited(_refreshOsPowerSaveMode());
       ref.read(analyticsServiceProvider).initializeHardwareTelemetry(context);
-      Future.delayed(const Duration(milliseconds: 300), () {
-        if (!mounted) return;
-        ref.read(dataSyncProvider.notifier).checkAndSync(reason: 'startup');
-        ref.read(analyticsServiceProvider).startPeriodicFlush();
+      ref.read(platformNotificationServiceProvider).initialize(
+        onTap: (route) {
+          if (route != null && route.startsWith('/')) {
+            ref.read(appRouterProvider).push(route);
+          }
+        },
+      );
+      ref.read(dataSyncProvider.notifier).checkAndSync(reason: 'startup');
+      final initialLowPower = ref.read(effectiveLowPowerModeProvider);
+      final analytics = ref.read(analyticsServiceProvider);
+      analytics.setLowPowerMode(initialLowPower);
+      if (!initialLowPower) {
+        analytics.startPeriodicFlush();
         _startForegroundTimer();
-      });
+      }
     });
   }
 
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.resumed && mounted) {
-      ref.read(dataSyncProvider.notifier).setForeground(true);
-      ref.read(dataSyncProvider.notifier).checkAndSync(
-            reason: 'window_resume',
-            minInterval: const Duration(seconds: 5),
-          );
+  Future<void> _refreshOsPowerSaveMode() async {
+    final active = await AppBackgroundManager.isPowerSaveMode();
+    if (!mounted) return;
+    if (ref.read(osPowerSaveModeProvider) != active) {
+      ref.read(osPowerSaveModeProvider.notifier).state = active;
     }
   }
 
+  void _trimImageCacheOnBackground() {
+    if (!kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS)) {
+      PaintingBinding.instance.imageCache.clearLiveImages();
+    }
+  }
+
+  @override
+  void didHaveMemoryPressure() {
+    super.didHaveMemoryPressure();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    PaintingBinding.instance.imageCache.clear();
+  }
+
   void _startForegroundTimer() {
-    _foregroundSyncTimer ??= Timer.periodic(const Duration(seconds: 20), (_) {
-      if (!mounted) return;
+    if (ref.read(effectiveLowPowerModeProvider)) return;
+    _foregroundSyncTimer ??= Timer.periodic(const Duration(seconds: 90), (_) {
+      if (!mounted || ref.read(effectiveLowPowerModeProvider)) return;
       ref.read(dataSyncProvider.notifier).checkAndSync(
             reason: 'foreground_periodic',
-            minInterval: const Duration(seconds: 15),
+            minInterval: const Duration(seconds: 60),
           );
     });
   }
@@ -222,40 +296,96 @@ class _AniTrackAppState extends ConsumerState<AniTrackApp>
     final themeMode = ref.watch(themeModeProvider);
     final themePreset = ref.watch(themePresetProvider);
     final isOled = ref.watch(oledModeProvider);
+    final isGlass = ref.watch(glassmorphismProvider);
+    final glassTransparency = ref.watch(glassTransparencyProvider);
     final fontPreset = ref.watch(fontPresetProvider);
+    final fontScale = ref.watch(fontScaleProvider);
+    final appLocale = ref.watch(appLocaleProvider);
+    final lowPower = ref.watch(effectiveLowPowerModeProvider);
+    final effectiveGlass = isGlass && !lowPower;
+
+    ref.listen<bool>(effectiveLowPowerModeProvider, (_, nextLowPower) {
+      configureAdaptiveImageCache(
+        PaintingBinding.instance.imageCache,
+        lowPowerMode: nextLowPower,
+      );
+      final analytics = ref.read(analyticsServiceProvider);
+      analytics.setLowPowerMode(nextLowPower);
+      if (nextLowPower) {
+        _stopForegroundTimer();
+      } else {
+        _startForegroundTimer();
+        analytics.startPeriodicFlush();
+      }
+    });
 
     return MaterialApp.router(
-      title: AppConstants.appName,
+      onGenerateTitle: (ctx) => ctx.l10n.appTitle,
       debugShowCheckedModeBanner: false,
+      locale: appLocale,
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
       scrollBehavior: const AppScrollBehavior(),
       theme: AppTheme.lightTheme(
         primaryColor: themePreset.primary,
+        preset: themePreset,
         fontId: fontPreset.id,
+        glassmorphismEnabled: effectiveGlass,
+        glassTransparency: glassTransparency,
       ),
       darkTheme: AppTheme.darkTheme(
         primaryColor: themePreset.primary,
+        preset: themePreset,
         isOled: isOled,
         fontId: fontPreset.id,
+        glassmorphismEnabled: effectiveGlass,
+        glassTransparency: glassTransparency,
       ),
       themeMode: themeMode,
       routerConfig: router,
       builder: (context, child) {
         final brightness = Theme.of(context).brightness;
         final isDark = brightness == Brightness.dark;
-        ref.read(analyticsServiceProvider).updateScreenContext(ScreenContext.of(context));
-        return AnnotatedRegion<SystemUiOverlayStyle>(
-          value: SystemUiOverlayStyle(
-            statusBarColor: Colors.transparent,
-            systemNavigationBarColor: Colors.transparent,
-            systemNavigationBarDividerColor: Colors.transparent,
-            statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
-            statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
-            systemNavigationBarIconBrightness:
-                isDark ? Brightness.light : Brightness.dark,
+        final systemLinearScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final combinedScale = (systemLinearScale * fontScale).clamp(0.75, 1.8);
+        final Widget content = _AnalyticsViewportTracker(
+          child: AnnotatedRegion<SystemUiOverlayStyle>(
+            value: SystemUiOverlayStyle(
+              statusBarColor: Colors.transparent,
+              systemNavigationBarColor: Colors.transparent,
+              systemNavigationBarDividerColor: Colors.transparent,
+              statusBarIconBrightness: isDark ? Brightness.light : Brightness.dark,
+              statusBarBrightness: isDark ? Brightness.dark : Brightness.light,
+              systemNavigationBarIconBrightness:
+                  isDark ? Brightness.light : Brightness.dark,
+            ),
+            child: child ?? const SizedBox.shrink(),
           ),
-          child: child ?? const SizedBox.shrink(),
+        );
+        if ((combinedScale - systemLinearScale).abs() < 0.001) {
+          return content;
+        }
+        return MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            textScaler: TextScaler.linear(combinedScale),
+          ),
+          child: content,
         );
       },
     );
+  }
+}
+
+class _AnalyticsViewportTracker extends ConsumerWidget {
+  final Widget child;
+
+  const _AnalyticsViewportTracker({required this.child});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    // Only watch MediaQuery.sizeOf here; child is passed through unchanged so Router
+    // is never dirtied by analytics tracking.
+    ref.read(analyticsServiceProvider).updateScreenContext(ScreenContext.of(context));
+    return child;
   }
 }

@@ -5,8 +5,10 @@ import 'package:google_fonts/google_fonts.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/router/guarded_navigation.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/widgets/youtube_embed_player.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 Color resolvePostAccentColor(String accent, ColorScheme cs) {
   return switch (accent) {
@@ -111,15 +113,18 @@ class RichBlockRenderer extends StatelessWidget {
               Icon(Symbols.format_quote, color: qColor, size: 22),
               const SizedBox(width: 10),
               Expanded(
-                child: SelectableText(
-                  block.text ?? '',
-                  style: applyPostFontStyle(
-                    theme.textTheme.bodyLarge?.copyWith(
-                      fontSize: 15,
-                      height: 1.55,
-                      fontStyle: FontStyle.italic,
+                child: SelectableText.rich(
+                  _parseInlineFormattedText(
+                    block.text ?? '',
+                    applyPostFontStyle(
+                      theme.textTheme.bodyLarge?.copyWith(
+                        fontSize: 15,
+                        height: 1.55,
+                        fontStyle: FontStyle.italic,
+                      ),
+                      style.fontStyle,
                     ),
-                    style.fontStyle,
+                    cs,
                   ),
                 ),
               ),
@@ -147,8 +152,14 @@ class RichBlockRenderer extends StatelessWidget {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            GestureDetector(
-              onTap: () => _showFullImage(context, resolvedUrl, block.caption),
+            Semantics(
+              button: true,
+              image: true,
+              label: block.caption ?? 'Open image preview',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => _showFullImage(context, resolvedUrl, block.caption),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(14),
                 child: ratio != null
@@ -170,6 +181,8 @@ class RichBlockRenderer extends StatelessWidget {
                       ),
               ),
             ),
+          ),
+        ),
             if (block.caption != null && block.caption!.trim().isNotEmpty)
               Padding(
                 padding: const EdgeInsets.only(top: 6, left: 4),
@@ -206,18 +219,14 @@ class RichBlockRenderer extends StatelessWidget {
           ),
           child: Container(
             padding: const EdgeInsets.all(12),
-            decoration: BoxDecoration(
-              color: cs.surfaceContainerHighest.withValues(alpha: 0.45),
-              borderRadius: BorderRadius.circular(14),
-              border: Border.all(color: accentColor.withValues(alpha: 0.35)),
-            ),
+            decoration: AppSurfaces.panelDecoration(context, radius: 14),
             child: Row(
               children: [
-                if (block.animeCover != null)
+                if (resolveCommunityMediaUrl(block.animeCover) != null)
                   ClipRRect(
                     borderRadius: BorderRadius.circular(8),
                     child: CachedNetworkImage(
-                      imageUrl: block.animeCover!,
+                      imageUrl: resolveCommunityMediaUrl(block.animeCover)!,
                       width: 48,
                       height: 68,
                       fit: BoxFit.cover,
@@ -272,11 +281,7 @@ class RichBlockRenderer extends StatelessWidget {
         if (scores.isEmpty) return const SizedBox.shrink();
         return Container(
           padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerHighest.withValues(alpha: 0.4),
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
-          ),
+          decoration: AppSurfaces.panelDecoration(context, radius: 14),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -284,9 +289,13 @@ class RichBlockRenderer extends StatelessWidget {
                 children: [
                   Icon(Symbols.analytics, size: 18, color: accentColor),
                   const SizedBox(width: 8),
-                  Text(
-                    block.title?.isNotEmpty == true ? block.title! : 'Scorecard Breakdown',
-                    style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                  Expanded(
+                    child: Text(
+                      block.title?.isNotEmpty == true ? block.title! : 'Scorecard Breakdown',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700),
+                    ),
                   ),
                 ],
               ),
@@ -294,10 +303,16 @@ class RichBlockRenderer extends StatelessWidget {
               for (final entry in scores.entries) ...[
                 Row(
                   children: [
-                    SizedBox(
-                      width: 110,
-                      child: Text(entry.key, style: theme.textTheme.bodyMedium),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(minWidth: 72, maxWidth: 112),
+                      child: Text(
+                        entry.key,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium,
+                      ),
                     ),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(6),
@@ -325,6 +340,22 @@ class RichBlockRenderer extends StatelessWidget {
           ),
         );
 
+      case 'code':
+      case 'code_block':
+        return Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: AppSurfaces.panelDecoration(context, radius: 12),
+          child: SelectableText(
+            block.text ?? '',
+            style: GoogleFonts.jetBrainsMono(
+              fontSize: 13,
+              color: cs.onSurface,
+              height: 1.55,
+            ),
+          ),
+        );
+
       case 'divider':
         return Divider(color: cs.outlineVariant.withValues(alpha: 0.6), height: 20);
 
@@ -343,8 +374,10 @@ class RichBlockRenderer extends StatelessWidget {
     }
   }
 
-  TextSpan _parseInlineFormattedText(String input, TextStyle base, ColorScheme cs) {
-    final pattern = RegExp(r'(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`)');
+  static TextSpan _parseInlineFormattedText(String input, TextStyle base, ColorScheme cs) {
+    final pattern = RegExp(
+      r'(\*\*[^*]+\*\*|\*[^*]+\*|`[^`]+`|\|\|[^|]+\|\||\[[^\]]+\]\(https?://[^\s)]+\))',
+    );
     final children = <InlineSpan>[];
     int last = 0;
     for (final m in pattern.allMatches(input)) {
@@ -370,6 +403,47 @@ class RichBlockRenderer extends StatelessWidget {
             fontSize: (base.fontSize ?? 15) * 0.9,
           ),
         ));
+      } else if (token.startsWith('||') && token.endsWith('||')) {
+        children.add(TextSpan(
+          text: ' [Spoiler: ${token.substring(2, token.length - 2)}] ',
+          style: TextStyle(
+            color: cs.error,
+            backgroundColor: cs.errorContainer.withValues(alpha: 0.3),
+            fontWeight: FontWeight.w600,
+          ),
+        ));
+      } else if (token.startsWith('[')) {
+        final sep = token.indexOf('](');
+        if (sep > 1 && token.endsWith(')')) {
+          final label = token.substring(1, sep);
+          final rawUrl = token.substring(sep + 2, token.length - 1);
+          final uri = Uri.tryParse(rawUrl);
+          if (uri != null &&
+              (uri.scheme.toLowerCase() == 'https' || uri.scheme.toLowerCase() == 'http')) {
+            children.add(WidgetSpan(
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  onTap: () => safeLaunchExternalUri(uri),
+                  child: Text(
+                    label,
+                    style: base.copyWith(
+                      color: cs.primary,
+                      decoration: TextDecoration.underline,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ),
+            ));
+          } else {
+            children.add(TextSpan(text: label));
+          }
+        } else {
+          children.add(TextSpan(text: token));
+        }
       }
       last = m.end;
     }
@@ -403,7 +477,15 @@ class RichBlockRenderer extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Flexible(
-                      child: CachedNetworkImage(imageUrl: url, fit: BoxFit.contain),
+                      child: CachedNetworkImage(
+                        imageUrl: url,
+                        fit: BoxFit.contain,
+                        errorWidget: (_, _, _) => Icon(
+                          Symbols.broken_image,
+                          size: 48,
+                          color: Colors.white70,
+                        ),
+                      ),
                     ),
                     if (caption != null && caption.isNotEmpty)
                       Padding(
@@ -418,8 +500,9 @@ class RichBlockRenderer extends StatelessWidget {
               top: 8,
               right: 8,
               child: IconButton(
+                tooltip: 'Close',
                 icon: const Icon(Symbols.close, color: Colors.white),
-                onPressed: () => Navigator.of(ctx).pop(),
+                onPressed: () => Navigator.of(ctx, rootNavigator: true).pop(),
               ),
             ),
           ],
@@ -462,7 +545,6 @@ class _SpoilerBlockCardState extends State<_SpoilerBlockCard> {
         decoration: BoxDecoration(
           color: cs.errorContainer.withValues(alpha: _revealed ? 0.16 : 0.28),
           borderRadius: BorderRadius.circular(12),
-          border: Border.all(color: cs.error.withValues(alpha: 0.4)),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -489,9 +571,12 @@ class _SpoilerBlockCardState extends State<_SpoilerBlockCard> {
             ),
             if (_revealed) ...[
               const SizedBox(height: 8),
-              SelectableText(
-                widget.text,
-                style: applyPostFontStyle(theme.textTheme.bodyMedium, widget.fontStyle),
+              SelectableText.rich(
+                RichBlockRenderer._parseInlineFormattedText(
+                  widget.text,
+                  applyPostFontStyle(theme.textTheme.bodyMedium, widget.fontStyle),
+                  cs,
+                ),
               ),
             ],
           ],

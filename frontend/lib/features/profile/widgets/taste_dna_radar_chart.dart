@@ -2,7 +2,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/anime_detail/widgets/theme_song_vault_card.dart';
 import 'package:anitrack/features/profile/providers/taste_dna_provider.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
@@ -168,15 +169,18 @@ class TasteDnaRadarCard extends ConsumerWidget {
             const SizedBox(height: 10),
             Row(
               children: [
-                Text(
-                  'Quick Calibrator (pick up to 3):',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w700,
-                    color: colorScheme.onSurfaceVariant,
+                Expanded(
+                  child: Text(
+                    'Quick Calibrator (pick up to 3):',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
                   ),
                 ),
-                const Spacer(),
                 if (profile.isUsingSeedCalibration)
                   InkWell(
                     borderRadius: BorderRadius.circular(6),
@@ -409,18 +413,26 @@ class SavedOstFavoritesCard extends ConsumerWidget {
         children: [
           Row(
             children: [
-              Container(
-                padding: const EdgeInsets.all(7),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFEC4899).withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
-                ),
-                child: const Icon(
-                  Symbols.favorite,
-                  size: 20,
-                  color: Color(0xFFEC4899),
-                  fill: 1,
-                ),
+              Builder(
+                builder: (context) {
+                  final ostHeartColor = AppColors.adaptAccent(
+                    context,
+                    const Color(0xFFEC4899),
+                  );
+                  return Container(
+                    padding: const EdgeInsets.all(7),
+                    decoration: BoxDecoration(
+                      color: ostHeartColor.withValues(alpha: 0.16),
+                      borderRadius: BorderRadius.circular(10),
+                    ),
+                    child: Icon(
+                      Symbols.favorite,
+                      size: 20,
+                      color: ostHeartColor,
+                      fill: 1,
+                    ),
+                  );
+                },
               ),
               const SizedBox(width: 10),
               Expanded(
@@ -514,10 +526,10 @@ class SavedOstFavoritesCard extends ConsumerWidget {
                         icon: Icon(Symbols.play_circle, size: 19, color: colorScheme.primary),
                         onPressed: () async {
                           final q = Uri.encodeComponent('${track.songTitle} ${track.artist} anime');
-                          final uri = Uri.tryParse('https://www.youtube.com/results?search_query=$q');
-                          if (uri != null) {
-                            await launchUrl(uri, mode: LaunchMode.externalApplication);
-                          }
+                          await safeLaunchExternalUrl(
+                            'https://www.youtube.com/results?search_query=$q',
+                            context: context,
+                          );
                         },
                       ),
                       IconButton(
