@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/features/admin/providers/admin_provider.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
@@ -82,7 +83,7 @@ class _ImportAnimeScreenState extends ConsumerState<ImportAnimeScreen> {
                           labelText: 'Anime ID',
                           hintText: 'e.g. 1535',
                           prefixIcon: Symbols.tag,
-                          height: 38,
+                          height: AppDimensions.controlLg,
                         );
                         final btn = AniButton.primary(
                           onPressed: isLoading ? null : _handleImport,

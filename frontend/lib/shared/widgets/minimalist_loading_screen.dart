@@ -30,7 +30,8 @@ class _MinimalistLoadingScreenState extends State<MinimalistLoadingScreen>
     _pulseController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1600),
-    )..repeat(reverse: true);
+      value: 1.0,
+    );
 
     _pulseAnimation = Tween<double>(begin: 0.94, end: 1.04).animate(
       CurvedAnimation(
@@ -38,6 +39,17 @@ class _MinimalistLoadingScreenState extends State<MinimalistLoadingScreen>
         curve: Curves.easeInOutCubic,
       ),
     );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _pulseController.stop();
+      _pulseController.value = 1.0;
+    } else if (!_pulseController.isAnimating) {
+      _pulseController.repeat(reverse: true);
+    }
   }
 
   @override
@@ -62,8 +74,8 @@ class _MinimalistLoadingScreenState extends State<MinimalistLoadingScreen>
               ScaleTransition(
                 scale: _pulseAnimation,
                 child: const AniBrandMark(
-                  iconSize: 38,
-                  padding: 14,
+                  iconSize: 64,
+                  padding: 0,
                 ),
               ),
               if (widget.showBrandName) ...[

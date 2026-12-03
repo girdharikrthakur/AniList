@@ -1,0 +1,896 @@
+{
+  "@@locale": "en",
+  "appTitle": "AniTrack",
+  "navAppSubtitle": "ANIME TRACKER",
+  "navDiscover": "Discover",
+  "navDiscoverTooltip": "Discover & Trending",
+  "navFeed": "Feed",
+  "navFeedTooltip": "Anime News & Official Feed",
+  "navSocial": "Social",
+  "navSocialTooltip": "Community Social Feed",
+  "navSearch": "Search",
+  "navSearchTooltip": "Search Anime Universe",
+  "navMyList": "My List",
+  "navMyListTooltip": "My Anime Watchlist",
+  "navSettings": "Settings",
+  "navSettingsTooltip": "Settings",
+  "collapseSidebar": "Collapse sidebar",
+  "expandSidebar": "Expand sidebar",
+  "switchAppearance": "Switch appearance",
+  "lightTheme": "Light Theme",
+  "darkTheme": "Dark Theme",
+  "backToTop": "Back to top",
+  "pressBackAgainToExit": "Press back again to exit",
+  "backgroundActivity": "Background Activity...",
+  "back": "Back",
+  "cancel": "Cancel",
+  "confirm": "Confirm",
+  "save": "Save",
+  "close": "Close",
+  "done": "Done",
+  "retry": "Retry",
+  "returnHome": "Return Home",
+  "search": "Search",
+  "loading": "Loading...",
+  "errorDisplayRenderingException": "Display Rendering Exception",
+  "settingsTitle": "Settings",
+  "settingsAndPreferences": "Settings & Preferences",
+  "settingsCatAccount": "Account & Security",
+  "settingsCatAppearance": "Appearance & Theme",
+  "settingsCatPlayback": "Streaming & Playback",
+  "settingsCatContent": "Content & Safety",
+  "settingsCatPrivacy": "Viewing Insights & Privacy",
+  "settingsCatStorage": "Data, Storage & Backup",
+  "settingsCatActivity": "Background Activity",
+  "settingsCatSystem": "System & Information",
+  "settingsSummaryGuest": "Guest Mode · Sign in to sync",
+  "settingsSummaryVerified": "Verified",
+  "settingsSummaryUnverified": "Unverified",
+  "settingsSummaryAccount": "{email} · {verificationStatus}",
+  "@settingsSummaryAccount": {
+    "placeholders": {
+      "email": {
+        "type": "String"
+      },
+      "verificationStatus": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsSummaryModeDark": "Dark",
+  "settingsSummaryModeLight": "Light",
+  "settingsSummaryModeSystem": "System",
+  "settingsSummaryAppearance": "{presetName} · {modeLabel} Mode · {fontName}",
+  "@settingsSummaryAppearance": {
+    "placeholders": {
+      "presetName": {
+        "type": "String"
+      },
+      "modeLabel": {
+        "type": "String"
+      },
+      "fontName": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsSummaryAuto": "Auto",
+  "settingsSummaryAutoTrailersOn": "Auto-trailers ON",
+  "settingsSummaryAutoTrailersOff": "Auto-trailers OFF",
+  "settingsSummaryPlayback": "{provider} · {trailerStatus}",
+  "@settingsSummaryPlayback": {
+    "placeholders": {
+      "provider": {
+        "type": "String"
+      },
+      "trailerStatus": {
+        "type": "String"
+      }
+    }
+  },
+  "settingsSummarySafeFiltered": "Safe Mode (18+ Filtered)",
+  "settingsSummarySafeUnfiltered": "Safe Mode (Unfiltered)",
+  "settingsSummaryPrivacyOn": "Personalized Learning ON · Taste Insights",
+  "settingsSummaryPrivacyOff": "Learning Paused · Private Mode",
+  "settingsSummaryStorage": "Cloud Sync · Cache & JSON Backup",
+  "settingsSummaryActivityRunning": "{count, plural, =1{1 background task running} other{{count} background tasks running}}",
+  "@settingsSummaryActivityRunning": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "settingsSummaryActivityIdle": "All services up to date",
+  "settingsSummarySystem": "v{version} · Licenses & Legal",
+  "@settingsSummarySystem": {
+    "placeholders": {
+      "version": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceThemeMode": "Theme Mode",
+  "appearanceThemeModeDarkDesc": "Dark mode (Aesthetic anime slate)",
+  "appearanceThemeModeLightDesc": "Light mode (Crisp clean)",
+  "appearanceThemeModeSystemDesc": "Follow system settings",
+  "appearanceChooseThemeMode": "Choose Theme Mode",
+  "appearanceDarkMode": "Dark Mode",
+  "appearanceDarkModeSub": "Deep slate anime aesthetic",
+  "appearanceLightMode": "Light Mode",
+  "appearanceLightModeSub": "Crisp bright styling",
+  "appearanceSystemDefault": "System Default",
+  "appearanceSystemDefaultSub": "Follows OS appearance",
+  "appearanceAccentPreset": "Accent Preset",
+  "appearanceOledTitle": "OLED Pure Black Mode",
+  "appearanceOledSub": "Pitch-black (#000000) for OLED panels & infinite contrast",
+  "appearanceGlassmorphismTitle": "Frosted Glassmorphism",
+  "appearanceGlassmorphismSub": "Borderless translucent cards with soft ambient glow & backdrop blur",
+  "appearanceTypographyTitle": "Typography & Font Family",
+  "appearanceTypographyDialogTitle": "Choose Typography",
+  "appearanceTypographyDialogSub": "Select font family for titles, text, and labels",
+  "appearanceFontSizeTitle": "Text & Font Size",
+  "appearanceFontSizeSub": "Adjust text scale across cards, menus, and details",
+  "appearanceFontSizeReset": "Reset",
+  "appearanceAppLanguageTitle": "App Language",
+  "appearanceAppLanguageDialogTitle": "Choose App Language",
+  "appearanceAppLanguageDialogSub": "Sets the language for menus, labels, and navigation",
+  "appearanceAppLanguageSystem": "System Default",
+  "appearanceAppLanguageSystemSub": "Follow device language ({resolvedName})",
+  "@appearanceAppLanguageSystemSub": {
+    "placeholders": {
+      "resolvedName": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceLanguageApplied": "App language changed to {languageName}",
+  "@appearanceLanguageApplied": {
+    "placeholders": {
+      "languageName": {
+        "type": "String"
+      }
+    }
+  },
+  "appearanceTitleLanguageTitle": "Preferred Title Language",
+  "appearanceTitleLanguageDialogTitle": "Title Display Language",
+  "appearanceTitleLanguageRomaji": "Romaji",
+  "appearanceTitleLanguageRomajiDesc": "Romaji (e.g. Sousou no Frieren)",
+  "appearanceTitleLanguageEnglish": "English",
+  "appearanceTitleLanguageEnglishDesc": "English (e.g. Frieren: Beyond Journey's End)",
+  "appearanceTitleLanguageNative": "Native Japanese",
+  "appearanceTitleLanguageNativeDesc": "Native Japanese (e.g. 葬送のフリーレン)",
+  "appearanceLivePreviewTitle": "Live Theme & Font Preview",
+  "appearanceLivePreviewSampleMeta": "{genres} · {episodes}",
+  "@appearanceLivePreviewSampleMeta": {
+    "placeholders": {
+      "genres": {
+        "type": "String"
+      },
+      "episodes": {
+        "type": "String"
+      }
+    }
+  },
+  "episodeCount": "{count, plural, =1{1 Episode} other{{count} Episodes}}",
+  "@episodeCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "statusReleasing": "Airing",
+  "statusFinished": "Finished",
+  "statusNotYetReleased": "Upcoming",
+  "statusCancelled": "Cancelled",
+  "statusHiatus": "On Hiatus",
+  "formatTv": "TV",
+  "formatTvShort": "TV Short",
+  "formatMovie": "Movie",
+  "formatSpecial": "Special",
+  "formatOva": "OVA",
+  "formatOna": "ONA",
+  "formatMusic": "Music",
+  "seasonSpring": "Spring",
+  "seasonSummer": "Summer",
+  "seasonFall": "Fall",
+  "seasonWinter": "Winter",
+  "watchlistWatching": "Watching",
+  "watchlistCompleted": "Completed",
+  "watchlistPlanToWatch": "Plan to Watch",
+  "watchlistPaused": "Paused",
+  "watchlistDropped": "Dropped",
+  "genreAction": "Action",
+  "genreAdventure": "Adventure",
+  "genreComedy": "Comedy",
+  "genreDrama": "Drama",
+  "genreEcchi": "Ecchi",
+  "genreFantasy": "Fantasy",
+  "genreHorror": "Horror",
+  "genreMahouShoujo": "Mahou Shoujo",
+  "genreMecha": "Mecha",
+  "genreMusic": "Music",
+  "genreMystery": "Mystery",
+  "genrePsychological": "Psychological",
+  "genreRomance": "Romance",
+  "genreSciFi": "Sci-Fi",
+  "genreSliceOfLife": "Slice of Life",
+  "genreSports": "Sports",
+  "genreSupernatural": "Supernatural",
+  "genreThriller": "Thriller",
+  "epsShort": "{count} eps",
+  "@epsShort": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "quickPeek": "Quick Peek",
+  "releaseTagInProduction": "In Production",
+  "releaseTagJustAnnounced": "Just Announced",
+  "tryAgain": "Try Again",
+  "reportIssue": "Report Issue",
+  "hoursShort": "{hours} h",
+  "@hoursShort": {
+    "placeholders": {
+      "hours": {
+        "type": "String"
+      }
+    }
+  },
+  "discoverLoadingCatalog": "Loading anime catalog...",
+  "discoverSearchTooltip": "Search Anime",
+  "discoverWeeklySchedule": "Weekly Airing Schedule",
+  "discoverWeeklyScheduleSub": "Track simulcasts, release countdowns, and upcoming episodes today",
+  "discoverOpenCalendar": "Open Calendar",
+  "discoverUpcomingAnime": "Upcoming Anime",
+  "discoverTournaments": "Tournaments",
+  "discoverTierListStudio": "Tier List Studio",
+  "discoverVersusCompare": "Versus Compare",
+  "discoverVibeSearch": "Vibe Search",
+  "discoverWatchParty": "Watch Party",
+  "discoverSeeAll": "See All",
+  "discoverNoAnimeFound": "No anime found",
+  "discoverPicksTonight": "Standout Picks For Tonight",
+  "discoverPickedForYou": "Picked For You · Learned Taste",
+  "discoverSignalsCount": "{count} signals",
+  "@discoverSignalsCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "discoverTrendingNow": "Trending Now",
+  "discoverTrendingAnime": "Trending Anime",
+  "discoverFall2024Popular": "Fall 2024 Popular",
+  "discoverFall2024Anime": "Fall 2024 Anime",
+  "discoverTopActionAdventure": "Top Action & Adventure",
+  "discoverActionAdventure": "Action & Adventure",
+  "discoverRomanceDramaHits": "Romance & Drama Hits",
+  "discoverRomanceDrama": "Romance & Drama",
+  "discoverAllTimeMasterpieces": "All-Time Masterpieces",
+  "discoverSliceOfLifeRelaxing": "Slice of Life & Relaxing",
+  "discoverSliceOfLifeAnime": "Slice of Life Anime",
+  "discoverPsychologicalMindGames": "Psychological & Mind Games",
+  "discoverPsychologicalAnime": "Psychological Anime",
+  "discoverSciFiCyberpunk": "Sci-Fi & Cyberpunk",
+  "discoverSciFiAnime": "Sci-Fi Anime",
+  "watchlistTitle": "My Watchlist",
+  "watchlistCloseSearch": "Close search",
+  "watchlistFilterTooltip": "Filter in watchlist",
+  "watchlistSignIn": "Sign In",
+  "watchlistRefresh": "Refresh",
+  "watchlistStatTotal": "Total",
+  "watchlistStatEpisodes": "Episodes",
+  "watchlistStatHours": "Hours",
+  "watchlistStatRating": "Rating",
+  "watchlistFilterHint": "Filter current list by title...",
+  "watchlistEmptyTitle": "No anime in {statusLabel}",
+  "@watchlistEmptyTitle": {
+    "placeholders": {
+      "statusLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "watchlistEmptyGuest": "Sign in to sync and manage your personal anime watchlist across all your devices.",
+  "watchlistEmptyAuth": "Add titles to this list from Discover, Search, or the trending shelf below.",
+  "watchlistSignInNow": "Sign In Now",
+  "watchlistInspirationHeader": "Need Inspiration? Trending Anime",
+  "watchlistExploreMore": "Explore More",
+  "watchlistWatchAction": "Watch",
+  "watchlistAddAction": "Add",
+  "watchlistAddedToast": "Added \"{title}\" to {statusLabel}",
+  "@watchlistAddedToast": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "statusLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "watchlistAddFailedToast": "Could not add \"{title}\" to {statusLabel}",
+  "@watchlistAddFailedToast": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      },
+      "statusLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "watchlistSignInToSaveToast": "Sign in to save anime to your cloud watchlist",
+  "searchInputHint": "Search anime by title, tag, genre...",
+  "searchClearTooltip": "Clear search",
+  "searchFilteredLabel": "Filtered",
+  "searchFiltersLabel": "Filters",
+  "searchFilterModalTitle": "Filter & Sort Anime",
+  "searchResetAll": "Reset All",
+  "searchSortOrder": "Sort Order",
+  "searchSortPopularity": "Popularity",
+  "searchSortScore": "Highest Score",
+  "searchSortTrending": "Trending",
+  "searchSortYear": "Release Year",
+  "searchSortTitle": "Title (A-Z)",
+  "searchGenresLabel": "Genres",
+  "searchSelectedCount": "{count} selected",
+  "@searchSelectedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "searchTropesTagsLabel": "Tropes & Tags",
+  "searchFormatLabel": "Format",
+  "searchStatusLabel": "Status",
+  "searchSeasonLabel": "Season",
+  "searchMinScoreLabel": "Minimum Score",
+  "searchScoreAny": "Any",
+  "searchApplyFilters": "Apply Filters",
+  "searchNoMatchesTitle": "No anime matches found",
+  "searchNoMatchesMessage": "No results for \"{query}\". Try adjusting filters or keywords.",
+  "@searchNoMatchesMessage": {
+    "placeholders": {
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFoundResults": "Found {total} results for \"{query}\"",
+  "@searchFoundResults": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      },
+      "query": {
+        "type": "String"
+      }
+    }
+  },
+  "searchShowingFiltered": "Showing {total} filtered anime",
+  "@searchShowingFiltered": {
+    "placeholders": {
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "searchClearFilters": "Clear filters",
+  "searchClearAll": "Clear All",
+  "searchLoadingMore": "Loading more anime...",
+  "searchAllLoaded": "All results loaded ({count} titles)",
+  "@searchAllLoaded": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "searchChipAll": "All",
+  "searchChipTvSeries": "TV Series",
+  "searchChipMovies": "Movies",
+  "searchChipTopAiring": "Top Airing",
+  "searchChipCompleted": "Completed",
+  "searchRecentSearches": "Recent Searches",
+  "searchTrendingSearches": "Trending Searches",
+  "searchExploreByGenre": "Explore by Genre",
+  "searchCategoriesCount": "{count} Categories",
+  "@searchCategoriesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "searchExploreByTropeTag": "Explore by Trope & Tag",
+  "searchPopularRightNow": "Popular Right Now",
+  "searchFilterPrefixGenre": "Genre: {value}",
+  "@searchFilterPrefixGenre": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterPrefixTag": "Tag: {value}",
+  "@searchFilterPrefixTag": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterPrefixFormat": "Format: {value}",
+  "@searchFilterPrefixFormat": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterPrefixStatus": "Status: {value}",
+  "@searchFilterPrefixStatus": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterPrefixSeason": "Season: {value}",
+  "@searchFilterPrefixSeason": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterPrefixSort": "Sort: {value}",
+  "@searchFilterPrefixSort": {
+    "placeholders": {
+      "value": {
+        "type": "String"
+      }
+    }
+  },
+  "searchFilterPrefixMin": "Min: {percent}%",
+  "@searchFilterPrefixMin": {
+    "placeholders": {
+      "percent": {
+        "type": "int"
+      }
+    }
+  },
+  "authSignIn": "Sign In",
+  "authSignedInSuccess": "Signed in successfully",
+  "authWelcomeBack": "Welcome back to {appName}",
+  "@authWelcomeBack": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "authLoginSubtitle": "Track anime, sync your watch progress across all devices.",
+  "authEmailAddress": "Email Address",
+  "authEmailRequired": "Please enter your email",
+  "authEmailInvalid": "Enter a valid email address",
+  "authPassword": "Password",
+  "authPasswordHint": "Enter your password",
+  "authPasswordRequired": "Please enter your password",
+  "authForgotPassword": "Forgot password?",
+  "authNoAccount": "Don't have an account?",
+  "authCreateAccount": "Create Account",
+  "authJoinApp": "Join {appName}",
+  "@authJoinApp": {
+    "placeholders": {
+      "appName": {
+        "type": "String"
+      }
+    }
+  },
+  "authRegisterSubtitle": "Track, discover, and organize your anime journey.",
+  "authUsername": "Username",
+  "authUsernameMinLength": "Username must be at least 3 characters",
+  "authUsernameInvalidChars": "3-50 characters with no spaces",
+  "authUsernameTaken": "This username is already taken. Please choose another.",
+  "authEmailRegistered": "This email is already registered. Please sign in instead.",
+  "authAccountCreated": "Account created! Enter the verification code sent to your email.",
+  "authPasswordMinHint": "Min 8 characters",
+  "authPasswordMinLength": "Password must be at least 8 characters",
+  "authTermsNotice": "By creating an account, you agree to AniTrack's Terms of Service and Privacy Policy.",
+  "authHaveAccount": "Already have an account?",
+  "scheduleAiringCalendar": "Airing Calendar",
+  "scheduleSubtitle": "Simulcast schedule & live episode countdowns",
+  "scheduleRefreshTooltip": "Refresh schedule",
+  "scheduleAiredMinutesAgo": "Aired {minutes}m ago",
+  "@scheduleAiredMinutesAgo": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "scheduleAiredHoursAgo": "Aired {hours}h {minutes}m ago",
+  "@scheduleAiredHoursAgo": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "scheduleAired": "Aired",
+  "scheduleInDaysHours": "In {days}d {hours}h",
+  "@scheduleInDaysHours": {
+    "placeholders": {
+      "days": {
+        "type": "int"
+      },
+      "hours": {
+        "type": "int"
+      }
+    }
+  },
+  "scheduleInHoursMinutes": "In {hours}h {minutes}m",
+  "@scheduleInHoursMinutes": {
+    "placeholders": {
+      "hours": {
+        "type": "int"
+      },
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "scheduleInMinutes": "In {minutes}m",
+  "@scheduleInMinutes": {
+    "placeholders": {
+      "minutes": {
+        "type": "int"
+      }
+    }
+  },
+  "scheduleAiringNow": "Airing now!",
+  "upcomingTitle": "Upcoming Anime",
+  "upcomingLoading": "Discovering upcoming anime & release dates...",
+  "upcomingLoadError": "Unable to load upcoming anime. Please check your connection.",
+  "upcomingTitlesCount": "{count} Titles",
+  "@upcomingTitlesCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "upcomingRefreshTooltip": "Refresh Upcoming Releases",
+  "upcomingSubtitle": "Track scheduled release years, studio production progress, and newly announced projects.",
+  "upcomingFilterAll": "All",
+  "upcomingFilterScheduled": "Scheduled",
+  "upcomingFilterInProduction": "In Production",
+  "upcomingFilterJustAnnounced": "Just Announced",
+  "upcomingFilterMovies": "Movies",
+  "goBack": "Go Back",
+  "scheduleToday": "Today",
+  "scheduleYesterday": "Yesterday",
+  "scheduleTomorrow": "Tomorrow",
+  "scheduleNoBroadcastsTitle": "No broadcasts scheduled for this day",
+  "scheduleNoBroadcastsMsg": "Check adjacent days or check back during seasonal premieres.",
+  "epShort": "Ep {episode}",
+  "@epShort": {
+    "placeholders": {
+      "episode": {
+        "type": "int"
+      }
+    }
+  },
+  "upcomingNoTitlesForFilter": "No titles found for \"{filter}\"",
+  "@upcomingNoTitlesForFilter": {
+    "placeholders": {
+      "filter": {
+        "type": "String"
+      }
+    }
+  },
+  "upcomingViewAll": "View All Upcoming",
+  "quickPeekCloseTooltip": "Close quick peek",
+  "quickPeekScore": "Score",
+  "quickPeekRating": "Rating",
+  "quickPeekMatch": "Match",
+  "quickPeekTrailer": "Trailer",
+  "quickPeekFullDetails": "Full Details",
+  "quickPeekStartWatching": "Start Watching",
+  "quickPeekDecrementEp": "Decrement episode",
+  "quickPeekIncrementEp": "Increment episode",
+  "quickPeekEpisodeRecorded": "Episode {episode} recorded",
+  "@quickPeekEpisodeRecorded": {
+    "placeholders": {
+      "episode": {
+        "type": "int"
+      }
+    }
+  },
+  "quickPeekSignInPrompt": "Sign in to add anime to your watchlist",
+  "quickPeekAddedTo": "Added to {statusLabel}",
+  "@quickPeekAddedTo": {
+    "placeholders": {
+      "statusLabel": {
+        "type": "String"
+      }
+    }
+  },
+  "quickPeekUpdateFailed": "Could not update watchlist",
+  "playbackPreferredProvider": "Preferred Streaming Provider",
+  "playbackDefaultOn": "Default playback on {site}",
+  "@playbackDefaultOn": {
+    "placeholders": {
+      "site": {
+        "type": "String"
+      }
+    }
+  },
+  "playbackAutoTrailersTitle": "Auto-open Trailers in External Player",
+  "playbackAutoTrailersSub": "Launch official trailers in YouTube or default external browser",
+  "contentFilter18PlusTitle": "Filter 18+ Adult Content",
+  "contentFilter18PlusSub": "Hide mature, adult, and 18+ NSFW anime titles across Discover, Search, and Catalog (Safe Mode)",
+  "contentFilter18PlusEnabledToast": "18+ content filter enabled (Safe Mode)",
+  "contentFilter18PlusDisabledToast": "18+ content filter disabled (All titles visible)",
+  "contentSafeModeNotice": "AniTrack automatically hides graphic or explicit metadata when Safe Mode is engaged. Toggle off only if you wish to see uncensored series in catalog queries.",
+  "privacyLearningTitle": "Personalized Behavior Learning",
+  "privacyLearningSub": "Learn from searches, dwell time & watchlist habits to improve recommendations",
+  "privacyLearningEnabledToast": "Behavior learning enabled",
+  "privacyLearningPausedToast": "Behavior learning paused — signals will not be recorded",
+  "privacyTasteInsightsTitle": "Learned Behavior & Taste Insights",
+  "privacyTasteInsightsEmpty": "Tap to view your adaptive activity insights & taste archetype",
+  "privacyTasteInsightsSummary": "{count} signals · Archetype: {archetype}",
+  "@privacyTasteInsightsSummary": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      },
+      "archetype": {
+        "type": "String"
+      }
+    }
+  },
+  "privacyTopLearned": "Top learned: {genres}",
+  "@privacyTopLearned": {
+    "placeholders": {
+      "genres": {
+        "type": "String"
+      }
+    }
+  },
+  "privacyClearHistoryTitle": "Clear Learned Behavior History",
+  "privacyClearHistorySub": "Wipes stored behavior events & resets learned recommendation weights",
+  "privacyClearHistoryDialogTitle": "Clear Behavior History?",
+  "privacyClearHistoryDialogMsg": "Delete all recorded behavioral events and reset your learned recommendations profile?",
+  "privacyClearHistoryConfirm": "Clear History",
+  "privacyClearHistorySuccess": "Behavior history cleared",
+  "accountGuestMode": "Guest Mode",
+  "accountGuestSubtitle": "Sign in to sync your anime watchlist, ratings, and preferences across devices.",
+  "accountResetPassword": "Reset Password",
+  "accountResetPasswordSub": "Recover access to an existing AniTrack account",
+  "accountEmailVerified": "Email Verified",
+  "accountEmailUnverified": "Email Unverified",
+  "accountEmailVerifiedSub": "Your account email is verified for security alerts and recovery.",
+  "accountEmailUnverifiedSub": "Verify your email address to enable full account recovery.",
+  "accountVerifyNow": "Verify Now",
+  "accountChangeResetPassword": "Change or Reset Password",
+  "accountChangeResetPasswordSub": "Send a password reset code to your registered email",
+  "accountSignOut": "Sign Out",
+  "accountSignOutSub": "End current session on this device",
+  "accountSignedOutToast": "Signed out successfully",
+  "storageImportTitle": "Import Anime Watchlist",
+  "storageImportSub": "Paste exported JSON backup or formatted anime list",
+  "storagePasteClipboard": "Paste from Clipboard",
+  "storageImportItems": "Import Items",
+  "storagePasteJsonFirst": "Please paste JSON data first",
+  "storageNoValidItems": "No valid anime items found in JSON payload",
+  "storageImportingCount": "Importing {count} items to your local watchlist...",
+  "@storageImportingCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storageImportedCount": "Successfully imported {count} anime entries",
+  "@storageImportedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storageInvalidJson": "Invalid JSON format: {error}",
+  "@storageInvalidJson": {
+    "placeholders": {
+      "error": {
+        "type": "String"
+      }
+    }
+  },
+  "storageForceSyncTitle": "Force Sync Catalog, Settings & Watchlist",
+  "storageSyncGuestSub": "Saved locally · sign in for cloud sync",
+  "storageSyncingSub": "Synchronizing preferences and account data...",
+  "storagePendingSyncSub": "Local changes waiting for cloud sync",
+  "storageSyncedSub": "Settings & watchlist synchronized with cloud account",
+  "storageRefreshedSuccess": "Refreshed successfully",
+  "storageClearCacheTitle": "Clear Offline Image & Detail Cache",
+  "storageClearCacheSub": "Frees up local disk storage without deleting your saved watchlist",
+  "storageClearButton": "Clear",
+  "storageCacheCleared": "Offline anime cache cleared successfully",
+  "storageExportWatchlistTitle": "Export Watchlist as JSON",
+  "storageExportWatchlistSub": "Backup your complete anime tracking records to clipboard",
+  "storageExportedCount": "Exported {count} watchlist items to clipboard",
+  "@storageExportedCount": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "storageImportWatchlistTitle": "Import Watchlist from JSON",
+  "storageImportWatchlistSub": "Restore or migrate anime list from JSON backup",
+  "storageExportGdprTitle": "Export Personal Data Archive (GDPR)",
+  "storageExportGdprSub": "Download your complete profile, ratings, notes, and watchlist data as JSON",
+  "storageGdprCopied": "GDPR Personal Data Archive copied to clipboard",
+  "systemAdminDashboard": "Admin Dashboard",
+  "systemAdminDashboardSub": "Manage catalog items, curate shelves, and trigger catalog syncs",
+  "systemReportIssue": "Report an Issue or Feedback",
+  "systemReportIssueSub": "Report bugs, UI/UX glitches, data inaccuracies, or feature ideas",
+  "systemPrivacyPolicy": "Privacy Policy",
+  "systemPrivacyPolicySub": "How AniTrack protects and processes your data",
+  "systemTerms": "Terms of Service",
+  "systemTermsSub": "Usage terms, fair use, and platform policies",
+  "systemLicenses": "Third-Party Open Source Licenses",
+  "systemLicensesSub": "View licenses for Flutter, packages, and frameworks",
+  "systemAboutTitle": "About AniTrack",
+  "authResetPasswordTitle": "Reset Password",
+  "authForgotPasswordHeading": "Forgot Password",
+  "authForgotPasswordDesc": "Enter your registered email address and we will send you a 6-digit code to reset your password.",
+  "authSendResetCode": "Send Reset Code",
+  "authWaitSeconds": "Wait {seconds}s",
+  "@authWaitSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "authBackToSignIn": "Back to Sign In",
+  "authCreateNewPassword": "Create New Password",
+  "authCodeSentTo": "We sent a verification code to {email}.",
+  "@authCodeSentTo": {
+    "placeholders": {
+      "email": {
+        "type": "String"
+      }
+    }
+  },
+  "authSixDigitResetCode": "6-Digit Reset Code",
+  "authNewPassword": "New Password",
+  "authConfirmPassword": "Confirm Password",
+  "authPasswordsMismatch": "Passwords do not match",
+  "authResendInSeconds": "Resend in {seconds}s",
+  "@authResendInSeconds": {
+    "placeholders": {
+      "seconds": {
+        "type": "int"
+      }
+    }
+  },
+  "authResendCode": "Resend Code",
+  "authChangeEmail": "Change Email",
+  "authVerifyEmailTitle": "Verify Email",
+  "authCheckInbox": "Check Your Inbox",
+  "authEnterSixDigitEmail": "Enter the 6-digit verification code sent to {email}.",
+  "@authEnterSixDigitEmail": {
+    "placeholders": {
+      "email": {
+        "type": "String"
+      }
+    }
+  },
+  "authEnterSixDigitGeneric": "Enter the 6-digit verification code sent to your email.",
+  "authSixDigitVerificationCode": "6-Digit Verification Code",
+  "authVerifyLater": "Verify Later",
+  "authEmailVerifiedSuccess": "Email verified successfully",
+  "authCodeSentToast": "Verification code sent to your email",
+  "feedTitle": "Anime Feed & News",
+  "feedPublishNews": "Publish News",
+  "feedPublish": "Publish",
+  "feedRefreshTooltip": "Refresh Feed",
+  "feedSearchHint": "Search headlines, announcements...",
+  "feedNoPostsTitle": "No feed posts found",
+  "feedEmptySaved": "Bookmark articles or posts to keep them here.",
+  "feedEmptyDefault": "Check back later or publish official news from the Admin Studio.",
+  "socialTitle": "Social Community",
+  "socialWritePost": "Write Post",
+  "socialRefreshTooltip": "Refresh Social Feed",
+  "socialSearchHint": "Search community posts...",
+  "socialNoDrafts": "No saved drafts yet",
+  "socialStartConversation": "Start the Conversation",
+  "socialFollowingEmpty": "Follow creators on Social posts to build your personalized stream.",
+  "socialDefaultEmpty": "Share anime thoughts, hot takes, screenshots, or episode discussions!",
+  "socialOpenStudio": "Create Post",
+  "segmentLatest": "Latest",
+  "segmentTrending": "Trending",
+  "segmentFollowing": "Following",
+  "segmentSaved": "Saved",
+  "segmentDrafts": "Drafts",
+  "paginationPrevious": "Previous",
+  "paginationNext": "Next",
+  "paginationPageOf": "Page {page} of {total}",
+  "@paginationPageOf": {
+    "placeholders": {
+      "page": {
+        "type": "int"
+      },
+      "total": {
+        "type": "int"
+      }
+    }
+  },
+  "detailTitle": "Anime Details",
+  "detailBackToDiscover": "Back to Discover",
+  "detailRefreshTooltip": "Refresh Details",
+  "detailReportTooltip": "Report Inaccurate Data or Issue",
+  "detailWatchlistStatus": "Watchlist Status",
+  "detailAddToWatchlist": "Add to Watchlist",
+  "detailWatchTrailer": "Watch Trailer",
+  "detailUpdateProgressTitle": "Update Episode Progress",
+  "detailSaveProgress": "Save Progress",
+  "detailSynopsis": "Synopsis",
+  "detailReadMore": "Read More",
+  "detailShowLess": "Show Less",
+  "detailPopularTags": "Popular Tags",
+  "detailScreenshots": "Screenshots & Stills",
+  "detailCharactersCast": "Characters & Voice Cast",
+  "detailFullCast": "Full Cast ({count})",
+  "@detailFullCast": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "detailStudio": "Studio",
+  "detailPremiered": "Premiered",
+  "detailEpisodes": "Episodes",
+  "detailDuration": "Duration",
+  "detailSource": "Source",
+  "detailAiredPeriod": "Aired Period",
+  "privacyDeleteAccountTitle": "Delete Account & Personal Data",
+  "privacyDeleteAccountSub": "Permanently erase account, watchlists, ratings, and cloud records (GDPR)",
+  "privacyDeleteConfirmTitle": "Permanently Delete Account?",
+  "privacyDeleteConfirmMsg": "This action is irreversible. All your profile records, watchlist entries, ratings, notes, and activity history will be permanently wiped.",
+  "privacyDeleteConfirmBtn": "Delete Forever",
+  "privacyDeleteSuccess": "Account and personal data successfully deleted",
+  "compareMatrixTitle": "Anime Versus Matrix",
+  "compareSwapSides": "Swap Sides",
+  "compareRefresh": "Refresh Comparison",
+  "castNoMatchingCharacters": "No matching characters found",
+  "episodeNoteRatingLabel": "Episode Rating:",
+  "episodeNoteUnrated": "Unrated",
+  "episodeNoteSpoilerLabel": "Contains major plot spoilers",
+  "episodeNoteSave": "Save Episode Note",
+  "episodeNoteUpdate": "Update Note",
+  "reportCategoryLabel": "Issue Category",
+  "reportTitleLabel": "Title",
+  "reportDetailsLabel": "Details & Description",
+  "communityTournamentsTitle": "Anime Bracket Tournaments",
+  "communityTierListTitle": "Tier List Studio",
+  "communityWatchPartyTitle": "Synced Watch Party Room",
+  "communityPostTitle": "Post",
+  "communityEditPostTitle": "Edit Post"
+}

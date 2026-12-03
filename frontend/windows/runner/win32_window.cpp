@@ -165,6 +165,19 @@ bool Win32Window::Create(const std::wstring& title,
 
   UpdateTheme(window);
 
+  HICON icon_big = static_cast<HICON>(LoadImage(
+      GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXICON), GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR));
+  HICON icon_small = static_cast<HICON>(LoadImage(
+      GetModuleHandle(nullptr), MAKEINTRESOURCE(IDI_APP_ICON), IMAGE_ICON,
+      GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR));
+  if (icon_big) {
+    SendMessage(window, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(icon_big));
+  }
+  if (icon_small) {
+    SendMessage(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(icon_small));
+  }
+
   if (!OnCreate()) {
     return false;
   }
@@ -214,9 +227,13 @@ Win32Window::MessageHandler(HWND hwnd,
       SaveWindowPlacement();
       break;
 
+    case WM_ENTERSIZEMOVE:
+      in_size_move_ = true;
+      return 0;
+
     case WM_EXITSIZEMOVE:
-      SaveWindowPlacement();
-      break;
+      in_size_move_ = false;
+      return 0;
 
     case WM_GETMINMAXINFO: {
       auto* min_max_info = reinterpret_cast<MINMAXINFO*>(lparam);
@@ -246,8 +263,15 @@ Win32Window::MessageHandler(HWND hwnd,
       return 0;
     }
     case WM_SIZE: {
-      if (wparam == SIZE_MAXIMIZED || wparam == SIZE_RESTORED) {
+      // Avoid synchronous Registry I/O on every resize pixel during interactive drag;
+      // WM_EXITSIZEMOVE persists final placement once the drag completes.
+      if (!in_size_move_ &&
+          (wparam == SIZE_MAXIMIZED ||
+           (wparam == SIZE_RESTORED && last_size_state_ == SIZE_MAXIMIZED))) {
         SaveWindowPlacement();
+      }
+      if (wparam == SIZE_MAXIMIZED || wparam == SIZE_RESTORED) {
+        last_size_state_ = static_cast<UINT>(wparam);
       }
       RECT rect = GetClientArea();
       if (child_content_ != nullptr) {

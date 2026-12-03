@@ -1,7 +1,9 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class AniBottomSheet extends StatelessWidget {
   final IconData? icon;
@@ -39,24 +41,44 @@ class AniBottomSheet extends StatelessWidget {
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
-      barrierColor: Colors.black.withValues(alpha: 0.55),
+      barrierColor: Colors.black.withValues(alpha: 0.42),
       sheetAnimationStyle: AnimationStyle(
         duration: AppMotion.sheetDuration,
         reverseDuration: AppMotion.dialogReverseDuration,
         curve: AppMotion.enterCurve,
         reverseCurve: AppMotion.exitCurve,
       ),
-      builder: (ctx) => BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: AniBottomSheet(
-          icon: icon,
-          title: title,
-          subtitle: subtitle,
-          maxWidth: maxWidth,
-          initialChildSize: initialChildSize,
-          child: child,
-        ),
-      ),
+      builder: (ctx) {
+        final glassEnabled = AniSurfaceStyle.isGlassEnabled(ctx);
+        return Stack(
+          children: [
+            if (glassEnabled)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: RepaintBoundary(
+                    child: BackdropFilter(
+                      filter: ImageFilter.blur(
+                        sigmaX: AppSurfaces.defaultBlurSigma,
+                        sigmaY: AppSurfaces.defaultBlurSigma,
+                      ),
+                      child: const SizedBox.expand(),
+                    ),
+                  ),
+                ),
+              ),
+            RepaintBoundary(
+              child: AniBottomSheet(
+                icon: icon,
+                title: title,
+                subtitle: subtitle,
+                maxWidth: maxWidth,
+                initialChildSize: initialChildSize,
+                child: child,
+              ),
+            ),
+          ],
+        );
+      },
     );
   }
 
@@ -64,11 +86,10 @@ class AniBottomSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-
-    final bgColor = isDark
-        ? colorScheme.surfaceContainerHigh.withValues(alpha: 0.94)
-        : colorScheme.surface.withValues(alpha: 0.96);
+    final sheetBorder = AppSurfaces.borderColor(
+      context,
+      tier: GlassSurfaceTier.overlay,
+    );
 
     return Align(
       alignment: Alignment.bottomCenter,
@@ -82,31 +103,21 @@ class AniBottomSheet extends StatelessWidget {
           builder: (context, scrollController) {
             return Container(
               decoration: BoxDecoration(
-                color: bgColor,
+                gradient: AppSurfaces.cardGradient(
+                  context,
+                  tier: GlassSurfaceTier.overlay,
+                ),
                 borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
                 border: Border(
-                  top: BorderSide(
-                    color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.25),
-                    width: 1,
-                  ),
-                  left: BorderSide(
-                    color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.25),
-                    width: 1,
-                  ),
-                  right: BorderSide(
-                    color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.25),
-                    width: 1,
-                  ),
+                  top: BorderSide(color: sheetBorder, width: 1),
+                  left: BorderSide(color: sheetBorder, width: 1),
+                  right: BorderSide(color: sheetBorder, width: 1),
                 ),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.5 : 0.15),
-                    blurRadius: 28,
-                    offset: const Offset(0, -6),
-                  ),
-                ],
+                boxShadow: AppShadows.elevation2(context),
               ),
-              child: Column(
+              child: GlassSurfaceScope(
+                insideGlassSurface: true,
+                child: Column(
                 children: [
                   // Drag Handle
                   Center(
@@ -163,7 +174,7 @@ class AniBottomSheet extends StatelessWidget {
                           ),
                           IconButton(
                             visualDensity: VisualDensity.compact,
-                            icon: const Icon(Symbols.close, size: 18),
+                            icon: Icon(Symbols.close, size: 18, color: colorScheme.onSurfaceVariant),
                             onPressed: () => Navigator.of(context).pop(),
                           ),
                         ],
@@ -180,6 +191,7 @@ class AniBottomSheet extends StatelessWidget {
                     ),
                   ),
                 ],
+              ),
               ),
             );
           },

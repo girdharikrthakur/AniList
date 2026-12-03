@@ -16,8 +16,12 @@ class LocalStorageProvider(BaseStorageProvider):
         self.public_base_url = (public_base_url or "/media/cached").rstrip("/")
 
     def _resolve_path(self, key: str) -> Path:
-        clean_key = key.lstrip("/").replace("\\", "/")
-        return self.base_dir / clean_key
+        clean_key = key.lstrip("/\\").replace("\\", "/")
+        base_resolved = self.base_dir.resolve()
+        candidate = (base_resolved / clean_key).resolve()
+        if candidate != base_resolved and not candidate.is_relative_to(base_resolved):
+            raise ValueError(f"Path traversal blocked for storage key: {key!r}")
+        return candidate
 
     def upload_bytes(
         self,
@@ -89,13 +93,14 @@ class LocalStorageProvider(BaseStorageProvider):
                 message=f"Local storage directory is fully writable and operational ({latency_ms}ms).",
             )
         except Exception as e:
+            logger.error(f"Local storage probe failed: {e}", exc_info=True)
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             return StorageTestResult(
                 success=False,
                 latency_ms=latency_ms,
                 checks=checks,
-                message=f"Local storage filesystem error: {str(e)}",
-                error_detail=str(e),
+                message="Local storage filesystem test failed.",
+                error_detail="Unable to verify write/read permissions on storage directory.",
             )
         finally:
             if probe_path.exists():

@@ -1,19 +1,19 @@
+import 'dart:async';
 import 'dart:developer' as developer;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/providers/activity_provider.dart';
+import 'package:anitrack/core/providers/analytics_provider.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/features/admin/providers/admin_provider.dart';
-import 'package:anitrack/features/anime_detail/providers/anime_detail_provider.dart';
-import 'package:anitrack/features/anime_detail/providers/anitrack_rating_provider.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
-import 'package:anitrack/features/discover/widgets/top_three_podium.dart';
-import 'package:anitrack/features/schedule/providers/schedule_provider.dart';
 import 'package:anitrack/features/search/providers/search_provider.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
+import 'package:anitrack/features/reports/providers/report_provider.dart';
 
 class DataSyncState {
   final SyncTimestampSnapshot timestamps;
@@ -50,19 +50,42 @@ class DataSyncState {
 class DataSyncNotifier extends StateNotifier<DataSyncState> {
   final Ref _ref;
   Future<bool>? _inFlightCheck;
+  Timer? _bgHintTimer;
 
   DataSyncNotifier(this._ref)
       : super(
           DataSyncState(
             timestamps: _ref.read(dataCacheServiceProvider).timestamps,
           ),
+        ) {
+    _ref.listen<int>(bgSyncHintSignalProvider, (_, _) {
+      if (!state.isForeground) return;
+      _bgHintTimer?.cancel();
+      _bgHintTimer = Timer(const Duration(seconds: 2), () {
+        if (!mounted || !state.isForeground) return;
+        checkAndSync(
+          reason: 'bg_sync_hint',
+          minInterval: const Duration(seconds: 2),
         );
+      });
+    });
+  }
+
+  @override
+  void dispose() {
+    _bgHintTimer?.cancel();
+    super.dispose();
+  }
 
   void setForeground(bool foreground) {
     if (state.isForeground == foreground) return;
     state = state.copyWith(isForeground: foreground);
     if (foreground) {
-      checkAndSync(reason: 'foreground_resume');
+      final lowPower = _ref.read(effectiveLowPowerModeProvider);
+      checkAndSync(
+        reason: 'foreground_resume',
+        minInterval: lowPower ? const Duration(seconds: 60) : null,
+      );
     }
   }
 
@@ -74,6 +97,12 @@ class DataSyncNotifier extends StateNotifier<DataSyncState> {
     bool force = false,
   }) async {
     if (!force && !state.isForeground) {
+      return false;
+    }
+
+    if (!force &&
+        reason == 'foreground_periodic' &&
+        _ref.read(effectiveLowPowerModeProvider)) {
       return false;
     }
 
@@ -120,6 +149,14 @@ class DataSyncNotifier extends StateNotifier<DataSyncState> {
         }
         activity.completeTask('data_sync', description: 'Offline — cached data active');
         return false;
+      }
+
+      if (_ref.read(isAuthenticatedProvider)) {
+        try {
+          await _ref
+              .read(watchlistProvider.notifier)
+              .replayPendingMutations(refreshAfter: false);
+        } catch (_) {}
       }
 
       final local = cache.timestamps;
@@ -200,36 +237,39 @@ class DataSyncNotifier extends StateNotifier<DataSyncState> {
   }
 
   void _invalidateCatalogProviders() {
-    _ref.invalidate(discoverBundleProvider);
+    // Avoid cancelling/resetting discoverBundleProvider while its initial cold boot
+    // fetch is still in flight without a value, which would leave the screen stuck loading.
+    final discoverState = _ref.read(discoverBundleProvider);
+    if (!(discoverState.isLoading && !discoverState.hasValue)) {
+      _ref.invalidate(discoverBundleProvider);
+    }
     _ref.invalidate(featuredAnimeProvider);
     _ref.invalidate(trendingAnimeProvider);
     _ref.invalidate(seasonalAnimeProvider);
     _ref.invalidate(genreAnimeProvider);
     _ref.invalidate(topRatedAnimeProvider);
-    _ref.invalidate(topByYearProvider);
-    _ref.invalidate(airingScheduleProvider);
     // categoryPagingProvider is deliberately preserved to avoid wiping active infinite scroll sessions
-    _ref.invalidate(animeDetailProvider);
-    _ref.invalidate(animeEpisodesProvider);
-    _ref.invalidate(anitrackRatingProvider);
+    // AutoDispose family providers (detail, episodes, rating, schedule, podium) are lazily re-evaluated on mount
     _ref.invalidate(adminHallOfFameProvider);
     _ref.invalidate(availableGenresProvider);
     _ref.invalidate(availableTagsProvider);
     _ref.invalidate(searchDiscoveryProvider);
     _ref.invalidate(suggestionsProvider);
+    _ref.read(featureFlagsProvider.notifier).schedulePostSyncRefresh();
     _ref.read(searchProvider.notifier).refreshIfActive();
   }
 
   void _invalidateCommunityProviders() {
     _ref.invalidate(feedPostsProvider);
-    _ref.invalidate(postDetailProvider);
   }
 
   Future<void> _invalidateUserProviders() async {
     _ref.invalidate(watchlistStatsProvider);
+    _ref.invalidate(personalizedRecommendationsProvider);
     await _ref.read(watchlistProvider.notifier).refreshIfStale();
     await _ref.read(authStateProvider.notifier).refreshUserIfNeeded();
     await _ref.read(userPreferencesProvider.notifier).syncWithServer();
+    await _ref.read(reportProvider.notifier).syncQueuedReports();
   }
 }
 

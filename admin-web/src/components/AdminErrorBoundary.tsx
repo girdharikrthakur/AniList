@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { IconAlertTriangle, IconRefresh, IconDashboard } from './MinimalistIcons';
+import { extractErrorMessage, sanitizeErrorString } from '../lib/errorUtils';
 
 interface Props {
   children: ReactNode;
@@ -53,9 +54,10 @@ export class AdminErrorBoundary extends Component<Props, State> {
   public render() {
     if (this.state.hasError) {
       const title = this.props.fallbackTitle || 'Control Plane Execution Interrupted';
-      const errorMessage =
-        this.state.error?.message ||
-        'An unexpected runtime exception prevented this section from rendering.';
+      const errorMessage = extractErrorMessage(
+        this.state.error,
+        'An unexpected runtime exception prevented this section from rendering.'
+      );
 
       return (
         <div className="min-h-[420px] w-full flex items-center justify-center p-6 bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100">
@@ -94,12 +96,7 @@ export class AdminErrorBoundary extends Component<Props, State> {
 
               {this.state.showDetails && (
                 <div className="mt-3 p-3 rounded-xl bg-slate-100 dark:bg-[#090d14] border border-slate-200 dark:border-white/10 font-mono text-[10px] text-rose-600 dark:text-rose-400 overflow-x-auto max-h-48 whitespace-pre-wrap leading-relaxed select-text">
-                  {this.state.error?.stack || errorMessage}
-                  {this.state.errorInfo?.componentStack && (
-                    <div className="mt-2 pt-2 border-t border-slate-300 dark:border-white/10 text-slate-500">
-                      {this.state.errorInfo.componentStack}
-                    </div>
-                  )}
+                  {sanitizeErrorString(this.state.error?.stack || errorMessage)}
                 </div>
               )}
             </div>

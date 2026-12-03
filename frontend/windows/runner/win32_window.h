@@ -77,6 +77,8 @@ class Win32Window {
   // Called when Destroy is called.
   virtual void OnDestroy();
 
+  bool in_size_move_ = false;
+
  private:
   friend class WindowClassRegistrar;
 
@@ -107,6 +109,7 @@ class Win32Window {
   // Saved window placement state
   WINDOWPLACEMENT saved_placement_{sizeof(WINDOWPLACEMENT)};
   bool has_saved_placement_ = false;
+  UINT last_size_state_ = SIZE_RESTORED;
 };
 
 #endif  // RUNNER_WIN32_WINDOW_H_

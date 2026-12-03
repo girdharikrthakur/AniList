@@ -16,6 +16,7 @@ import {
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
 import type { NavSection } from '../components/CommandPalette';
+import { ErrorStateCard } from '../components/ErrorStateCard';
 
 // Analytics Sub-Panels
 import { AnalyticsOverviewPanel } from '../components/analytics/AnalyticsOverviewPanel';
@@ -56,6 +57,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: overview,
     isLoading: loadingOverview,
+    isError: errorOverview,
     refetch: refetchOverview,
   } = useQuery({
     queryKey: ['admin-analytics-users', windowDays],
@@ -66,6 +68,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: behavior,
     isLoading: loadingBehavior,
+    isError: errorBehavior,
     refetch: refetchBehavior,
     isFetching: fetchingBehavior,
   } = useQuery({
@@ -103,6 +106,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: discovery,
     isLoading: loadingDiscovery,
+    isError: errorDiscovery,
     refetch: refetchDiscovery,
   } = useQuery({
     queryKey: ['admin-analytics-discovery', windowDays],
@@ -115,6 +119,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: search,
     isLoading: loadingSearch,
+    isError: errorSearch,
     refetch: refetchSearch,
   } = useQuery({
     queryKey: ['admin-analytics-search', windowDays],
@@ -127,6 +132,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: funnel,
     isLoading: loadingFunnel,
+    isError: errorFunnel,
     refetch: refetchFunnel,
   } = useQuery({
     queryKey: ['admin-analytics-funnel', windowDays],
@@ -139,6 +145,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: interests,
     isLoading: loadingInterests,
+    isError: errorInterests,
     refetch: refetchInterests,
   } = useQuery({
     queryKey: ['admin-analytics-interests', windowDays],
@@ -151,6 +158,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: telemetry,
     isLoading: loadingTelemetry,
+    isError: errorTelemetry,
     refetch: refetchTelemetry,
   } = useQuery({
     queryKey: ['admin-analytics-telemetry', windowDays],
@@ -163,6 +171,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: performance,
     isLoading: loadingPerformance,
+    isError: errorPerformance,
     refetch: refetchPerformance,
   } = useQuery({
     queryKey: ['admin-analytics-performance', windowDays],
@@ -175,6 +184,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: errors,
     isLoading: loadingErrors,
+    isError: errorErrors,
     refetch: refetchErrors,
   } = useQuery({
     queryKey: ['admin-analytics-errors', windowDays],
@@ -187,6 +197,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: content,
     isLoading: loadingContent,
+    isError: errorContent,
     refetch: refetchContent,
   } = useQuery({
     queryKey: ['admin-analytics-content'],
@@ -199,6 +210,7 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
   const {
     data: sessionsData,
     isLoading: loadingSessions,
+    isError: errorSessions,
     refetch: refetchSessions,
   } = useQuery({
     queryKey: ['admin-analytics-sessions', sessionPage],
@@ -360,87 +372,134 @@ export const AnalyticsPage: React.FC<AnalyticsPageProps> = ({ onToast, onNavigat
 
       {/* Render Current Sub-Panel */}
       {activeTab === 'overview' && (
-        <AnalyticsOverviewPanel
-          overview={overview}
-          behavior={behavior}
-          cohortsData={cohortsData}
-          creatorOpp={creatorOpp}
-          automatedInsights={automatedInsights}
-          isLoading={loadingOverview || loadingBehavior}
-          windowDays={windowDays}
-          onToast={onToast}
-          onRefresh={handleManualRefresh}
-        />
+        errorOverview && errorBehavior ? (
+          <ErrorStateCard
+            title="Overview Telemetry Unavailable"
+            message="Could not retrieve analytics overview data."
+            onRetry={() => {
+              refetchOverview();
+              refetchBehavior();
+            }}
+          />
+        ) : (
+          <AnalyticsOverviewPanel
+            overview={overview}
+            behavior={behavior}
+            cohortsData={cohortsData}
+            creatorOpp={creatorOpp}
+            automatedInsights={automatedInsights}
+            isLoading={loadingOverview || loadingBehavior}
+            windowDays={windowDays}
+            onToast={onToast}
+            onRefresh={handleManualRefresh}
+          />
+        )
       )}
 
       {activeTab === 'discovery' && (
-        <DiscoveryAnalyticsPanel
-          discovery={discovery}
-          isLoading={loadingDiscovery}
-          onNavigateToCatalog={onNavigate ? () => onNavigate('catalog') : undefined}
-        />
+        errorDiscovery ? (
+          <ErrorStateCard title="Discovery Telemetry Failed" message="Failed to load discovery metrics." onRetry={() => refetchDiscovery()} />
+        ) : (
+          <DiscoveryAnalyticsPanel
+            discovery={discovery}
+            isLoading={loadingDiscovery}
+            onNavigateToCatalog={onNavigate ? () => onNavigate('catalog') : undefined}
+          />
+        )
       )}
 
       {activeTab === 'search' && (
-        <SearchAnalyticsPanel
-          search={search}
-          isLoading={loadingSearch}
-          onNavigateToCatalog={onNavigate ? () => onNavigate('catalog') : undefined}
-        />
+        errorSearch ? (
+          <ErrorStateCard title="Search Telemetry Failed" message="Failed to load search analytics." onRetry={() => refetchSearch()} />
+        ) : (
+          <SearchAnalyticsPanel
+            search={search}
+            isLoading={loadingSearch}
+            onNavigateToCatalog={onNavigate ? () => onNavigate('catalog') : undefined}
+          />
+        )
       )}
 
       {activeTab === 'funnels' && (
-        <FunnelAnalyticsPanel
-          funnel={funnel}
-          isLoading={loadingFunnel}
-        />
+        errorFunnel ? (
+          <ErrorStateCard title="Funnel Telemetry Failed" message="Failed to load conversion funnel metrics." onRetry={() => refetchFunnel()} />
+        ) : (
+          <FunnelAnalyticsPanel
+            funnel={funnel}
+            isLoading={loadingFunnel}
+          />
+        )
       )}
 
       {activeTab === 'interests' && (
-        <InterestIntelligencePanel
-          interests={interests}
-          isLoading={loadingInterests}
-        />
+        errorInterests ? (
+          <ErrorStateCard title="Interest Intelligence Failed" message="Failed to load genre and interest telemetry." onRetry={() => refetchInterests()} />
+        ) : (
+          <InterestIntelligencePanel
+            interests={interests}
+            isLoading={loadingInterests}
+          />
+        )
       )}
 
       {activeTab === 'telemetry' && (
-        <DeviceTelemetryPanel
-          telemetry={telemetry}
-          isLoading={loadingTelemetry}
-        />
+        errorTelemetry ? (
+          <ErrorStateCard title="Device Telemetry Failed" message="Failed to load client platform telemetry." onRetry={() => refetchTelemetry()} />
+        ) : (
+          <DeviceTelemetryPanel
+            telemetry={telemetry}
+            isLoading={loadingTelemetry}
+          />
+        )
       )}
 
       {activeTab === 'performance' && (
-        <PerformanceAnalyticsPanel
-          performance={performance}
-          isLoading={loadingPerformance}
-        />
+        errorPerformance ? (
+          <ErrorStateCard title="Performance Telemetry Failed" message="Failed to load API latency and uptime metrics." onRetry={() => refetchPerformance()} />
+        ) : (
+          <PerformanceAnalyticsPanel
+            performance={performance}
+            isLoading={loadingPerformance}
+          />
+        )
       )}
 
       {activeTab === 'errors' && (
-        <ErrorMonitoringPanel
-          errors={errors}
-          isLoading={loadingErrors}
-          onToast={onToast}
-        />
+        errorErrors ? (
+          <ErrorStateCard title="Error Telemetry Failed" message="Failed to aggregate application error logs." onRetry={() => refetchErrors()} />
+        ) : (
+          <ErrorMonitoringPanel
+            errors={errors}
+            isLoading={loadingErrors}
+            onToast={onToast}
+          />
+        )
       )}
 
       {activeTab === 'content' && (
-        <ContentHealthPanel
-          content={content}
-          isLoading={loadingContent}
-          onNavigateToCatalog={onNavigate ? () => onNavigate('catalog') : undefined}
-          onNavigateToSync={onNavigate ? () => onNavigate('sync') : undefined}
-        />
+        errorContent ? (
+          <ErrorStateCard title="Catalog Health Failed" message="Failed to inspect catalog completeness telemetry." onRetry={() => refetchContent()} />
+        ) : (
+          <ContentHealthPanel
+            content={content}
+            isLoading={loadingContent}
+            onNavigateToCatalog={onNavigate ? () => onNavigate('catalog') : undefined}
+            onNavigateToSync={onNavigate ? () => onNavigate('sync') : undefined}
+          />
+        )
       )}
 
       {activeTab === 'sessions' && (
-        <SessionExplorerPanel
-          sessionsData={sessionsData}
-          isLoading={loadingSessions}
-          page={sessionPage}
-          onPageChange={setSessionPage}
-        />
+        errorSessions ? (
+          <ErrorStateCard title="Session Explorer Failed" message="Failed to load user session timelines." onRetry={() => refetchSessions()} />
+        ) : (
+          <SessionExplorerPanel
+            sessionsData={sessionsData}
+            isLoading={loadingSessions}
+            page={sessionPage}
+            onPageChange={setSessionPage}
+          />
+        )
       )}
     </div>
   );

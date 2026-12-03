@@ -8,6 +8,7 @@ import {
   ExternalLink,
   Film,
   GitFork,
+  Globe,
   HardDrive,
   Image as ImageIcon,
   Link2,
@@ -22,8 +23,24 @@ import {
   X,
 } from 'lucide-react';
 import { adminApi } from '@/lib/api';
-import type { AnimeRelationItem } from '@/types/admin';
+import {
+  AUDIO_DUB_STATUSES,
+  CANON_TYPES,
+  CONTINUATION_VERIFICATION_SOURCES,
+  QUICK_AUDIO_LANGUAGES,
+  STREAMING_LINK_TYPES,
+  formatCanonTypeLabel,
+  getCanonBadgeClass,
+  isValidHttpUrl,
+  normalizeRegionCodes,
+  splitCsvList,
+  type AudioDubStatus,
+  type CanonType,
+} from '@/lib/catalogParity';
+import { extractErrorMessage } from '@/lib/errorUtils';
+import type { AnimeAudioTrackUpsertItem, AnimeRelationItem } from '@/types/admin';
 import { CustomSelect } from './CustomDropdown';
+import { IconMusic } from './MinimalistIcons';
 import { Tooltip } from './CustomTooltip';
 
 interface AnimeInspectorDrawerProps {
@@ -32,7 +49,7 @@ interface AnimeInspectorDrawerProps {
   onToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
-type DrawerTab = 'metadata' | 'episodes' | 'streaming' | 'gallery' | 'cast' | 'relations';
+type DrawerTab = 'metadata' | 'episodes' | 'streaming' | 'audio' | 'gallery' | 'cast' | 'relations';
 
 export function AnimeInspectorDrawer({
   animeId,
@@ -61,11 +78,12 @@ export function AnimeInspectorDrawer({
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       qc.invalidateQueries({ queryKey: ['admin-anime-cache-status', animeId] });
       qc.invalidateQueries({ queryKey: ['admin-anime-images', animeId] });
-      qc.invalidateQueries({ queryKey: ['admin-anime'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
       onToast(`All media & catalog data cached for "${data.title}"`, 'success');
     },
-    onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Catch everything failed.', 'error');
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Could not refresh media and catalog data.'), 'error');
     },
   });
 
@@ -74,11 +92,12 @@ export function AnimeInspectorDrawer({
     onSuccess: (data) => {
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       qc.invalidateQueries({ queryKey: ['admin-anime-cache-status', animeId] });
-      qc.invalidateQueries({ queryKey: ['admin-anime'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
       onToast(`Dynamic ratings & schedule metrics refreshed for "${data.title}"`, 'success');
     },
-    onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Refresh metrics failed.', 'error');
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Could not refresh ratings and metrics.'), 'error');
     },
   });
 
@@ -107,7 +126,12 @@ export function AnimeInspectorDrawer({
     manga_source_type: '',
     manga_start_chapter: '',
     manga_start_volume: '',
+    manga_adapted_range: '',
+    manga_adaptation_notes: '',
+    manga_skipped_notes: '',
     manga_read_url: '',
+    manga_source_anilist_id: '',
+    manga_verification_source: 'admin_verified',
   });
 
   // Relation Modal / Form State
@@ -185,8 +209,8 @@ export function AnimeInspectorDrawer({
       setShowRelationModal(false);
       onToast(editingRelIndex !== null ? 'Relation updated!' : 'Relation added!', 'success');
     },
-    onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Failed to save relation.', 'error');
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Could not save relation.'), 'error');
     },
   });
 
@@ -196,8 +220,8 @@ export function AnimeInspectorDrawer({
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       onToast('Relation removed!', 'success');
     },
-    onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Failed to delete relation.', 'error');
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Could not remove relation.'), 'error');
     },
   });
 
@@ -207,6 +231,7 @@ export function AnimeInspectorDrawer({
     title: '',
     air_date: '',
     thumbnail_url: '',
+    canon_type: 'canon' as CanonType,
     is_filler: false,
     is_recap: false,
   });
@@ -215,6 +240,22 @@ export function AnimeInspectorDrawer({
   const [streamForm, setStreamForm] = useState({
     site: '',
     url: '',
+    type: 'STREAMING',
+    region_codes: '',
+    audio_languages: '',
+    is_free_with_ads: false,
+  });
+
+  // Regional Audio Tracks form state
+  const [audioDrafts, setAudioDrafts] = useState<AnimeAudioTrackUpsertItem[]>([]);
+  const [newAudioForm, setNewAudioForm] = useState<{
+    language: string;
+    dub_status: AudioDubStatus;
+    platform: string;
+  }>({
+    language: 'Hindi',
+    dub_status: 'CONFIRMED',
+    platform: '',
   });
 
   // New Custom Image form
@@ -243,7 +284,12 @@ export function AnimeInspectorDrawer({
         season_year: detail.season_year?.toString() ?? '',
         start_date: detail.start_date ?? '',
         end_date: detail.end_date ?? '',
-        avg_score: detail.avg_score?.toString() ?? '',
+        avg_score:
+          detail.avg_score != null
+            ? detail.avg_score > 10
+              ? (detail.avg_score / 10).toFixed(1)
+              : detail.avg_score.toString()
+            : '',
         imdb_id: detail.imdb_id ?? '',
         imdb_rating: detail.imdb_rating?.toString() ?? '',
         cover_image_large: detail.cover_image_large ?? '',
@@ -255,10 +301,34 @@ export function AnimeInspectorDrawer({
         manga_source_type: detail.manga_source_type ?? '',
         manga_start_chapter: detail.manga_start_chapter ?? '',
         manga_start_volume: detail.manga_start_volume ?? '',
+        manga_adapted_range: detail.manga_adapted_range ?? '',
+        manga_adaptation_notes: detail.manga_adaptation_notes ?? '',
+        manga_skipped_notes: detail.manga_skipped_notes ?? '',
         manga_read_url: detail.manga_read_url ?? '',
+        manga_source_anilist_id: detail.manga_source_anilist_id?.toString() ?? '',
+        manga_verification_source: detail.manga_verification_source ?? 'admin_verified',
       });
     }
   }, [detail]);
+
+  const { data: audioTracks = [] } = useQuery({
+    queryKey: ['admin-anime-audio-tracks', animeId],
+    queryFn: () => adminApi.getAnimeAudioTracks(animeId!),
+    enabled: animeId !== null,
+  });
+
+  useEffect(() => {
+    const sourceTracks = audioTracks.length > 0 ? audioTracks : detail?.audio_tracks ?? [];
+    setAudioDrafts(
+      sourceTracks.map((t) => ({
+        language: t.language,
+        dub_status: (AUDIO_DUB_STATUSES.includes(t.dub_status as AudioDubStatus)
+          ? t.dub_status
+          : 'CONFIRMED') as AudioDubStatus,
+        platform: t.platform || '',
+      }))
+    );
+  }, [audioTracks, detail?.audio_tracks, animeId]);
 
   const updateMutation = useMutation({
     mutationFn: () => {
@@ -267,6 +337,17 @@ export function AnimeInspectorDrawer({
           .split(',')
           .map((x) => x.trim())
           .filter(Boolean);
+      if (!isValidHttpUrl(form.manga_read_url, false)) {
+        throw new Error('Official Read / Source URL must use http:// or https://');
+      }
+      if (!isValidHttpUrl(form.cover_image_large, true) || !isValidHttpUrl(form.banner_image, true)) {
+        throw new Error('Artwork URLs must use http://, https://, or /media/');
+      }
+      const sourceAnilistRaw = form.manga_source_anilist_id.trim();
+      const sourceAnilistId = sourceAnilistRaw ? Number(sourceAnilistRaw) : null;
+      if (sourceAnilistRaw && (!Number.isInteger(sourceAnilistId) || (sourceAnilistId ?? 0) < 1)) {
+        throw new Error('Manga Source AniList ID must be a positive integer');
+      }
       return adminApi.updateAnime(animeId!, {
         title_romaji: form.title_romaji.trim(),
         title_english: form.title_english.trim() || null,
@@ -279,7 +360,13 @@ export function AnimeInspectorDrawer({
         season_year: form.season_year ? Number(form.season_year) : null,
         start_date: form.start_date || null,
         end_date: form.end_date || null,
-        avg_score: form.avg_score ? Number(form.avg_score) : null,
+        avg_score: form.avg_score
+          ? (() => {
+              const raw = Number(form.avg_score);
+              if (Number.isNaN(raw)) return null;
+              return raw > 10 ? Math.min(10, Number((raw / 10).toFixed(2))) : Math.max(0, raw);
+            })()
+          : null,
         imdb_id: form.imdb_id.trim() || null,
         imdb_rating: form.imdb_rating ? Number(form.imdb_rating) : null,
         cover_image_large: form.cover_image_large.trim() || null,
@@ -292,56 +379,103 @@ export function AnimeInspectorDrawer({
         manga_source_type: form.manga_source_type.trim() || null,
         manga_start_chapter: form.manga_start_chapter.trim() || null,
         manga_start_volume: form.manga_start_volume.trim() || null,
+        manga_adapted_range: form.manga_adapted_range.trim() || null,
+        manga_adaptation_notes: form.manga_adaptation_notes.trim() || null,
+        manga_skipped_notes: form.manga_skipped_notes.trim() || null,
         manga_read_url: form.manga_read_url.trim() || null,
+        manga_source_anilist_id: sourceAnilistId,
+        manga_verification_source: form.manga_verification_source || 'admin_verified',
       });
     },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin-anime'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
-      qc.invalidateQueries({ queryKey: ['admin-analytics'] });
+      qc.invalidateQueries({ queryKey: ['admin-analytics-overview'] });
       onToast('Anime metadata saved & audited.', 'success');
     },
-    onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Failed to update anime.', 'error');
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Could not update anime details.'), 'error');
     },
   });
 
   const deleteMutation = useMutation({
     mutationFn: () => adminApi.deleteAnime(animeId!),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin-anime'] });
-      qc.invalidateQueries({ queryKey: ['admin-analytics'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
+      qc.invalidateQueries({ queryKey: ['admin-analytics-overview'] });
       onToast('Anime deleted permanently.', 'success');
       onClose();
     },
-    onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Failed to delete anime.', 'error');
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Could not delete anime.'), 'error');
+    },
+  });
+
+  const continuationMutation = useMutation({
+    mutationFn: () => {
+      if (!isValidHttpUrl(form.manga_read_url, false)) {
+        throw new Error('Official Read / Source URL must use http:// or https://');
+      }
+      const sourceAnilistRaw = form.manga_source_anilist_id.trim();
+      const sourceAnilistId = sourceAnilistRaw ? Number(sourceAnilistRaw) : null;
+      if (sourceAnilistRaw && (!Number.isInteger(sourceAnilistId) || (sourceAnilistId ?? 0) < 1)) {
+        throw new Error('Manga Source AniList ID must be a positive integer');
+      }
+      return adminApi.updateAnimeContinuation(animeId!, {
+        manga_source_type: form.manga_source_type.trim() || null,
+        manga_start_chapter: form.manga_start_chapter.trim() || null,
+        manga_start_volume: form.manga_start_volume.trim() || null,
+        manga_adapted_range: form.manga_adapted_range.trim() || null,
+        manga_adaptation_notes: form.manga_adaptation_notes.trim() || null,
+        manga_skipped_notes: form.manga_skipped_notes.trim() || null,
+        manga_read_url: form.manga_read_url.trim() || null,
+        manga_source_anilist_id: sourceAnilistId,
+        manga_verification_source: form.manga_verification_source || 'admin_verified',
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      onToast('Manga continuation guide saved & verified.', 'success');
+    },
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Could not save continuation guide.'), 'error');
     },
   });
 
   const epMutation = useMutation({
-    mutationFn: () =>
-      adminApi.upsertEpisode(animeId!, {
+    mutationFn: () => {
+      if (!isValidHttpUrl(epForm.thumbnail_url, true)) {
+        throw new Error('Episode thumbnail URL must use http://, https://, or /media/');
+      }
+      const isFiller = epForm.is_filler || epForm.canon_type === 'filler';
+      const isRecap = epForm.is_recap || epForm.canon_type === 'recap';
+      return adminApi.upsertEpisode(animeId!, {
         number: Number(epForm.number),
         title: epForm.title.trim() || null,
         air_date: epForm.air_date || null,
         thumbnail_url: epForm.thumbnail_url.trim() || null,
-        is_filler: epForm.is_filler,
-        is_recap: epForm.is_recap,
-      }),
+        canon_type: epForm.canon_type,
+        is_filler: isFiller,
+        is_recap: isRecap,
+      });
+    },
     onSuccess: () => {
       setEpForm({
         number: '',
         title: '',
         air_date: '',
         thumbnail_url: '',
+        canon_type: 'canon',
         is_filler: false,
         is_recap: false,
       });
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       onToast('Episode saved.', 'success');
     },
-    onError: (err: any) => onToast(err?.response?.data?.detail || 'Episode save failed.', 'error'),
+    onError: (err: unknown) => onToast(extractErrorMessage(err, 'Could not save episode.'), 'error'),
   });
 
   const deleteEpMutation = useMutation({
@@ -353,17 +487,32 @@ export function AnimeInspectorDrawer({
   });
 
   const streamMutation = useMutation({
-    mutationFn: () =>
-      adminApi.addStreamingLink(animeId!, {
+    mutationFn: () => {
+      if (!isValidHttpUrl(streamForm.url, false)) {
+        throw new Error('Streaming URL must use http:// or https://');
+      }
+      return adminApi.addStreamingLink(animeId!, {
         site: streamForm.site.trim(),
         url: streamForm.url.trim(),
-      }),
+        type: streamForm.type || 'STREAMING',
+        region_codes: normalizeRegionCodes(streamForm.region_codes),
+        is_free_with_ads: streamForm.is_free_with_ads,
+        audio_languages: splitCsvList(streamForm.audio_languages),
+      });
+    },
     onSuccess: () => {
-      setStreamForm({ site: '', url: '' });
+      setStreamForm({
+        site: '',
+        url: '',
+        type: 'STREAMING',
+        region_codes: '',
+        audio_languages: '',
+        is_free_with_ads: false,
+      });
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       onToast('Streaming link added.', 'success');
     },
-    onError: (err: any) => onToast(err?.response?.data?.detail || 'Failed to add link.', 'error'),
+    onError: (err: unknown) => onToast(extractErrorMessage(err, 'Could not add streaming link.'), 'error'),
   });
 
   const deleteStreamMutation = useMutation({
@@ -372,6 +521,17 @@ export function AnimeInspectorDrawer({
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       onToast('Streaming link deleted.', 'success');
     },
+  });
+
+  const saveAudioTracksMutation = useMutation({
+    mutationFn: () => adminApi.replaceAnimeAudioTracks(animeId!, audioDrafts),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['admin-anime-audio-tracks', animeId] });
+      qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
+      onToast('Regional audio tracks saved.', 'success');
+    },
+    onError: (err: unknown) =>
+      onToast(extractErrorMessage(err, 'Could not save audio tracks.'), 'error'),
   });
 
   const { data: imagesList = [] } = useQuery({
@@ -393,8 +553,8 @@ export function AnimeInspectorDrawer({
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       onToast('Custom image/screenshot added to catalog.', 'success');
     },
-    onError: (err: any) =>
-      onToast(err?.response?.data?.detail || 'Failed to add image.', 'error'),
+    onError: (err: unknown) =>
+      onToast(extractErrorMessage(err, 'Could not add image.'), 'error'),
   });
 
   const deleteImageMutation = useMutation({
@@ -404,8 +564,8 @@ export function AnimeInspectorDrawer({
       qc.invalidateQueries({ queryKey: ['admin-anime-detail', animeId] });
       onToast('Image removed from catalog.', 'success');
     },
-    onError: (err: any) =>
-      onToast(err?.response?.data?.detail || 'Failed to delete image.', 'error'),
+    onError: (err: unknown) =>
+      onToast(extractErrorMessage(err, 'Could not remove image.'), 'error'),
   });
 
   if (animeId === null) return null;
@@ -416,7 +576,7 @@ export function AnimeInspectorDrawer({
       onClick={onClose}
     >
       <div
-        className="flex h-full w-full max-w-2xl flex-col border-l border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d111a] shadow-2xl animate-drawer-slide gpu-layer"
+        className="glass-surface-overlay flex h-full w-full max-w-2xl flex-col border-l border-slate-200/80 dark:border-white/10 animate-drawer-slide gpu-layer"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -455,6 +615,7 @@ export function AnimeInspectorDrawer({
             { id: 'metadata' as const, label: 'Metadata & Artwork', isCached: Boolean(cacheStatus?.artwork.cover_large_cached && cacheStatus?.artwork.banner_cached) },
             { id: 'episodes' as const, label: `Episodes (${detail?.episodes_list.length ?? 0})`, isCached: Boolean(cacheStatus?.episodes.is_cached) },
             { id: 'streaming' as const, label: `Where to Watch (${detail?.streaming_links.length ?? 0})`, isCached: Boolean(cacheStatus?.streaming.is_cached) },
+            { id: 'audio' as const, label: `Audio & Dubs (${audioTracks.length || (detail?.audio_tracks?.length ?? 0)})`, isCached: (audioTracks.length || (detail?.audio_tracks?.length ?? 0)) > 0 },
             { id: 'gallery' as const, label: `Gallery & Stills (${imagesList.length || (detail?.screenshots?.length ?? 0)})`, isCached: Boolean(cacheStatus?.screenshots.is_cached) },
             { id: 'cast' as const, label: `Cast & Voice (${detail?.characters?.length ?? 0})`, isCached: Boolean(cacheStatus?.characters.is_cached) },
             { id: 'relations' as const, label: `Watch Order (${detail?.relations?.length ?? 0})`, isCached: Boolean(cacheStatus?.relations.is_cached) },
@@ -490,9 +651,7 @@ export function AnimeInspectorDrawer({
                   Unable to load anime entry
                 </p>
                 <p className="max-w-sm text-xs text-slate-500 dark:text-slate-400">
-                  {(error as { response?: { data?: { detail?: string } }; message?: string })?.response?.data?.detail ||
-                    (error as Error)?.message ||
-                    'An unexpected server error occurred.'}
+                  {extractErrorMessage(error, 'Could not load this anime right now. Please try again.')}
                 </p>
               </div>
               <button
@@ -762,6 +921,63 @@ export function AnimeInspectorDrawer({
                 </div>
               </div>
 
+              {/* Media Highlights, Trailer & Classification Badges */}
+              <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/40 p-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  {detail.age_rating && (
+                    <span className="rounded-md border border-rose-500/20 bg-rose-500/10 px-2 py-0.5 text-[11px] font-bold text-rose-600 dark:text-rose-400">
+                      {detail.age_rating}
+                    </span>
+                  )}
+                  {detail.country_of_origin && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-800 px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:text-slate-300">
+                      <Globe className="h-3 w-3 text-slate-400" />
+                      {detail.country_of_origin}
+                    </span>
+                  )}
+                  {detail.original_source && (
+                    <span className="rounded-md border border-amber-500/20 bg-amber-500/10 px-2 py-0.5 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                      {detail.original_source}
+                    </span>
+                  )}
+                  {detail.age_rating_guide && (
+                    <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {detail.age_rating_guide}
+                    </span>
+                  )}
+                </div>
+
+                {detail.trailer_url ? (
+                  <a
+                    href={detail.trailer_url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 px-3 py-1 text-xs font-bold shadow-sm transition"
+                  >
+                    <Film className="h-3.5 w-3.5" />
+                    <span>Watch Trailer</span>
+                    <ExternalLink className="h-3 w-3" />
+                  </a>
+                ) : (
+                  <span className="text-[11px] text-slate-400">No trailer available</span>
+                )}
+              </div>
+
+              {/* Alternate Titles / Synonyms */}
+              {detail.synonyms && detail.synonyms.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] font-medium text-slate-400 shrink-0">Synonyms:</span>
+                  {detail.synonyms.slice(0, 6).map((syn, idx) => (
+                    <span
+                      key={idx}
+                      className="rounded bg-slate-100 dark:bg-slate-800/80 px-2 py-0.5 text-[10px] text-slate-600 dark:text-slate-300"
+                    >
+                      {syn}
+                    </span>
+                  ))}
+                </div>
+              )}
+
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <Field
                   label="Title (Romaji) *"
@@ -889,9 +1105,27 @@ export function AnimeInspectorDrawer({
 
               {/* Manga / Source Adaptation Bridge */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-900/40 p-4 space-y-3">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
-                  Source Adaptation Bridge (Where Anime Left Off)
-                </h4>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-slate-600 dark:text-slate-400">
+                      Source Adaptation Bridge (Where Anime Left Off)
+                    </h4>
+                    {detail?.continuation_status && (
+                      <span className="rounded px-2 py-0.5 text-[10px] font-mono font-bold uppercase bg-amber-500/15 text-amber-600 dark:text-amber-300 border border-amber-500/30">
+                        {detail.continuation_status.replace(/_/g, ' ')}
+                      </span>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    disabled={continuationMutation.isPending}
+                    onClick={() => continuationMutation.mutate()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    <Save className="h-3 w-3" />
+                    {continuationMutation.isPending ? 'Saving...' : 'Save Continuation Guide'}
+                  </button>
+                </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <div>
                     <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
@@ -931,6 +1165,46 @@ export function AnimeInspectorDrawer({
                       className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
                     />
                   </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Adapted Range
+                    </label>
+                    <input
+                      placeholder="e.g. Ch. 1–101"
+                      value={form.manga_adapted_range}
+                      onChange={(e) => setForm({ ...form, manga_adapted_range: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Source AniList ID
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder="e.g. 30011"
+                      value={form.manga_source_anilist_id}
+                      onChange={(e) => setForm({ ...form, manga_source_anilist_id: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Verification Source
+                    </label>
+                    <CustomSelect
+                      value={form.manga_verification_source}
+                      onChange={(val) => setForm({ ...form, manga_verification_source: val })}
+                      options={CONTINUATION_VERIFICATION_SOURCES.map((s) => ({
+                        value: s,
+                        label: s.replace(/_/g, ' '),
+                      }))}
+                      placement="auto"
+                      size="md"
+                      className="w-full"
+                    />
+                  </div>
                   <div className="sm:col-span-3">
                     <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
                       Official Read / Source URL
@@ -939,6 +1213,30 @@ export function AnimeInspectorDrawer({
                       placeholder="https://viz.com/shonenjump/..."
                       value={form.manga_read_url}
                       onChange={(e) => setForm({ ...form, manga_read_url: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Adaptation Notes
+                    </label>
+                    <textarea
+                      rows={2}
+                      placeholder="Summarize what chapters/volumes this season adapts cleanly..."
+                      value={form.manga_adaptation_notes}
+                      onChange={(e) => setForm({ ...form, manga_adaptation_notes: e.target.value })}
+                      className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                    />
+                  </div>
+                  <div className="sm:col-span-3">
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Skipped / Divergence Notes
+                    </label>
+                    <textarea
+                      rows={2}
+                      placeholder="Note any skipped arcs, rearranged events, or anime-original endings"
+                      value={form.manga_skipped_notes}
+                      onChange={(e) => setForm({ ...form, manga_skipped_notes: e.target.value })}
                       className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
                     />
                   </div>
@@ -988,6 +1286,32 @@ export function AnimeInspectorDrawer({
           {/* Tab 2: Episodes */}
           {tab === 'episodes' && (
             <div className="space-y-5">
+              {detail.canon_breakdown && (
+                <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 p-3 flex flex-wrap items-center gap-2 text-[11px]">
+                  <span className="font-bold uppercase tracking-wider text-slate-500 mr-1">
+                    Canon Breakdown ({detail.canon_breakdown.total_episodes} eps):
+                  </span>
+                  <span className="rounded px-2 py-0.5 font-mono font-semibold bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                    Canon {detail.canon_breakdown.canon_count}
+                  </span>
+                  <span className="rounded px-2 py-0.5 font-mono font-semibold bg-sky-500/15 text-sky-600 dark:text-sky-400">
+                    Mixed {detail.canon_breakdown.mixed_canon_count}
+                  </span>
+                  <span className="rounded px-2 py-0.5 font-mono font-semibold bg-indigo-500/15 text-indigo-600 dark:text-indigo-400">
+                    Anime Canon {detail.canon_breakdown.anime_canon_count}
+                  </span>
+                  <span className="rounded px-2 py-0.5 font-mono font-semibold bg-amber-500/15 text-amber-600 dark:text-amber-400">
+                    Filler {detail.canon_breakdown.filler_count}
+                  </span>
+                  <span className="rounded px-2 py-0.5 font-mono font-semibold bg-orange-500/15 text-orange-600 dark:text-orange-400">
+                    Recap {detail.canon_breakdown.recap_count}
+                  </span>
+                  <span className="ml-auto font-mono text-slate-500">
+                    {detail.canon_breakdown.filler_percentage.toFixed(1)}% filler
+                  </span>
+                </div>
+              )}
+
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-4 space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
                   Add / Upsert Episode
@@ -1018,6 +1342,29 @@ export function AnimeInspectorDrawer({
                       onChange={(v) => setEpForm({ ...epForm, thumbnail_url: v })}
                     />
                   </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Canon Classification
+                    </label>
+                    <CustomSelect
+                      value={epForm.canon_type}
+                      onChange={(val) =>
+                        setEpForm({
+                          ...epForm,
+                          canon_type: val as CanonType,
+                          is_filler: val === 'filler',
+                          is_recap: val === 'recap',
+                        })
+                      }
+                      options={CANON_TYPES.map((ct) => ({
+                        value: ct,
+                        label: formatCanonTypeLabel(ct),
+                      }))}
+                      placement="auto"
+                      size="md"
+                      className="w-full"
+                    />
+                  </div>
                 </div>
                 <div className="flex items-center justify-between pt-1">
                   <div className="flex items-center gap-4 text-xs">
@@ -1025,7 +1372,17 @@ export function AnimeInspectorDrawer({
                       <input
                         type="checkbox"
                         checked={epForm.is_filler}
-                        onChange={(e) => setEpForm({ ...epForm, is_filler: e.target.checked })}
+                        onChange={(e) =>
+                          setEpForm({
+                            ...epForm,
+                            is_filler: e.target.checked,
+                            canon_type: e.target.checked
+                              ? 'filler'
+                              : epForm.canon_type === 'filler'
+                                ? 'canon'
+                                : epForm.canon_type,
+                          })
+                        }
                       />
                       Filler
                     </label>
@@ -1033,7 +1390,17 @@ export function AnimeInspectorDrawer({
                       <input
                         type="checkbox"
                         checked={epForm.is_recap}
-                        onChange={(e) => setEpForm({ ...epForm, is_recap: e.target.checked })}
+                        onChange={(e) =>
+                          setEpForm({
+                            ...epForm,
+                            is_recap: e.target.checked,
+                            canon_type: e.target.checked
+                              ? 'recap'
+                              : epForm.canon_type === 'recap'
+                                ? 'canon'
+                                : epForm.canon_type,
+                          })
+                        }
                       />
                       Recap
                     </label>
@@ -1054,39 +1421,40 @@ export function AnimeInspectorDrawer({
                     No episode guide entries recorded yet.
                   </p>
                 ) : (
-                  detail.episodes_list.map((ep) => (
-                    <div key={ep.id} className="flex items-center justify-between px-4 py-2.5 text-sm">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-xs font-bold">
-                          E{ep.number}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate font-medium">
-                            {ep.title || `Episode ${ep.number}`}
-                          </div>
-                          <div className="flex items-center gap-1.5 text-[11px] text-slate-400">
-                            <span>{ep.air_date || 'No air date'}</span>
-                            {ep.is_filler && (
-                              <span className="rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-500 border border-amber-500/30">
-                                FILLER
+                  detail.episodes_list.map((ep) => {
+                    const effectiveCanon =
+                      ep.canon_type || (ep.is_filler ? 'filler' : ep.is_recap ? 'recap' : 'canon');
+                    return (
+                      <div key={ep.id} className="flex items-center justify-between px-4 py-2.5 text-sm">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <span className="rounded bg-slate-100 dark:bg-slate-800 px-2 py-0.5 font-mono text-xs font-bold">
+                            E{ep.number}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate font-medium">
+                              {ep.title || `Episode ${ep.number}`}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                              <span>{ep.air_date || 'No air date'}</span>
+                              <span
+                                className={`rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider border ${getCanonBadgeClass(
+                                  effectiveCanon
+                                )}`}
+                              >
+                                {formatCanonTypeLabel(effectiveCanon)}
                               </span>
-                            )}
-                            {ep.is_recap && (
-                              <span className="rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-orange-500/15 text-orange-500 border border-orange-500/30">
-                                RECAP
-                              </span>
-                            )}
+                            </div>
                           </div>
                         </div>
+                        <button
+                          onClick={() => deleteEpMutation.mutate(ep.id)}
+                          className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
+                        >
+                          <Trash2 className="h-4 w-4" />
+                        </button>
                       </div>
-                      <button
-                        onClick={() => deleteEpMutation.mutate(ep.id)}
-                        className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  ))
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -1097,12 +1465,12 @@ export function AnimeInspectorDrawer({
             <div className="space-y-5">
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-4 space-y-3">
                 <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Add Streaming Platform Link
+                  Add Legal Streaming Platform Link
                 </h4>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                   <Field
                     label="Site Name *"
-                    placeholder="Crunchyroll"
+                    placeholder="Crunchyroll / Muse Asia"
                     value={streamForm.site}
                     onChange={(v) => setStreamForm({ ...streamForm, site: v })}
                   />
@@ -1114,8 +1482,46 @@ export function AnimeInspectorDrawer({
                       onChange={(v) => setStreamForm({ ...streamForm, url: v })}
                     />
                   </div>
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Access Type
+                    </label>
+                    <CustomSelect
+                      value={streamForm.type}
+                      onChange={(val) => setStreamForm({ ...streamForm, type: val })}
+                      options={STREAMING_LINK_TYPES.map((t) => ({
+                        value: t,
+                        label: t.replace(/_/g, ' '),
+                      }))}
+                      placement="auto"
+                      size="md"
+                      className="w-full"
+                    />
+                  </div>
+                  <Field
+                    label="Region Codes (CSV)"
+                    placeholder="IN, US, GLOBAL"
+                    value={streamForm.region_codes}
+                    onChange={(v) => setStreamForm({ ...streamForm, region_codes: v })}
+                  />
+                  <Field
+                    label="Audio Languages (CSV)"
+                    placeholder="Japanese, English, Hindi"
+                    value={streamForm.audio_languages}
+                    onChange={(v) => setStreamForm({ ...streamForm, audio_languages: v })}
+                  />
                 </div>
-                <div className="flex justify-end">
+                <div className="flex items-center justify-between pt-1">
+                  <label className="flex items-center gap-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={streamForm.is_free_with_ads}
+                      onChange={(e) =>
+                        setStreamForm({ ...streamForm, is_free_with_ads: e.target.checked })
+                      }
+                    />
+                    Free With Ads (AVOD / YouTube)
+                  </label>
                   <button
                     disabled={!streamForm.site || !streamForm.url || streamMutation.isPending}
                     onClick={() => streamMutation.mutate()}
@@ -1133,20 +1539,169 @@ export function AnimeInspectorDrawer({
                   </p>
                 ) : (
                   detail.streaming_links.map((s) => (
-                    <div key={s.id} className="flex items-center justify-between px-4 py-3 text-sm">
-                      <div className="min-w-0">
-                        <div className="font-semibold">{s.site}</div>
+                    <div key={s.id} className="flex items-center justify-between gap-3 px-4 py-3 text-sm">
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="font-semibold">{s.site}</span>
+                          <span className="rounded px-1.5 py-0.5 text-[10px] font-mono uppercase bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
+                            {s.type || 'STREAMING'}
+                          </span>
+                          <span className="rounded px-1.5 py-0.5 text-[10px] font-mono bg-sky-500/10 text-sky-600 dark:text-sky-400 border border-sky-500/20">
+                            {s.region_codes || 'Global'}
+                          </span>
+                          {s.is_free_with_ads && (
+                            <span className="rounded px-1.5 py-0.5 text-[10px] font-semibold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                              Free w/ Ads
+                            </span>
+                          )}
+                          {(s.audio_languages ?? []).map((lang) => (
+                            <span
+                              key={lang}
+                              className="rounded px-1.5 py-0.5 text-[10px] font-medium bg-amber-500/10 text-amber-600 dark:text-amber-300 border border-amber-500/20"
+                            >
+                              {lang}
+                            </span>
+                          ))}
+                        </div>
                         <a
                           href={s.url}
                           target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 truncate text-xs text-amber-600 dark:text-amber-400 hover:underline"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 truncate text-xs text-amber-600 dark:text-amber-400 hover:underline max-w-full"
                         >
-                          {s.url} <ExternalLink className="h-3 w-3" />
+                          <span className="truncate">{s.url}</span> <ExternalLink className="h-3 w-3 shrink-0" />
                         </a>
                       </div>
                       <button
                         onClick={() => deleteStreamMutation.mutate(s.id)}
+                        className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 shrink-0"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* Tab 4: Audio & Dubs */}
+          {tab === 'audio' && (
+            <div className="space-y-5">
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-4 space-y-3">
+                <div className="flex items-center justify-between">
+                  <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500">
+                    <IconMusic className="h-3.5 w-3.5 text-amber-500" />
+                    Add Verified Audio / Dub Track
+                  </h4>
+                  <button
+                    type="button"
+                    disabled={saveAudioTracksMutation.isPending}
+                    onClick={() => saveAudioTracksMutation.mutate()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-400 disabled:opacity-50"
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    {saveAudioTracksMutation.isPending ? 'Saving...' : 'Save All Audio Tracks'}
+                  </button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-500 mr-1">Quick select:</span>
+                  {QUICK_AUDIO_LANGUAGES.map((lang) => (
+                    <button
+                      key={lang}
+                      type="button"
+                      onClick={() => setNewAudioForm({ ...newAudioForm, language: lang })}
+                      className={`rounded-md px-2 py-0.5 text-[11px] font-medium border transition ${
+                        newAudioForm.language === lang
+                          ? 'bg-amber-500/20 border-amber-500/40 text-amber-600 dark:text-amber-300'
+                          : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-700 text-slate-600 dark:text-slate-300 hover:border-amber-500/40'
+                      }`}
+                    >
+                      {lang}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                  <Field
+                    label="Language *"
+                    placeholder="Hindi / English / Tamil"
+                    value={newAudioForm.language}
+                    onChange={(v) => setNewAudioForm({ ...newAudioForm, language: v })}
+                  />
+                  <div>
+                    <label className="mb-1.5 block text-xs font-semibold text-slate-600 dark:text-slate-300">
+                      Dub Status
+                    </label>
+                    <CustomSelect
+                      value={newAudioForm.dub_status}
+                      onChange={(val) =>
+                        setNewAudioForm({ ...newAudioForm, dub_status: val as AudioDubStatus })
+                      }
+                      options={AUDIO_DUB_STATUSES.map((s) => ({ value: s, label: s }))}
+                      placement="auto"
+                      size="md"
+                      className="w-full"
+                    />
+                  </div>
+                  <Field
+                    label="Platform"
+                    placeholder="Crunchyroll / Netflix"
+                    value={newAudioForm.platform}
+                    onChange={(v) => setNewAudioForm({ ...newAudioForm, platform: v })}
+                  />
+                </div>
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    disabled={!newAudioForm.language.trim()}
+                    onClick={() => {
+                      const lang = newAudioForm.language.trim();
+                      if (!lang) return;
+                      setAudioDrafts((prev) => [
+                        ...prev.filter((item) => item.language.toLowerCase() !== lang.toLowerCase()),
+                        {
+                          language: lang,
+                          dub_status: newAudioForm.dub_status,
+                          platform: newAudioForm.platform.trim(),
+                        },
+                      ]);
+                      setNewAudioForm({ language: '', dub_status: 'CONFIRMED', platform: '' });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 hover:bg-amber-500/20 disabled:opacity-50"
+                  >
+                    <Plus className="h-3.5 w-3.5" /> Add Track to Draft
+                  </button>
+                </div>
+              </div>
+
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 rounded-xl border border-slate-200 dark:border-slate-800">
+                {audioDrafts.length === 0 ? (
+                  <p className="p-6 text-center text-xs text-slate-400">
+                    No curated audio/dub tracks staged yet. Add a language above and click Save All Audio Tracks.
+                  </p>
+                ) : (
+                  audioDrafts.map((track, idx) => (
+                    <div key={`${track.language}-${idx}`} className="flex items-center justify-between px-4 py-2.5 text-sm">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-slate-900 dark:text-white">
+                          {track.language}
+                        </span>
+                        <span className="rounded px-1.5 py-0.5 text-[10px] font-mono font-bold uppercase bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                          {track.dub_status}
+                        </span>
+                        {track.platform && (
+                          <span className="text-xs text-slate-500 dark:text-slate-400">
+                            via {track.platform}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setAudioDrafts((prev) => prev.filter((_, itemIdx) => itemIdx !== idx))
+                        }
                         className="rounded p-1.5 text-slate-400 hover:bg-rose-500/10 hover:text-rose-500"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -1393,6 +1948,48 @@ export function AnimeInspectorDrawer({
                       ))}
                     </div>
                   )}
+
+                  {detail.staff && detail.staff.length > 0 && (
+                    <div className="space-y-3 pt-4 border-t border-slate-200 dark:border-slate-800">
+                      <div className="flex items-center justify-between">
+                        <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
+                          Key Production Crew &amp; Staff ({detail.staff.length})
+                        </h4>
+                        <span className="text-[11px] text-slate-400">
+                          Directors, Authors, Composers &amp; Designers
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                        {detail.staff.map((s, idx) => (
+                          <div
+                            key={idx}
+                            className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/80 p-2.5 text-xs"
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              {s.image ? (
+                                <img
+                                  src={s.image}
+                                  alt={s.name}
+                                  className="h-9 w-9 rounded-full object-cover shrink-0 border border-slate-200 dark:border-slate-700"
+                                  onError={(e) => {
+                                    (e.target as HTMLImageElement).style.display = 'none';
+                                  }}
+                                />
+                              ) : (
+                                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-slate-100 dark:bg-slate-800 text-slate-400 shrink-0">
+                                  <Users className="h-4 w-4" />
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <p className="truncate font-semibold text-slate-900 dark:text-slate-100">{s.name}</p>
+                                <span className="text-[10px] font-medium text-amber-600 dark:text-amber-400">{s.role}</span>
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
 
@@ -1574,7 +2171,7 @@ export function AnimeInspectorDrawer({
       {/* Franchise Relation Add / Edit Modal */}
       {showRelationModal && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="relative w-full max-w-lg rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#0d111a] shadow-2xl overflow-hidden animate-scale-in my-8">
+          <div className="glass-surface-overlay relative w-full max-w-lg rounded-2xl border border-slate-200/80 dark:border-white/10 overflow-hidden animate-scale-in my-8">
             <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.02]">
               <div>
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">

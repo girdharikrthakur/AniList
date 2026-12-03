@@ -18,7 +18,6 @@ import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
-import 'package:anitrack/features/scrobble/widgets/in_app_stream_player_dialog.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/features/anime_detail/providers/anime_detail_provider.dart';
 import 'package:anitrack/features/admin/widgets/creator_studio_card_exporter.dart';
@@ -147,6 +146,78 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     }
 
     ref.read(watchlistProvider.notifier).incrementProgress(anime.id);
+  }
+
+  Widget _buildAudioTracksStrip(BuildContext context, AnimeDetailModel anime) {
+    final languages = anime.availableLanguages;
+    if (languages.isEmpty && anime.audioTracks.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final colorScheme = Theme.of(context).colorScheme;
+    final statusByLang = <String, String>{};
+    for (final tr in anime.audioTracks) {
+      statusByLang.putIfAbsent(tr.language.toLowerCase(), () => tr.dubStatus);
+    }
+
+    final displayLangs = languages.isNotEmpty
+        ? languages
+        : anime.audioTracks.map((t) => t.language).toSet().toList();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Symbols.record_voice_over, size: 14, color: colorScheme.primary),
+              const SizedBox(width: 4),
+              Text(
+                'Audio:',
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: FontWeight.w700,
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
+            ],
+          ),
+          ...displayLangs.map((lang) {
+            final lower = lang.toLowerCase();
+            final isIndianDub = lower == 'hindi' || lower == 'tamil' || lower == 'telugu';
+            final dubStatus = statusByLang[lower];
+            final label = dubStatus == 'SIMULDUB'
+                ? '$lang · Simuldub'
+                : (isIndianDub ? '$lang Dub' : lang);
+            return Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: isIndianDub
+                    ? colorScheme.primary.withValues(alpha: 0.14)
+                    : colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(
+                  color: isIndianDub
+                      ? colorScheme.primary.withValues(alpha: 0.4)
+                      : colorScheme.outlineVariant.withValues(alpha: 0.35),
+                ),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: isIndianDub ? FontWeight.w700 : FontWeight.w600,
+                  color: isIndianDub ? colorScheme.primary : colorScheme.onSurface,
+                ),
+              ),
+            );
+          }),
+        ],
+      ),
+    );
   }
 
   Widget _buildTasteMatchBadge(BuildContext context, AnimeDetailModel anime, ColorScheme colorScheme) {
@@ -1747,6 +1818,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       animeTitle: anime.titleEnglish ?? anime.titleRomaji,
                       isCompact: true,
                     ),
+                    _buildAudioTracksStrip(context, anime),
 
                     const SizedBox(height: 14),
 
@@ -2607,6 +2679,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                             ),
                         ],
                       ),
+                      _buildAudioTracksStrip(context, anime),
                       const SizedBox(height: 16),
 
                       // Structured 2/3-Column Key Specs Grid Matrix
@@ -3126,13 +3199,10 @@ class _WhereToWatchSection extends StatelessWidget {
               child: InkWell(
                 borderRadius: BorderRadius.circular(10),
                 onTap: () async {
-                  await InAppStreamPlayerDialog.open(
-                    context,
-                    animeId: animeId,
-                    animeTitle: animeTitle,
-                    providerName: s.site,
-                    streamUrl: s.url,
-                    initialEpisode: initialEpisode,
+                  await safeLaunchExternalUrl(
+                    s.url,
+                    context: context,
+                    failureMessage: 'Could not open ${s.site}.',
                   );
                 },
                 child: Container(
@@ -3160,6 +3230,24 @@ class _WhereToWatchSection extends StatelessWidget {
                                 ),
                               ),
                             ),
+                            if (s.isFreeWithAds) ...[
+                              const SizedBox(width: 5),
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: colorScheme.primary.withValues(alpha: 0.16),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  'FREE',
+                                  style: TextStyle(
+                                    fontSize: 8.5,
+                                    fontWeight: FontWeight.w800,
+                                    color: colorScheme.primary,
+                                  ),
+                                ),
+                              ),
+                            ],
                           ],
                         ),
                       ),

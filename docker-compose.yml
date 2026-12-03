@@ -51,16 +51,23 @@ services:
       - ENABLE_IN_PROCESS_SCHEDULER=false
       - RUN_SCHEMA_CHECK_ON_STARTUP=false
       - ANALYTICS_ASYNC_BUFFER=true
+      - TRUST_PRIVATE_PROXIES=${TRUST_PRIVATE_PROXIES:-true}
+      - CORS_ORIGINS=${CORS_ORIGINS:-["http://localhost:3000","http://localhost:8080"]}
       - MEDIA_CDN_BASE_URL=${MEDIA_CDN_BASE_URL:-}
-      - SECRET_KEY=${SECRET_KEY:-anitrack-change-me-in-production-32chars-min}
+      - SECRET_KEY=${SECRET_KEY:?Set a strong 32+ character SECRET_KEY in .env}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - ./backend:/app
       - media_uploads:/app/media
+      - ./backend/logs:/app/logs
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=4)\""]
+      interval: 20s
+      timeout: 5s
+      retries: 5
     command: >
       sh -c "alembic upgrade head &&
              uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 4 --no-access-log"
@@ -76,15 +83,15 @@ services:
       - DEBUG=False
       - DATABASE_URL=${DATABASE_URL:-postgresql+asyncpg://anitrack:anitrack_password@postgres:5432/anitrack}
       - REDIS_URL=${REDIS_URL:-redis://redis:6379/0}
-      - SECRET_KEY=${SECRET_KEY:-anitrack-change-me-in-production-32chars-min}
+      - SECRET_KEY=${SECRET_KEY:?Set a strong 32+ character SECRET_KEY in .env}
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
     volumes:
-      - ./backend:/app
       - media_uploads:/app/media
+      - ./backend/logs:/app/logs
     command: ["python", "worker.py"]
 
   gateway:

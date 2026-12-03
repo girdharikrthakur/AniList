@@ -204,38 +204,40 @@ class S3StorageProvider(BaseStorageProvider):
             )
 
         except EndpointConnectionError as e:
+            logger.error(f"S3 endpoint connection error: {e}")
             return StorageTestResult(
                 success=False,
                 checks=checks,
-                message=f"Could not connect to storage endpoint '{self.endpoint_url}'. Verify Account ID or Endpoint URL.",
-                error_detail=str(e),
+                message="Could not connect to S3 storage endpoint. Verify endpoint URL or network access.",
+                error_detail="Endpoint connection unreachable or timed out.",
             )
         except ClientError as e:
+            logger.warning(f"S3 client error: {e}")
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             code = e.response.get("Error", {}).get("Code", "Unknown")
-            msg = e.response.get("Error", {}).get("Message", str(e))
             if code in ("InvalidAccessKeyId", "SignatureDoesNotMatch"):
                 friendly_msg = "Invalid S3 credentials. Verify Access Key ID and Secret Access Key."
             elif code in ("403", "AccessDenied"):
                 friendly_msg = "API Token lacks required permissions (need Object Read & Write)."
             else:
-                friendly_msg = f"Storage API error: {code} - {msg}"
+                friendly_msg = f"Storage API error: {code}"
 
             return StorageTestResult(
                 success=False,
                 latency_ms=latency_ms,
                 checks=checks,
                 message=friendly_msg,
-                error_detail=f"ClientError {code}: {msg}",
+                error_detail=f"S3 ClientError ({code})",
             )
         except Exception as e:
+            logger.error(f"S3 probe unexpected error: {e}", exc_info=True)
             latency_ms = int((time.perf_counter() - start_time) * 1000)
             return StorageTestResult(
                 success=False,
                 latency_ms=latency_ms,
                 checks=checks,
-                message=f"Unexpected error during connection test: {str(e)}",
-                error_detail=str(e),
+                message="Unexpected error during S3 connection test.",
+                error_detail="Storage test operation failed. Check server logs.",
             )
         finally:
             # Ensure probe file cleanup attempt

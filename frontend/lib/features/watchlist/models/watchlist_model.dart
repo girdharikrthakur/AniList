@@ -10,6 +10,8 @@ class WatchlistEntryModel {
   final double? score;
   final String? notes;
   final bool isPrivate;
+  final int? anilistEntryId;
+  final String syncStatus;
   final AnimeModel anime;
 
   const WatchlistEntryModel({
@@ -22,6 +24,8 @@ class WatchlistEntryModel {
     this.score,
     this.notes,
     this.isPrivate = false,
+    this.anilistEntryId,
+    this.syncStatus = 'LOCAL_ONLY',
     required this.anime,
   });
 
@@ -29,9 +33,12 @@ class WatchlistEntryModel {
     String? status,
     int? progress,
     double? score,
+    bool clearScore = false,
     String? notes,
     bool? isPrivate,
     int? totalRewatches,
+    int? anilistEntryId,
+    String? syncStatus,
   }) {
     return WatchlistEntryModel(
       id: id,
@@ -40,9 +47,11 @@ class WatchlistEntryModel {
       status: status ?? this.status,
       progress: progress ?? this.progress,
       totalRewatches: totalRewatches ?? this.totalRewatches,
-      score: score ?? this.score,
+      score: clearScore ? null : (score ?? this.score),
       notes: notes ?? this.notes,
       isPrivate: isPrivate ?? this.isPrivate,
+      anilistEntryId: anilistEntryId ?? this.anilistEntryId,
+      syncStatus: syncStatus ?? this.syncStatus,
       anime: anime,
     );
   }
@@ -58,6 +67,8 @@ class WatchlistEntryModel {
       score: (json['score'] as num?)?.toDouble(),
       notes: json['notes'] as String?,
       isPrivate: json['is_private'] as bool? ?? false,
+      anilistEntryId: (json['anilist_entry_id'] as num?)?.toInt(),
+      syncStatus: json['sync_status'] as String? ?? 'LOCAL_ONLY',
       anime: AnimeModel.fromJson(json['anime'] as Map<String, dynamic>),
     );
   }
@@ -73,8 +84,85 @@ class WatchlistEntryModel {
       'score': score,
       'notes': notes,
       'is_private': isPrivate,
+      if (anilistEntryId != null) 'anilist_entry_id': anilistEntryId,
+      'sync_status': syncStatus,
       'anime': anime.toJson(),
     };
+  }
+}
+
+class AniListSyncConflictModel {
+  final int animeId;
+  final int? anilistId;
+  final String title;
+  final String localStatus;
+  final int localProgress;
+  final double? localScore;
+  final String remoteStatus;
+  final int remoteProgress;
+  final double? remoteScore;
+
+  const AniListSyncConflictModel({
+    required this.animeId,
+    this.anilistId,
+    required this.title,
+    required this.localStatus,
+    required this.localProgress,
+    this.localScore,
+    required this.remoteStatus,
+    required this.remoteProgress,
+    this.remoteScore,
+  });
+
+  factory AniListSyncConflictModel.fromJson(Map<String, dynamic> json) {
+    return AniListSyncConflictModel(
+      animeId: (json['anime_id'] as num).toInt(),
+      anilistId: (json['anilist_id'] as num?)?.toInt(),
+      title: json['title'] as String? ?? 'Anime',
+      localStatus: json['local_status'] as String? ?? 'PLAN_TO_WATCH',
+      localProgress: (json['local_progress'] as num?)?.toInt() ?? 0,
+      localScore: (json['local_score'] as num?)?.toDouble(),
+      remoteStatus: json['remote_status'] as String? ?? 'PLAN_TO_WATCH',
+      remoteProgress: (json['remote_progress'] as num?)?.toInt() ?? 0,
+      remoteScore: (json['remote_score'] as num?)?.toDouble(),
+    );
+  }
+}
+
+class AniListSyncResultModel {
+  final int pulledCount;
+  final int pushedCount;
+  final int createdLocal;
+  final int updatedLocal;
+  final int updatedRemote;
+  final List<AniListSyncConflictModel> conflicts;
+  final List<String> errors;
+
+  const AniListSyncResultModel({
+    this.pulledCount = 0,
+    this.pushedCount = 0,
+    this.createdLocal = 0,
+    this.updatedLocal = 0,
+    this.updatedRemote = 0,
+    this.conflicts = const [],
+    this.errors = const [],
+  });
+
+  factory AniListSyncResultModel.fromJson(Map<String, dynamic> json) {
+    final rawConflicts = (json['conflicts'] as List<dynamic>?) ?? const [];
+    final rawErrors = (json['errors'] as List<dynamic>?) ?? const [];
+    return AniListSyncResultModel(
+      pulledCount: (json['pulled_count'] as num?)?.toInt() ?? 0,
+      pushedCount: (json['pushed_count'] as num?)?.toInt() ?? 0,
+      createdLocal: (json['created_local'] as num?)?.toInt() ?? 0,
+      updatedLocal: (json['updated_local'] as num?)?.toInt() ?? 0,
+      updatedRemote: (json['updated_remote'] as num?)?.toInt() ?? 0,
+      conflicts: rawConflicts
+          .whereType<Map>()
+          .map((e) => AniListSyncConflictModel.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      errors: rawErrors.map((e) => e.toString()).toList(),
+    );
   }
 }
 
@@ -119,6 +207,16 @@ class WatchlistSummaryModel {
       meanScore: (json['mean_score'] as num?)?.toDouble(),
       episodesWatched: json['episodes_watched'] as int? ?? 0,
     );
+  }
+
+  Map<String, dynamic> toJson() {
+    return {
+      'items': items.map((e) => e.toJson()).toList(),
+      'total': total,
+      'by_status': byStatus,
+      'mean_score': meanScore,
+      'episodes_watched': episodesWatched,
+    };
   }
 }
 

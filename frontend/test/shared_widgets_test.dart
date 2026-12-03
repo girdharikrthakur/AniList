@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
 import 'package:anitrack/shared/widgets/anime_card_compact.dart';
@@ -64,7 +65,7 @@ void main() {
     expect(find.text('10 / 25'), findsOneWidget);
 
     // Tap +1 episode button
-    await tester.tap(find.byType(IconButton));
+    await tester.tap(find.byIcon(Symbols.add));
     expect(watched, 11);
   });
 

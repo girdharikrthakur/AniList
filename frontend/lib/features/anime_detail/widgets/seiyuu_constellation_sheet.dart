@@ -4,7 +4,10 @@ import 'package:go_router/go_router.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/anime_detail/providers/seiyuu_constellation_provider.dart';
+import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/error_state.dart';
 
 class SeiyuuConstellationSheet extends ConsumerWidget {
   final int animeId;
@@ -15,7 +18,7 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
   });
 
   static Future<void> show(BuildContext context, int animeId) {
-    return showModalBottomSheet(
+    return showAniModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -239,13 +242,7 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                                       child: Container(
                                         width: 170,
                                         padding: const EdgeInsets.all(8),
-                                        decoration: BoxDecoration(
-                                          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                                          borderRadius: BorderRadius.circular(10),
-                                          border: Border.all(
-                                            color: colorScheme.outlineVariant.withValues(alpha: 0.3),
-                                          ),
-                                        ),
+                                        decoration: AppSurfaces.panelDecoration(context, radius: 10),
                                         child: Row(
                                           children: [
                                             ClipRRect(
@@ -302,7 +299,11 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                     );
                   },
                   loading: () => const Center(child: CircularProgressIndicator()),
-                  error: (err, _) => Center(child: Text('Failed to load constellation: $err')),
+                  error: (err, _) => ErrorStateWidget.fromError(
+                    error: err,
+                    compact: true,
+                    subject: 'voice actor constellation',
+                  ),
                 ),
               ),
             ],

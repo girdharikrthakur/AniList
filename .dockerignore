@@ -1,0 +1,44 @@
+# Version control & docs
+.git/
+.github/
+.pytest_cache/
+.specs/
+docs/
+
+# Python virtualenvs & bytecode
+.venv/
+venv/
+env/
+backend/.venv/
+backend/venv/
+**/__pycache__/
+**/*.py[cod]
+**/.pytest_cache/
+
+# Local databases, backups, logs, media & secrets
+.env
+.env.*
+!.env.example
+!backend/.env.example
+**/*.db
+**/*.db-shm
+**/*.db-wal
+**/*.sqlite
+**/*.sqlite3
+**/backups/
+**/*.bak
+**/*.dump
+**/logs/
+**/*.log
+backend/media/
+media/
+uploads/
+
+# Non-backend subprojects
+frontend/
+admin-web/
+browser-extension/
+companion/
+infra/
+legal/
+*.bat

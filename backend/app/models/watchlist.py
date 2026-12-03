@@ -23,6 +23,13 @@ class Watchlist(Base, TimestampMixin):
     started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
     completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
+    # AniList Two-Way Synchronization Metadata
+    anilist_entry_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
+    anilist_updated_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    sync_status: Mapped[str] = mapped_column(String(24), default="LOCAL_ONLY", nullable=False)
+    # LOCAL_ONLY, SYNCED, PENDING_PUSH, CONFLICT
+    last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
     user: Mapped["User"] = relationship("User", back_populates="watchlist")
     anime: Mapped["Anime"] = relationship("Anime", back_populates="watchlist_entries")
     history: Mapped[List["WatchlistHistory"]] = relationship("WatchlistHistory", back_populates="watchlist_entry", cascade="all, delete-orphan")

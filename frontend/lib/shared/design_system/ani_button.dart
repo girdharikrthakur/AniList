@@ -8,6 +8,7 @@ enum AniButtonVariant {
   glass,
   outline,
   ghost,
+  destructive,
 }
 
 enum AniButtonSize {
@@ -106,6 +107,19 @@ class AniButton extends StatefulWidget {
     this.customColor,
     this.width,
   }) : variant = AniButtonVariant.ghost;
+
+  const AniButton.destructive({
+    super.key,
+    required this.onPressed,
+    required this.label,
+    this.icon,
+    this.trailingIcon,
+    this.size = AniButtonSize.medium,
+    this.isLoading = false,
+    this.isFullWidth = false,
+    this.customColor,
+    this.width,
+  }) : variant = AniButtonVariant.destructive;
 
   @override
   State<AniButton> createState() => _AniButtonState();
@@ -232,6 +246,27 @@ class _AniButtonState extends State<AniButton> {
             : Colors.transparent;
         fgColor = isEnabled ? colorScheme.onSurface : colorScheme.onSurface.withValues(alpha: 0.38);
         border = null;
+        break;
+
+      case AniButtonVariant.destructive:
+        final err = widget.customColor ?? colorScheme.error;
+        bgColor = isEnabled
+            ? (_isHovered ? err.withValues(alpha: 0.90) : err)
+            : err.withValues(alpha: 0.38);
+        fgColor = colorScheme.onError;
+        border = Border.all(
+          color: isEnabled ? err.withValues(alpha: 0.35) : Colors.transparent,
+          width: 1,
+        );
+        if (isEnabled && _isHovered) {
+          shadows = [
+            BoxShadow(
+              color: err.withValues(alpha: 0.30),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
+            ),
+          ];
+        }
         break;
     }
 

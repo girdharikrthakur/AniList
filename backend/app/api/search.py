@@ -1,11 +1,11 @@
 import json
 import re
 from typing import Annotated, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.rate_limit import rate_limit_dependency
-from app.db.database import get_db
+from app.db.database import get_db, get_read_db
 from app.models.admin import SearchTelemetry, SystemSetting
 from app.schemas.search import (
     QuickIndexResponse,
@@ -34,7 +34,7 @@ _quick_index_rate_limit = rate_limit_dependency(
 
 @router.get("/quick-index", response_model=QuickIndexResponse, dependencies=[Depends(_quick_index_rate_limit)])
 async def get_quick_index(
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
     limit: int = Query(1200, ge=100, le=2000, description="Top anime catalog count for client in-memory search"),
 ):
     """Compact catalog index of top anime for instant 0ms client-side keystroke search."""
@@ -43,13 +43,20 @@ async def get_quick_index(
 
 @router.get("", response_model=SearchResponse, dependencies=[Depends(_search_rate_limit)])
 async def search_anime(
+    response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
-    q: Optional[str] = Query(None, max_length=60, description="Anime title query"),
+    q: Optional[str] = Query(None, max_length=200, description="Anime title query"),
     page: int = Query(1, ge=1),
     per_page: int = Query(20, ge=1, le=50),
-    genre: Optional[str] = Query(None),
-    genres: Optional[str] = Query(None, description="Comma-separated genres, e.g. Romance,Comedy"),
-    tag: Optional[str] = Query(None, description="Trope/tag filter, e.g. Isekai, Magic"),
+    genre: Optional[str] = Query(None, max_length=60),
+    genres: Optional[str] = Query(None, max_length=120, description="Comma-separated genres, e.g. Romance,Comedy"),
+    tag: Optional[str] = Query(None, max_length=60, description="Trope/tag filter, e.g. Isekai, Magic"),
+    include_tags: Optional[str] = Query(None, max_length=300, description="Comma-separated micro-trope tags to include"),
+    exclude_tags: Optional[str] = Query(None, max_length=300, description="Comma-separated micro-trope tags to exclude"),
+    tag_mode: str = Query("and", pattern="^(and|or)$", description="Combine include_tags with 'and' or 'or'"),
+    min_tag_rank: Optional[int] = Query(None, ge=0, le=100, description="Minimum tag relevance score (0-100)"),
+    audio_languages: Optional[str] = Query(None, max_length=120, description="Comma-separated audio languages, e.g. Hindi,Tamil,Telugu"),
+    platforms: Optional[str] = Query(None, max_length=200, description="Comma-separated legal streaming platforms"),
     format: Optional[str] = Query(None),
     status: Optional[str] = Query(None),
     season: Optional[str] = Query(None, description="SPRING, SUMMER, FALL, WINTER"),
@@ -57,7 +64,7 @@ async def search_anime(
     year: Optional[int] = Query(None),
     sort: str = Query("popularity", description="popularity, score, trending, year, title"),
 ):
-    """Full-text search across anime catalog with multi-genre, tag, season, and sort filtering."""
+    """Full-text search across anime catalog with multi-genre, micro-trope boolean tags, audio dub, platform, season, and sort filtering."""
     result = await SearchService.search(
         db=db,
         query=q,
@@ -66,6 +73,12 @@ async def search_anime(
         genre=genre,
         genres=genres,
         tag=tag,
+        include_tags=include_tags,
+        exclude_tags=exclude_tags,
+        tag_mode=tag_mode,
+        min_tag_rank=min_tag_rank,
+        audio_languages=audio_languages,
+        platforms=platforms,
         format=format,
         status=status,
         season=season,
@@ -82,7 +95,7 @@ async def search_anime(
                 re.IGNORECASE,
             )
             or len(clean_q) < 2
-            or len(clean_q) > 60
+            or len(clean_q) > 200
         )
         if not is_attack_or_junk:
             try:
@@ -90,13 +103,15 @@ async def search_anime(
                 await db.commit()
             except Exception:
                 await db.rollback()
+    if getattr(result, "_bg_sync_scheduled", False):
+        response.headers["X-Bg-Sync"] = "1"
     return result
 
 
 @router.get("/suggestions", response_model=List[SearchSuggestion], dependencies=[Depends(_search_rate_limit)])
 async def search_suggestions(
-    db: Annotated[AsyncSession, Depends(get_db)],
-    q: str = Query(..., min_length=2, max_length=60, description="Query prefix"),
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    q: str = Query(..., min_length=2, max_length=200, description="Query prefix"),
     limit: int = Query(5, ge=1, le=10),
 ):
     """Quick autocomplete suggestions for title search."""
@@ -105,7 +120,7 @@ async def search_suggestions(
 
 @router.get("/discovery", response_model=SearchDiscoveryResponse)
 async def search_discovery(
-    db: Annotated[AsyncSession, Depends(get_db)],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
 ):
     """Return live trending search terms, catalog genres, and popular tags from database metrics."""
     return await SearchService.get_discovery_metadata(db=db)

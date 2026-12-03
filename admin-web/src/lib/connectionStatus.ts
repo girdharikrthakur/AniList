@@ -24,14 +24,26 @@ class ConnectionStatusManager {
   }
 
   public async checkHealth(): Promise<boolean> {
-    try {
-      const res = await fetch('/api/v1/health', { method: 'GET', cache: 'no-store' });
-      if (res.ok) {
-        this.setOffline(false);
-        return true;
+    const apiBase = (import.meta.env.VITE_API_BASE_URL || '/api/v1').replace(/\/+$/, '');
+    const candidates = Array.from(
+      new Set([
+        `${apiBase}/health`,
+        ...(apiBase.endsWith('/api/v1')
+          ? [`${apiBase.slice(0, -'/api/v1'.length) || ''}/health`]
+          : ['/api/v1/health', '/health']),
+      ])
+    );
+
+    for (const url of candidates) {
+      try {
+        const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+        if (res.ok) {
+          this.setOffline(false);
+          return true;
+        }
+      } catch {
+        // Try next candidate
       }
-    } catch {
-      // Still offline
     }
     return false;
   }

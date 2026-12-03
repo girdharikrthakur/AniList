@@ -5,6 +5,7 @@ import {
   IconTrash,
   IconPlus,
   IconTrophy,
+  IconTrophyCup,
   IconLayers,
   IconSpotlights,
   IconSliders,
@@ -18,25 +19,31 @@ import {
   IconChevronDown,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
+import { extractErrorMessage } from '../lib/errorUtils';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorStateCard } from '../components/ErrorStateCard';
 import { HallOfFamePodiumConsole } from '../components/HallOfFamePodiumConsole';
+import { TournamentsConsole } from '../components/TournamentsConsole';
 import type { AdminAnimeRow, EditorialCurationItem, EditorialCurationUpdatePayload } from '../types/admin';
 
 interface CurationsPageProps {
+  currentUserRole?: string;
   onToast: (msg: string, tone?: 'ok' | 'err') => void;
   onInspectAnime: (animeId: number) => void;
   onNavigate?: (tab: string) => void;
 }
 
 export const CurationsPage: React.FC<CurationsPageProps> = ({
+  currentUserRole,
   onToast,
   onInspectAnime,
   onNavigate,
 }) => {
   const qc = useQueryClient();
-  const [surface, setSurface] = useState<'hero' | 'podium' | 'collection'>('hero');
+  const canDelete = currentUserRole === 'admin' || currentUserRole === 'super_admin';
+  const [surface, setSurface] = useState<'hero' | 'podium' | 'collection' | 'tournaments'>('hero');
+  const [showTrash, setShowTrash] = useState(false);
   const [slotKey, setSlotKey] = useState('hero_1');
   const [animeId, setAnimeId] = useState('');
   const [selectedAnime, setSelectedAnime] = useState<AdminAnimeRow | null>(null);
@@ -82,22 +89,66 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
       icon: IconLayers,
       defaultSlot: 'collection_1',
     },
+    tournaments: {
+      label: 'Community Tournaments',
+      hint: 'Create and manage seasonal 2, 4, or 8-anime tournament brackets.',
+      icon: IconTrophyCup,
+      defaultSlot: 'tournament',
+    },
   };
 
-  const handleSwitchSurface = (s: 'hero' | 'podium' | 'collection') => {
+  const handleSwitchSurface = (s: 'hero' | 'podium' | 'collection' | 'tournaments') => {
     setSurface(s);
     setSlotKey(surfaceMeta[s].defaultSlot);
-    setListFilterSurface(s);
+    if (s !== 'tournaments') {
+      setListFilterSurface(s);
+    }
   };
 
   const { data: curations = [], isLoading, isError, refetch } = useQuery({
-    queryKey: ['admin-curations'],
-    queryFn: () => adminApi.listCurations(),
+    queryKey: ['admin-curations', showTrash],
+    queryFn: () => adminApi.listCurations(undefined, showTrash),
   });
 
   const { data: quickResults } = useQuery({
     queryKey: ['curation-search', quickQuery],
-    queryFn: () => adminApi.listAnime({ q: quickQuery, per_page: 6 }),
+    queryFn: async () => {
+      const localRes = await adminApi.listAnime({ q: quickQuery, per_page: 6 });
+      if (localRes.items.length >= 6) return localRes;
+      try {
+        const onlineRes = await adminApi.searchOnlineCatalog(quickQuery, 8);
+        const existingIds = new Set(localRes.items.map((x) => x.id));
+        const merged = [...localRes.items];
+        for (const item of onlineRes.items) {
+          if (!existingIds.has(item.id)) {
+            existingIds.add(item.id);
+            merged.push({
+              id: item.id,
+              anilist_id: item.anilist_id ?? null,
+              mal_id: null,
+              title_romaji: item.title_romaji,
+              title_english: item.title_english ?? null,
+              cover_image_large: item.cover_image_large ?? null,
+              banner_image: item.banner_image ?? null,
+              status: item.status ?? null,
+              format: item.format ?? null,
+              episodes: item.episodes ?? null,
+              season_year: item.season_year ?? null,
+              avg_score: item.avg_score ?? null,
+              popularity: item.popularity ?? null,
+              source: 'online',
+              is_custom: false,
+              is_deleted: false,
+              genres: [],
+              updated_at: null,
+            });
+          }
+        }
+        return { ...localRes, items: merged, total: Math.max(localRes.total, merged.length) };
+      } catch {
+        return localRes;
+      }
+    },
     enabled: quickQuery.trim().length >= 2,
   });
 
@@ -254,9 +305,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
       onToast('Editorial pin published and live on Discover!');
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Failed to save curation';
+      const msg = extractErrorMessage(err, 'Failed to save curation');
       onToast(msg, 'err');
     },
   });
@@ -273,9 +322,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
       onToast(`Updated pin #${updated.id} (${updated.surface}:${updated.slot_key})`);
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Failed to update curation';
+      const msg = extractErrorMessage(err, 'Failed to update curation');
       onToast(msg, 'err');
     },
   });
@@ -288,9 +335,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
       onToast('Editorial pin removed');
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Failed to remove curation';
+      const msg = extractErrorMessage(err, 'Failed to remove curation');
       onToast(msg, 'err');
     },
   });
@@ -304,6 +349,18 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
       onToast(res.message);
     },
     onError: () => onToast('Failed to bulk remove curations', 'err'),
+  });
+
+  const restoreMut = useMutation({
+    mutationFn: (id: number) => adminApi.restoreCuration(id),
+    onSuccess: (restored) => {
+      qc.invalidateQueries({ queryKey: ['admin-curations'] });
+      qc.invalidateQueries({ queryKey: ['admin-hall-of-fame'] });
+      onToast(`Restored pin #${restored.id} (${restored.anime_title})`);
+    },
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Failed to restore curation'), 'err');
+    },
   });
 
   const openEditModal = (c: EditorialCurationItem) => {
@@ -332,9 +389,12 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
     });
   };
 
-  // Filtered active pins
+  // Filtered active / trash pins
   const filteredCurations = useMemo(() => {
     return curations.filter((c) => {
+      if (showTrash ? !c.is_deleted : Boolean(c.is_deleted)) {
+        return false;
+      }
       if (listFilterSurface !== 'all' && c.surface !== listFilterSurface) {
         return false;
       }
@@ -347,11 +407,13 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
       }
       return true;
     });
-  }, [curations, listFilterSurface, listSearch]);
+  }, [curations, showTrash, listFilterSurface, listSearch]);
 
-  const heroCount = useMemo(() => curations.filter((c) => c.surface === 'hero').length, [curations]);
-  const podiumCount = useMemo(() => curations.filter((c) => c.surface === 'podium').length, [curations]);
-  const collectionCount = useMemo(() => curations.filter((c) => c.surface === 'collection').length, [curations]);
+  const activeCurations = useMemo(() => curations.filter((c) => !c.is_deleted), [curations]);
+  const heroCount = useMemo(() => activeCurations.filter((c) => c.surface === 'hero').length, [activeCurations]);
+  const podiumCount = useMemo(() => activeCurations.filter((c) => c.surface === 'podium').length, [activeCurations]);
+  const collectionCount = useMemo(() => activeCurations.filter((c) => c.surface === 'collection').length, [activeCurations]);
+  const trashCount = useMemo(() => curations.filter((c) => Boolean(c.is_deleted)).length, [curations]);
 
   return (
     <div className="space-y-6">
@@ -378,7 +440,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
       {/* Primary Surface Navigation Tabs */}
       <div className="flex items-center gap-2 border-b border-slate-200/80 dark:border-white/[0.08] pb-3 flex-wrap">
-        {(['hero', 'podium', 'collection'] as const).map((s) => {
+        {(['hero', 'podium', 'collection', ...(canDelete ? (['tournaments'] as const) : ([] as const))] as const).map((s) => {
           const count = s === 'hero' ? heroCount : s === 'podium' ? podiumCount : collectionCount;
           const Icon = surfaceMeta[s].icon;
           const isActive = surface === s;
@@ -395,19 +457,29 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
             >
               <Icon className={`h-4 w-4 ${isActive ? 'text-orange-500' : 'text-slate-400'}`} />
               <span>{surfaceMeta[s].label}</span>
-              <span
-                className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-semibold ${
-                  isActive
-                    ? 'bg-orange-500/20 text-orange-600 dark:text-orange-300'
-                    : 'bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                {count}
-              </span>
+              {s !== 'tournaments' && (
+                <span
+                  className={`text-[10px] px-1.5 py-0.5 rounded-full font-mono font-semibold ${
+                    isActive
+                      ? 'bg-orange-500/20 text-orange-600 dark:text-orange-300'
+                      : 'bg-slate-100 dark:bg-white/10 text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  {count}
+                </span>
+              )}
             </button>
           );
         })}
       </div>
+
+      {/* Interactive Community Tournaments Console */}
+      {surface === 'tournaments' && canDelete && (
+        <TournamentsConsole
+          onToast={onToast}
+          canManage={canDelete}
+        />
+      )}
 
       {/* Interactive Hall of Fame Podium Console */}
       {surface === 'podium' && (
@@ -548,6 +620,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
         </div>
       )}
 
+      {surface !== 'tournaments' && (
       <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
         {/* Pin Creator Form */}
         <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-xs h-fit">
@@ -593,7 +666,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                 <input
                   value={quickQuery}
                   onChange={(e) => setQuickQuery(e.target.value)}
-                  placeholder="Type title to pick from catalog..."
+                  placeholder="Type title to search DB + online catalog..."
                   className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] pl-8 pr-3 py-1.5 outline-none focus:border-orange-500"
                 />
               </div>
@@ -868,9 +941,12 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Filter:</span>
               <button
                 type="button"
-                onClick={() => setListFilterSurface(surface)}
+                onClick={() => {
+                  setShowTrash(false);
+                  setListFilterSurface(surface);
+                }}
                 className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  listFilterSurface === surface
+                  !showTrash && listFilterSurface === surface
                     ? 'bg-orange-600 text-white shadow-xs font-semibold'
                     : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
                 }`}
@@ -879,15 +955,34 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               </button>
               <button
                 type="button"
-                onClick={() => setListFilterSurface('all')}
+                onClick={() => {
+                  setShowTrash(false);
+                  setListFilterSurface('all');
+                }}
                 className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
-                  listFilterSurface === 'all'
+                  !showTrash && listFilterSurface === 'all'
                     ? 'bg-orange-600 text-white shadow-xs font-semibold'
                     : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
                 }`}
               >
-                All Surfaces ({curations.length})
+                All Surfaces ({activeCurations.length})
               </button>
+              {canDelete && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowTrash((prev) => !prev);
+                    setSelectedIds(new Set());
+                  }}
+                  className={`rounded-lg px-2.5 py-1 text-xs font-medium transition ${
+                    showTrash
+                      ? 'bg-rose-600 text-white shadow-xs font-semibold'
+                      : 'text-slate-500 hover:bg-slate-50 dark:hover:bg-white/5'
+                  }`}
+                >
+                  Trash{showTrash ? ` (${trashCount})` : ''}
+                </button>
+              )}
             </div>
 
             <div className="relative w-full sm:w-48">
@@ -901,13 +996,15 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
             </div>
           </div>
 
-          <BulkActionBar
-            selectedCount={selectedIds.size}
-            entityLabel="editorial pin(s)"
-            onClear={() => setSelectedIds(new Set())}
-            onBulkDelete={() => bulkDeleteMut.mutate(Array.from(selectedIds))}
-            isDeleting={bulkDeleteMut.isPending}
-          />
+          {canDelete && !showTrash && (
+            <BulkActionBar
+              selectedCount={selectedIds.size}
+              entityLabel="editorial pin(s)"
+              onClear={() => setSelectedIds(new Set())}
+              onBulkDelete={() => bulkDeleteMut.mutate(Array.from(selectedIds))}
+              isDeleting={bulkDeleteMut.isPending}
+            />
+          )}
 
           {isError ? (
             <ErrorStateCard
@@ -1048,21 +1145,38 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                       </div>
 
                       <div className="flex items-center gap-2">
-                        <button
-                          type="button"
-                          onClick={() => openEditModal(c)}
-                          className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-orange-500 transition"
-                        >
-                          <IconEditMinimal className="h-3 w-3" /> Edit
-                        </button>
+                        {c.is_deleted ? (
+                          canDelete && (
+                            <button
+                              type="button"
+                              disabled={restoreMut.isPending}
+                              onClick={() => restoreMut.mutate(c.id)}
+                              className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:text-emerald-500 transition disabled:opacity-50"
+                            >
+                              <IconRefresh className="h-3 w-3" /> Restore
+                            </button>
+                          )
+                        ) : (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => openEditModal(c)}
+                              className="inline-flex items-center gap-1 text-[11px] text-slate-500 hover:text-orange-500 transition"
+                            >
+                              <IconEditMinimal className="h-3 w-3" /> Edit
+                            </button>
 
-                        <button
-                          type="button"
-                          onClick={() => deleteMut.mutate(c.id)}
-                          className="inline-flex items-center gap-1 text-[11px] text-rose-500 hover:text-rose-400 transition"
-                        >
-                          <IconTrash className="h-3 w-3" /> Unpin
-                        </button>
+                            {canDelete && (
+                              <button
+                                type="button"
+                                onClick={() => deleteMut.mutate(c.id)}
+                                className="inline-flex items-center gap-1 text-[11px] text-rose-500 hover:text-rose-400 transition"
+                              >
+                                <IconTrash className="h-3 w-3" /> Unpin
+                              </button>
+                            )}
+                          </>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1072,11 +1186,12 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
           )}
         </div>
       </div>
+      )}
 
       {/* Edit Curation Modal */}
       {editingCuration && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-xl">
+          <div className="glass-surface-overlay w-full max-w-md rounded-2xl border border-slate-200/80 dark:border-white/10 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div>
                 <h4 className="font-bold text-sm">Edit Editorial Pin #{editingCuration.id}</h4>

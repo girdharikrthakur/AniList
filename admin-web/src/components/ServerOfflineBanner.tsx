@@ -11,7 +11,7 @@ export const ServerOfflineBanner: React.FC = () => {
   useEffect(() => {
     return connectionStatus.subscribe((isOff, msg) => {
       setOffline(isOff);
-      setMessage(msg || 'AniTrack backend service is unresponsive or experiencing high latency.');
+      setMessage(msg || "Can't reach the AniTrack server right now. Make sure the backend is running.");
       if (!isOff) setDismissed(false);
     });
   }, []);
@@ -34,7 +34,7 @@ export const ServerOfflineBanner: React.FC = () => {
           <IconWifiOff size={14} className="text-white" />
         </div>
         <div className="truncate">
-          <span className="font-bold tracking-tight">Backend Service Interrupted:</span>{' '}
+          <span className="font-bold tracking-tight">Server Unavailable:</span>{' '}
           <span className="opacity-90">{message}</span>
         </div>
       </div>

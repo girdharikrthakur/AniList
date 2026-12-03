@@ -1,33 +1,36 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Users,
-  Search,
-  Shield,
-  Ban,
-  CheckCircle2,
-  Trash2,
-  UserPlus,
-  KeyRound,
-  RefreshCw,
-  X,
-  Check,
-} from 'lucide-react';
-import { adminApi } from '../lib/api';
+import { adminApi, resetUserTwoFactor } from '../lib/api';
+import { extractErrorMessage } from '../lib/errorUtils';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { PermissionMatrix } from '../components/PermissionMatrix';
-import { IconUsers } from '../components/MinimalistIcons';
+import {
+  IconBan,
+  IconCheck,
+  IconCheckCircle,
+  IconKeyRound,
+  IconRefresh,
+  IconShield,
+  IconUserPlus,
+  IconUsers,
+  IconX,
+} from '../components/MinimalistIcons';
 import { CustomSelect } from '../components/CustomDropdown';
 import { Tooltip } from '../components/CustomTooltip';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorStateCard } from '../components/ErrorStateCard';
+import { CountryBadge } from '../components/CountryBadge';
+import { useConfirm } from '../components/ConfirmModal';
+import { AppButton, AppPagination, AppSearchField } from '../components/ui';
 import type { AdminUserItem } from '../types/admin';
 
 interface UsersRatingsPageProps {
   currentUserId: number;
+  canManageUsers?: boolean;
   onToast: (msg: string, tone?: 'ok' | 'err') => void;
 }
 
+const STAFF_ROLES = ['super_admin', 'admin', 'moderator', 'catalog_editor', 'analyst'];
 const ROLES = ['user', 'analyst', 'moderator', 'catalog_editor', 'admin', 'super_admin'];
 
 function generateStrongPassword(): string {
@@ -37,8 +40,14 @@ function generateStrongPassword(): string {
   return Array.from(buf, (n) => chars[n % chars.length]).join('');
 }
 
-export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserId, onToast }) => {
+export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
+  currentUserId,
+  canManageUsers = true,
+  onToast,
+}) => {
   const qc = useQueryClient();
+  const confirm = useConfirm();
+  const [categoryTab, setCategoryTab] = useState<'staff' | 'regular' | 'all'>('staff');
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [userPage, setUserPage] = useState(1);
@@ -64,12 +73,19 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
     queryFn: () => adminApi.getPermissionsCatalog(),
   });
 
+  const effectiveRole =
+    categoryTab === 'staff'
+      ? roleFilter || 'staff'
+      : categoryTab === 'regular'
+      ? 'regular'
+      : roleFilter || undefined;
+
   const usersQuery = useQuery({
-    queryKey: ['admin-users', userSearch, roleFilter, userPage],
+    queryKey: ['admin-users', userSearch, effectiveRole, userPage],
     queryFn: () =>
       adminApi.listUsers({
         q: userSearch || undefined,
-        role: roleFilter || undefined,
+        role: effectiveRole,
         page: userPage,
         per_page: 20,
       }),
@@ -78,8 +94,7 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
   const permCatalog = catalogQuery.data?.permissions ?? [];
   const roleDefaults = catalogQuery.data?.role_defaults ?? {};
 
-  const errMsg = (err: unknown, fallback: string) =>
-    (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail || fallback;
+  const errMsg = (err: unknown, fallback: string) => extractErrorMessage(err, fallback);
 
   const roleMut = useMutation({
     mutationFn: ({ id, role }: { id: number; role: string }) => adminApi.updateUserRole(id, role),
@@ -98,6 +113,15 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
       onToast(`${u.username} is now ${u.is_active ? 'active' : 'suspended'}`);
     },
     onError: (err: unknown) => onToast(errMsg(err, 'Status change failed'), 'err'),
+  });
+
+  const reset2faMut = useMutation({
+    mutationFn: (userId: number) => resetUserTwoFactor(userId),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['admin-users'] });
+      onToast(res.message);
+    },
+    onError: (err: unknown) => onToast(errMsg(err, 'Failed to reset 2FA'), 'err'),
   });
 
   const createUserMut = useMutation({
@@ -163,8 +187,8 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
   };
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+    <div className="flex flex-col min-h-[calc(100vh-6.5rem)] space-y-4">
+      <div className="shrink-0 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold tracking-tight">Users &amp; RBAC Permissions</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -172,92 +196,199 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
           </p>
         </div>
 
-        <button
+        <AppButton
           type="button"
+          size="md"
+          disabled={!canManageUsers}
+          title={!canManageUsers ? 'Requires users:manage permission' : undefined}
           onClick={openCreateModal}
-          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white px-3.5 py-2 text-xs font-semibold shadow-sm transition self-start sm:self-auto"
+          leftIcon={<IconUserPlus className="h-3.5 w-3.5" />}
+          className="self-start sm:self-auto"
         >
-          <UserPlus className="h-3.5 w-3.5" /> Create User
-        </button>
+          Create User
+        </AppButton>
       </div>
 
-      <div className="space-y-3">
-          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
-            <div className="relative flex-1 w-full sm:max-w-sm">
-              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-              <input
-                value={userSearch}
-                onChange={(e) => {
-                  setUserSearch(e.target.value);
-                  setUserPage(1);
-                }}
-                placeholder="Search email or username..."
-                className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] pl-8 pr-3 py-1.5 text-xs outline-none focus:border-orange-500"
-              />
-            </div>
+      {!canManageUsers && (
+        <div className="shrink-0 rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300">
+          Read-only access: your role can inspect user accounts, while creating users, changing roles, and suspending accounts require <span className="font-mono font-semibold">users:manage</span>.
+        </div>
+      )}
+
+      {/* Top Segmented Category Switcher */}
+      <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 p-1.5 rounded-xl border border-slate-200/80 dark:border-white/10 bg-slate-100/70 dark:bg-[#141b29]">
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <button
+            type="button"
+            onClick={() => {
+              setCategoryTab('staff');
+              setRoleFilter('');
+              setUserPage(1);
+              setSelectedUserIds(new Set());
+            }}
+            className={`app-control-md inline-flex items-center gap-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+              categoryTab === 'staff'
+                ? 'bg-white dark:bg-[#1f283d] text-orange-600 dark:text-orange-400 shadow-xs border border-slate-200/80 dark:border-white/10'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <IconShield className="h-3.5 w-3.5 text-orange-500" />
+            <span>Staff &amp; Administrators</span>
+            {usersQuery.data?.staff_count !== undefined && (
+              <span className="rounded-full bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20 px-2 py-0.2 text-[10px] font-mono font-bold">
+                {usersQuery.data.staff_count}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCategoryTab('regular');
+              setRoleFilter('');
+              setUserPage(1);
+              setSelectedUserIds(new Set());
+            }}
+            className={`app-control-md inline-flex items-center gap-2 px-3 rounded-lg text-xs font-bold transition cursor-pointer ${
+              categoryTab === 'regular'
+                ? 'bg-white dark:bg-[#1f283d] text-orange-600 dark:text-orange-400 shadow-xs border border-slate-200/80 dark:border-white/10'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
+            }`}
+          >
+            <IconUsers className="h-3.5 w-3.5 text-blue-500" />
+            <span>Community Members</span>
+            {usersQuery.data?.regular_count !== undefined && (
+              <span className="rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 px-2 py-0.2 text-[10px] font-mono font-bold">
+                {usersQuery.data.regular_count}
+              </span>
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setCategoryTab('all');
+              setRoleFilter('');
+              setUserPage(1);
+              setSelectedUserIds(new Set());
+            }}
+            className={`app-control-md inline-flex items-center gap-1.5 px-3 rounded-lg text-xs font-medium transition cursor-pointer ${
+              categoryTab === 'all'
+                ? 'bg-white dark:bg-[#1f283d] text-slate-900 dark:text-white shadow-xs border border-slate-200/80 dark:border-white/10'
+                : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-300'
+            }`}
+          >
+            <span>All Directory</span>
+          </button>
+        </div>
+
+        <div className="text-[11px] text-slate-500 dark:text-slate-400 px-2 font-mono">
+          {categoryTab === 'staff'
+            ? 'Administrative team & permission overrides'
+            : categoryTab === 'regular'
+            ? 'Standard registered users & moderation'
+            : 'Combined system directory'}
+        </div>
+      </div>
+
+      <div className="flex-1 flex flex-col space-y-3 min-h-0">
+          <div className="shrink-0 rounded-xl border border-slate-200/80 dark:border-white/10 bg-white dark:bg-[#141b29] p-2.5 sm:p-3 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2">
+            <AppSearchField
+              controlSize="sm"
+              value={userSearch}
+              onChange={(e) => {
+                setUserSearch(e.target.value);
+                setUserPage(1);
+              }}
+              onClear={
+                userSearch
+                  ? () => {
+                      setUserSearch('');
+                      setUserPage(1);
+                    }
+                  : undefined
+              }
+              placeholder="Search email or username..."
+              containerClassName="flex-1 w-full sm:max-w-sm"
+            />
 
             <div className="flex items-center justify-between sm:justify-start gap-2 text-xs w-full sm:w-auto">
               <div className="inline-flex items-center gap-1.5 text-slate-500">
-                <Shield className="h-3.5 w-3.5 text-orange-500" />
+                <IconShield className="h-3.5 w-3.5 text-orange-500" />
                 <span className="sm:hidden text-[11px]">Role filter:</span>
               </div>
-              <CustomSelect
-                value={roleFilter}
-                onChange={(val) => {
-                  setRoleFilter(val);
-                  setUserPage(1);
-                }}
-                options={[
-                  { value: '', label: 'All Roles' },
-                  ...ROLES.map((r) => ({ value: r, label: r })),
-                ]}
-                placement="auto"
-                size="sm"
-                className="w-36"
-              />
+              {categoryTab === 'regular' ? (
+                <span className="app-control-sm inline-flex items-center rounded-lg bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 px-2.5 text-[11px] font-mono text-slate-600 dark:text-slate-300">
+                  Role: user (Member)
+                </span>
+              ) : (
+                <CustomSelect
+                  value={roleFilter}
+                  onChange={(val) => {
+                    setRoleFilter(val);
+                    setUserPage(1);
+                  }}
+                  options={
+                    categoryTab === 'staff'
+                      ? [
+                          { value: '', label: 'All Staff Roles' },
+                          ...STAFF_ROLES.map((r) => ({ value: r, label: r })),
+                        ]
+                      : [
+                          { value: '', label: 'All Roles' },
+                          ...ROLES.map((r) => ({ value: r, label: r })),
+                        ]
+                  }
+                  placement="auto"
+                  size="sm"
+                  className="w-36"
+                />
+              )}
             </div>
           </div>
 
-          <BulkActionBar
-            selectedCount={selectedUserIds.size}
-            entityLabel="user account(s)"
-            onClear={() => setSelectedUserIds(new Set())}
-            onBulkDelete={() =>
-              bulkUsersMut.mutate({ ids: Array.from(selectedUserIds), action: 'delete' })
-            }
-            isDeleting={bulkUsersMut.isPending}
-            extraActions={
-              <>
-                <button
-                  type="button"
-                  disabled={bulkUsersMut.isPending}
-                  onClick={() =>
-                    bulkUsersMut.mutate({ ids: Array.from(selectedUserIds), action: 'activate' })
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 font-semibold text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20"
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Activate
-                </button>
-                <button
-                  type="button"
-                  disabled={bulkUsersMut.isPending}
-                  onClick={() =>
-                    bulkUsersMut.mutate({ ids: Array.from(selectedUserIds), action: 'suspend' })
-                  }
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/20"
-                >
-                  <Ban className="h-3.5 w-3.5" /> Suspend
-                </button>
-              </>
-            }
-          />
+          {canManageUsers && (
+            <BulkActionBar
+              selectedCount={selectedUserIds.size}
+              entityLabel="user account(s)"
+              onClear={() => setSelectedUserIds(new Set())}
+              onBulkDelete={() =>
+                bulkUsersMut.mutate({ ids: Array.from(selectedUserIds), action: 'delete' })
+              }
+              isDeleting={bulkUsersMut.isPending}
+              extraActions={
+                <>
+                  <button
+                    type="button"
+                    disabled={bulkUsersMut.isPending}
+                    onClick={() =>
+                      bulkUsersMut.mutate({ ids: Array.from(selectedUserIds), action: 'activate' })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 font-semibold text-emerald-600 dark:text-emerald-300 hover:bg-emerald-500/20"
+                  >
+                    <IconCheckCircle className="h-3.5 w-3.5" /> Activate
+                  </button>
+                  <button
+                    type="button"
+                    disabled={bulkUsersMut.isPending}
+                    onClick={() =>
+                      bulkUsersMut.mutate({ ids: Array.from(selectedUserIds), action: 'suspend' })
+                    }
+                    className="inline-flex items-center gap-1 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 font-semibold text-amber-600 dark:text-amber-300 hover:bg-amber-500/20"
+                  >
+                    <IconBan className="h-3.5 w-3.5" /> Suspend
+                  </button>
+                </>
+              }
+            />
+          )}
 
-          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] overflow-hidden">
-            <div className="overflow-x-auto" tabIndex={0} role="region" aria-label="User directory table">
+          <div className="flex-1 flex flex-col min-h-[460px] rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] shadow-xs overflow-hidden">
+            <div className="flex-1 overflow-auto focus:outline-none" tabIndex={0} role="region" aria-label="User directory table">
               <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-slate-200 dark:border-white/10 bg-slate-50/70 dark:bg-white/[0.02] text-[11px] font-semibold uppercase tracking-wider text-slate-500">
-                    <th className="px-4 py-3 w-8">
+                <thead className="sticky top-0 z-20 bg-slate-50 dark:bg-[#141b29] border-b border-slate-200 dark:border-white/10 shadow-xs">
+                  <tr className="bg-slate-50 dark:bg-[#141b29] text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                    <th className="px-4 py-3 w-8 bg-slate-50 dark:bg-[#141b29]">
                       <input
                         type="checkbox"
                         checked={allUsersSelected}
@@ -273,12 +404,12 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                         className="h-3.5 w-3.5 rounded accent-orange-600 cursor-pointer"
                       />
                     </th>
-                    <th className="px-4 py-3">User</th>
-                    <th className="px-4 py-3">RBAC Role</th>
-                    <th className="px-4 py-3">Permissions</th>
-                    <th className="px-4 py-3">Activity</th>
-                    <th className="px-4 py-3">Status</th>
-                    <th className="px-4 py-3 text-right">Actions</th>
+                    <th className="px-4 py-3 bg-slate-50 dark:bg-[#141b29]">User</th>
+                    <th className="px-4 py-3 bg-slate-50 dark:bg-[#141b29]">{categoryTab === 'regular' ? 'Account Role' : 'RBAC Role'}</th>
+                    <th className="px-4 py-3 bg-slate-50 dark:bg-[#141b29]">{categoryTab === 'regular' ? 'Email Status' : 'Permissions'}</th>
+                    <th className="px-4 py-3 bg-slate-50 dark:bg-[#141b29]">Activity</th>
+                    <th className="px-4 py-3 bg-slate-50 dark:bg-[#141b29]">Status</th>
+                    <th className="px-4 py-3 text-right bg-slate-50 dark:bg-[#141b29]">Actions</th>
                   </tr>
                 </thead>
                 <tbody
@@ -287,7 +418,7 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                 >
                   {usersQuery.isError ? (
                     <tr>
-                      <td colSpan={6} className="p-6">
+                      <td colSpan={7} className="p-6">
                         <ErrorStateCard
                           title="Failed to Load Users Directory"
                           message="Could not retrieve user profiles and RBAC role assignments from the server."
@@ -297,13 +428,13 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                     </tr>
                   ) : usersQuery.isLoading ? (
                     <tr>
-                      <td colSpan={6} className="py-12 text-center text-xs text-slate-400">
+                      <td colSpan={7} className="py-12 text-center text-xs text-slate-400">
                         Loading user directory...
                       </td>
                     </tr>
                   ) : (usersQuery.data?.items?.length ?? 0) === 0 ? (
                     <tr>
-                      <td colSpan={6} className="p-6">
+                      <td colSpan={7} className="p-6">
                         <EmptyState
                           icon={IconUsers}
                           title="No Users Found"
@@ -327,7 +458,7 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                         <td className="px-4 py-3">
                           <input
                             type="checkbox"
-                            disabled={isSelf}
+                            disabled={!canManageUsers || isSelf}
                             checked={selectedUserIds.has(u.id)}
                             onChange={() =>
                               setSelectedUserIds((prev) => {
@@ -341,10 +472,11 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                           />
                         </td>
                         <td className="px-4 py-3">
-                          <div className="font-semibold text-sm">
-                            {u.username}{' '}
+                          <div className="font-semibold text-sm flex items-center gap-1.5 flex-wrap">
+                            <span>{u.username}</span>
+                            <CountryBadge countryCode={u.country_code} />
                             {isSelf && (
-                              <span className="ml-1 rounded bg-orange-500/15 text-orange-600 dark:text-orange-400 font-semibold px-1.5 py-0.5 text-[10px]">
+                              <span className="rounded bg-orange-500/15 text-orange-600 dark:text-orange-400 font-semibold px-1.5 py-0.5 text-[10px]">
                                 YOU
                               </span>
                             )}
@@ -352,53 +484,113 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                           <div className="text-slate-400">{u.email}</div>
                         </td>
                         <td className="px-4 py-3">
-                          <CustomSelect
-                            disabled={isSelf || roleMut.isPending}
-                            value={u.role}
-                            onChange={(val) => roleMut.mutate({ id: u.id, role: val })}
-                            options={ROLES.map((r) => ({ value: r, label: r }))}
-                            placement="auto"
-                            size="sm"
-                            className="w-32"
-                          />
+                          {categoryTab === 'regular' ? (
+                            <span className="inline-flex items-center gap-1 rounded-md bg-slate-100 dark:bg-white/5 border border-slate-200 dark:border-white/10 px-2 py-0.5 text-[11px] font-mono font-medium text-slate-600 dark:text-slate-300">
+                              Community Member
+                            </span>
+                          ) : (
+                            <CustomSelect
+                              disabled={!canManageUsers || isSelf || roleMut.isPending}
+                              value={u.role}
+                              onChange={(val) => roleMut.mutate({ id: u.id, role: val })}
+                              options={
+                                categoryTab === 'staff'
+                                  ? [
+                                      ...STAFF_ROLES.map((r) => ({ value: r, label: r })),
+                                      { value: 'user', label: 'Demote to User' },
+                                    ]
+                                  : ROLES.map((r) => ({ value: r, label: r }))
+                              }
+                              placement="auto"
+                              size="sm"
+                              className="w-32"
+                            />
+                          )}
                         </td>
                         <td className="px-4 py-3">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setPermModalUser(u);
-                              setModalPerms(u.permissions);
-                            }}
-                            className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition ${
-                              u.has_custom_permissions
-                                ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300'
-                                : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-orange-500/40'
-                            }`}
-                          >
-                            <KeyRound className="h-3 w-3" />
-                            {u.permissions.length} {u.has_custom_permissions ? 'custom' : 'role'}
-                          </button>
+                          {categoryTab === 'regular' ? (
+                            <span
+                              className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-semibold border ${
+                                u.is_verified
+                                  ? 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/20'
+                                  : 'bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/20'
+                              }`}
+                            >
+                              <IconCheckCircle className="h-3 w-3" />
+                              {u.is_verified ? 'Verified Email' : 'Unverified'}
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={!canManageUsers}
+                              title={!canManageUsers ? 'Requires users:manage permission' : undefined}
+                              onClick={() => {
+                                setPermModalUser(u);
+                                setModalPerms(u.permissions);
+                              }}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-medium transition disabled:opacity-50 disabled:cursor-not-allowed ${
+                                u.has_custom_permissions
+                                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-600 dark:text-amber-300'
+                                  : 'border-slate-200 dark:border-white/10 text-slate-600 dark:text-slate-300 hover:border-orange-500/40'
+                              }`}
+                            >
+                              <IconKeyRound className="h-3 w-3" />
+                              {u.permissions.length} {u.has_custom_permissions ? 'custom' : 'role'}
+                            </button>
+                          )}
                         </td>
                         <td className="px-4 py-3 tabular-nums text-slate-500 dark:text-slate-400">
                           {u.watchlist_count} watchlist · {u.ratings_count} ratings
                         </td>
                         <td className="px-4 py-3">
-                          {u.is_active ? (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-500 px-2 py-0.5 font-semibold">
-                              <CheckCircle2 className="h-3 w-3" /> Active
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 text-rose-500 px-2 py-0.5 font-semibold">
-                              <Ban className="h-3 w-3" /> Suspended
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {u.is_active ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 text-emerald-500 px-2 py-0.5 font-semibold">
+                                <IconCheckCircle className="h-3 w-3" /> Active
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-rose-500/10 text-rose-500 px-2 py-0.5 font-semibold">
+                                <IconBan className="h-3 w-3" /> Suspended
+                              </span>
+                            )}
+                            {u.is_two_factor_enabled && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 px-2 py-0.5 text-[10px] font-semibold"
+                                title="Two-factor authentication is active on this account"
+                              >
+                                <IconShield className="h-2.5 w-2.5" /> 2FA
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center justify-end gap-1.5">
+                            {canManageUsers && u.is_two_factor_enabled && (
+                              <button
+                                type="button"
+                                disabled={reset2faMut.isPending}
+                                onClick={async () => {
+                                  const ok = await confirm({
+                                    title: `Reset 2FA for "${u.username}"?`,
+                                    message:
+                                      'This will remove all multi-factor authentication restrictions and allow direct password login.',
+                                    confirmLabel: 'Reset 2FA',
+                                    variant: 'warning',
+                                  });
+                                  if (ok) {
+                                    reset2faMut.mutate(u.id);
+                                  }
+                                }}
+                                className="rounded-lg border border-orange-500/30 bg-orange-500/10 hover:bg-orange-500/20 text-orange-600 dark:text-orange-400 px-2.5 py-1 text-xs font-medium transition cursor-pointer"
+                                title="Reset 2-Step Verification"
+                              >
+                                Reset 2FA
+                              </button>
+                            )}
                             <button
-                              disabled={isSelf || statusMut.isPending}
+                              disabled={!canManageUsers || isSelf || statusMut.isPending}
                               onClick={() => statusMut.mutate({ id: u.id, is_active: !u.is_active })}
-                              className={`rounded-lg border px-2.5 py-1 font-medium disabled:opacity-40 transition ${
+                              className={`rounded-lg border px-2.5 py-1 font-medium disabled:opacity-40 transition cursor-pointer ${
                                 u.is_active
                                   ? 'border-rose-500/30 text-rose-500 hover:bg-rose-500/10'
                                   : 'border-emerald-500/30 text-emerald-500 hover:bg-emerald-500/10'
@@ -416,27 +608,15 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
               </table>
             </div>
             {usersQuery.data && (
-              <div className="border-t border-slate-200 dark:border-white/10 px-4 py-2.5 flex items-center justify-between text-xs text-slate-400">
-                <span>
-                  Page {usersQuery.data.page} of {usersQuery.data.total_pages} ({usersQuery.data.total} users)
-                </span>
-                <div className="flex gap-1.5">
-                  <button
-                    disabled={userPage <= 1}
-                    onClick={() => setUserPage((p) => p - 1)}
-                    className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40"
-                  >
-                    Prev
-                  </button>
-                  <button
-                    disabled={userPage >= usersQuery.data.total_pages}
-                    onClick={() => setUserPage((p) => p + 1)}
-                    className="rounded border border-slate-200 dark:border-white/10 px-2.5 py-1 disabled:opacity-40"
-                  >
-                    Next
-                  </button>
-                </div>
-              </div>
+              <AppPagination
+                page={usersQuery.data.page}
+                totalPages={usersQuery.data.total_pages}
+                totalItems={usersQuery.data.total}
+                itemLabel="users"
+                isUpdating={usersQuery.isFetching}
+                onPageChange={(next) => setUserPage(next)}
+                className="shrink-0 sticky bottom-0 z-10 px-4 py-2.5"
+              />
             )}
           </div>
         </div>
@@ -444,19 +624,21 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
       {/* Create User + Permissions Modal */}
       {createOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-5 py-3.5">
+          <div className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-5 py-3.5">
               <div className="flex items-center gap-2 font-bold text-sm">
-                <UserPlus className="h-4 w-4 text-orange-500" />
+                <IconUserPlus className="h-4 w-4 text-orange-500" />
                 Create User &amp; Assign Permissions
               </div>
-              <button
+              <AppButton
                 type="button"
+                variant="icon"
+                size="sm"
                 onClick={() => setCreateOpen(false)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5"
+                aria-label="Close create user dialog"
               >
-                <X className="h-4 w-4" />
-              </button>
+                <IconX className="h-4 w-4" />
+              </AppButton>
             </div>
 
             <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
@@ -489,13 +671,15 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                       className="flex-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3 py-2 font-mono outline-none focus:border-orange-500"
                     />
                     <Tooltip content="Generate random strong password" side="top">
-                      <button
+                      <AppButton
                         type="button"
+                        variant="secondary"
+                        size="sm"
                         onClick={() => setNewPassword(generateStrongPassword())}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-2.5 py-2 hover:bg-slate-50 dark:hover:bg-white/5 cursor-pointer"
+                        aria-label="Generate random strong password"
                       >
-                        <RefreshCw className="h-3.5 w-3.5 text-orange-500" />
-                      </button>
+                        <IconRefresh className="h-3.5 w-3.5 text-orange-500" />
+                      </AppButton>
                     </Tooltip>
                   </div>
                 </div>
@@ -572,7 +756,7 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
                 onClick={() => createUserMut.mutate()}
                 className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 px-4 py-1.5 font-semibold text-white"
               >
-                <Check className="h-3.5 w-3.5" />
+                <IconCheck className="h-3.5 w-3.5" />
                 {createUserMut.isPending ? 'Creating...' : 'Create Account'}
               </button>
             </div>
@@ -583,24 +767,26 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
       {/* Edit Existing User Permissions Modal */}
       {permModalUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
-          <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] shadow-2xl overflow-hidden">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-5 py-3.5">
+          <div className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-5 py-3.5">
               <div>
                 <div className="font-bold text-sm flex items-center gap-2">
-                  <KeyRound className="h-4 w-4 text-orange-500" />
+                  <IconKeyRound className="h-4 w-4 text-orange-500" />
                   Permissions for {permModalUser.username}
                 </div>
                 <div className="text-[11px] text-slate-400">
                   Role: {permModalUser.role} · {permModalUser.email}
                 </div>
               </div>
-              <button
+              <AppButton
                 type="button"
+                variant="icon"
+                size="sm"
                 onClick={() => setPermModalUser(null)}
-                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5"
+                aria-label="Close permissions dialog"
               >
-                <X className="h-4 w-4" />
-              </button>
+                <IconX className="h-4 w-4" />
+              </AppButton>
             </div>
 
             <div className="p-5 text-xs">
@@ -621,25 +807,27 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({ currentUserI
               />
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-slate-200 dark:border-white/10 px-5 py-3 text-xs">
-              <button
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200/80 dark:border-white/10 px-5 py-3 text-xs">
+              <AppButton
                 type="button"
+                variant="secondary"
+                size="sm"
                 onClick={() => setPermModalUser(null)}
-                className="rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 font-medium"
               >
                 Cancel
-              </button>
-              <button
+              </AppButton>
+              <AppButton
                 type="button"
+                size="sm"
                 disabled={permModalUser.role === 'super_admin' || savePermsMut.isPending}
                 onClick={() =>
                   savePermsMut.mutate({ userId: permModalUser.id, permissions: modalPerms })
                 }
-                className="inline-flex items-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-50 px-4 py-1.5 font-semibold text-white"
+                isLoading={savePermsMut.isPending}
+                leftIcon={!savePermsMut.isPending ? <IconCheck className="h-3.5 w-3.5" /> : undefined}
               >
-                <Check className="h-3.5 w-3.5" />
                 {savePermsMut.isPending ? 'Saving...' : 'Save Permissions'}
-              </button>
+              </AppButton>
             </div>
           </div>
         </div>

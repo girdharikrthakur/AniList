@@ -4,6 +4,11 @@ import pytest_asyncio
 
 # Configure isolated test database BEFORE app initialization
 TEST_DB_PATH = Path(__file__).resolve().parent / "test_anitrack.db"
+if TEST_DB_PATH.exists():
+    try:
+        TEST_DB_PATH.unlink(missing_ok=True)
+    except Exception:
+        pass
 TEST_DB_URL = f"sqlite+aiosqlite:///{TEST_DB_PATH.as_posix()}"
 
 os.environ["DATABASE_URL"] = TEST_DB_URL
@@ -56,8 +61,9 @@ fastapi_app.dependency_overrides[get_read_db] = _override_get_db
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def setup_test_database():
-    """Ensure all database tables exist in the isolated test database."""
+    """Ensure all database tables exist cleanly in the isolated test database."""
     async with test_engine.begin() as conn:
+        await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
     await ensure_schema_columns()
     yield
@@ -71,6 +77,27 @@ async def setup_test_database():
 
 @pytest_asyncio.fixture(autouse=True)
 def reset_rate_limit_windows():
-    """Keep per-test IP rate-limit windows isolated across test functions."""
-    cache_service.clear_local_rate_limits()
+    """Keep per-test IP rate-limit windows, circuit breakers, and upstream limiters isolated across test functions."""
+    from app.services.sync.http_pool import http_pool
+    from app.services.sync.request_manager import upstream_request_manager
+
+    def _reset_sync_state() -> None:
+        cache_service.clear_local_rate_limits()
+        for breaker in http_pool._breakers.values():
+            breaker.record_success()
+        for limiter in upstream_request_manager._limiters.values():
+            limiter.paused_until = 0.0
+            limiter.tokens = limiter.capacity
+        for q in upstream_request_manager._queues.values():
+            while not q.empty():
+                try:
+                    item = q.get_nowait()
+                    if hasattr(item, "future") and not item.future.done():
+                        item.future.cancel()
+                    q.task_done()
+                except Exception:
+                    break
+
+    _reset_sync_state()
     yield
+    _reset_sync_state()

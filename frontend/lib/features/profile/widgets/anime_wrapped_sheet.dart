@@ -2,7 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/watchlist/models/watchlist_model.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
@@ -83,7 +85,7 @@ PRIMARY PLATFORM:  $preferredDevice
       error: (e, _) => Padding(
         padding: const EdgeInsets.all(20),
         child: Center(
-          child: Text('Unable to load lifetime insights: $e'),
+          child: Text(AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'lifetime insights')),
         ),
       ),
       data: (insights) {
@@ -227,7 +229,7 @@ PRIMARY PLATFORM:  $preferredDevice
                       value: '${stats.daysWatched.toStringAsFixed(1)}d',
                       subvalue: '${stats.hoursWatched.toStringAsFixed(0)} hours',
                       icon: Symbols.schedule,
-                      color: Colors.cyan,
+                      color: AppColors.adaptAccent(context, Colors.cyan),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -238,7 +240,7 @@ PRIMARY PLATFORM:  $preferredDevice
                       value: '${stats.totalEpisodes}',
                       subvalue: '${stats.totalAnime} titles',
                       icon: Symbols.movie,
-                      color: Colors.green,
+                      color: AppColors.adaptAccent(context, Colors.green),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -249,7 +251,7 @@ PRIMARY PLATFORM:  $preferredDevice
                       value: stats.meanScore != null ? stats.meanScore!.toStringAsFixed(1) : '—',
                       subvalue: 'out of 10.0',
                       icon: Symbols.leaderboard,
-                      color: Colors.amber,
+                      color: AppColors.adaptAccent(context, Colors.amber),
                     ),
                   ),
                 ],
@@ -421,10 +423,7 @@ PRIMARY PLATFORM:  $preferredDevice
                     Container(
                       width: double.infinity,
                       padding: const EdgeInsets.all(10),
-                      decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.25),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
+                      decoration: AppSurfaces.panelDecoration(context, radius: 8),
                       child: Text(
                         '${stats.totalEpisodes} episodes • ${stats.daysWatched.toStringAsFixed(1)}d watched • Top: $topGenreName • Peak: $peakWindow',
                         style: TextStyle(
@@ -458,13 +457,7 @@ PRIMARY PLATFORM:  $preferredDevice
     final cs = theme.colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: cs.outlineVariant.withValues(alpha: 0.25),
-        ),
-      ),
+      decoration: AppSurfaces.panelDecoration(context, radius: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [

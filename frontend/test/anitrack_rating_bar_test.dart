@@ -23,7 +23,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Rate this anime'), findsOneWidget);
-    expect(find.text('Tap a star to rate 1 to 10'), findsOneWidget);
+    expect(find.text('Tap a score to rate 1 to 10'), findsOneWidget);
     expect(find.text('AniTrack'), findsOneWidget);
   });
 

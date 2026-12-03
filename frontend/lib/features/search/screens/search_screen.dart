@@ -1,17 +1,22 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/anime_l10n_mapper.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/features/discover/screens/category_screen.dart';
 import 'package:anitrack/features/search/providers/search_provider.dart';
+import 'package:anitrack/l10n/generated/app_localizations.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/anime_card.dart';
 import 'package:anitrack/shared/widgets/anime_grid_delegate.dart';
@@ -28,6 +33,7 @@ class SearchScreen extends ConsumerStatefulWidget {
 
 class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _searchController = TextEditingController();
+  final FocusNode _searchFocusNode = FocusNode();
   late final ScrollController _scrollController;
 
   static final Map<String, ({IconData icon, Color color})> _genreVisuals = {
@@ -57,13 +63,76 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   static const List<String> _formats = ['TV', 'MOVIE', 'OVA', 'ONA', 'SPECIAL'];
   static const List<String> _statuses = ['RELEASING', 'FINISHED', 'NOT_YET_RELEASED'];
   static const List<String> _seasons = ['WINTER', 'SPRING', 'SUMMER', 'FALL'];
-  static const List<({String label, String value, IconData icon})> _sortOptions = [
-    (label: 'Popularity', value: 'popularity', icon: Symbols.trending_up),
-    (label: 'Highest Score', value: 'score', icon: Symbols.leaderboard),
-    (label: 'Trending', value: 'trending', icon: Symbols.bolt),
-    (label: 'Release Year', value: 'year', icon: Symbols.calendar_month),
-    (label: 'Title (A-Z)', value: 'title', icon: Symbols.sort_by_alpha),
+  static const List<String> _audioLanguages = ['Hindi', 'Tamil', 'Telugu', 'English', 'Japanese'];
+  static const List<String> _platforms = [
+    'Crunchyroll',
+    'Muse Asia',
+    'Ani-One',
+    'Netflix',
+    'Amazon Prime Video',
   ];
+  static const List<String> _excludeTagCandidates = [
+    'Harem',
+    'Male Harem',
+    'Female Harem',
+    'Love Triangle',
+    'Gore',
+    'Tragedy',
+    'Isekai',
+    'Ecchi',
+  ];
+
+  static final List<({String label, IconData icon, SearchFilter filter})> _tropePresets = [
+    (
+      label: 'Kingdom Building',
+      icon: Symbols.castle,
+      filter: const SearchFilter(
+        includeTags: ['Politics', 'Economics', 'Military'],
+        tagMode: 'or',
+      ),
+    ),
+    (
+      label: 'Slow Life / Farming',
+      icon: Symbols.eco,
+      filter: const SearchFilter(
+        genres: ['Slice of Life'],
+        includeTags: ['Agriculture', 'Iyashikei', 'Rural'],
+        tagMode: 'or',
+      ),
+    ),
+    (
+      label: 'Single Romance / No Harem',
+      icon: Symbols.favorite,
+      filter: const SearchFilter(
+        genres: ['Romance'],
+        excludeTags: ['Harem', 'Male Harem', 'Female Harem', 'Love Triangle'],
+      ),
+    ),
+    (
+      label: 'Hidden OP Protagonist',
+      icon: Symbols.bolt,
+      filter: const SearchFilter(
+        includeTags: ['Secret Identity', 'Anti-Hero', 'Super Power'],
+        tagMode: 'or',
+      ),
+    ),
+  ];
+
+  String _sortLabel(AppLocalizations l10n, String value) => switch (value) {
+        'score' => l10n.searchSortScore,
+        'trending' => l10n.searchSortTrending,
+        'year' => l10n.searchSortYear,
+        'title' => l10n.searchSortTitle,
+        _ => l10n.searchSortPopularity,
+      };
+
+  List<({String label, String value, IconData icon})> _buildSortOptions(AppLocalizations l10n) => [
+        (label: l10n.searchSortPopularity, value: 'popularity', icon: Symbols.trending_up),
+        (label: l10n.searchSortScore, value: 'score', icon: Symbols.leaderboard),
+        (label: l10n.searchSortTrending, value: 'trending', icon: Symbols.bolt),
+        (label: l10n.searchSortYear, value: 'year', icon: Symbols.calendar_month),
+        (label: l10n.searchSortTitle, value: 'title', icon: Symbols.sort_by_alpha),
+      ];
 
   @override
   void initState() {
@@ -91,24 +160,42 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   void dispose() {
     _scrollController.removeListener(_onScroll);
     _scrollController.dispose();
+    _searchFocusNode.dispose();
     _searchController.dispose();
     super.dispose();
   }
 
   void _onSelectQuery(String query) {
-    _searchController.text = query;
+    final normalized = SearchNotifier.normalizeQuery(query);
+    _searchController.text = normalized;
     _searchController.selection = TextSelection.fromPosition(
-      TextPosition(offset: query.length),
+      TextPosition(offset: normalized.length),
     );
-    ref.read(searchProvider.notifier).onQueryChanged(query);
+    ref.read(searchProvider.notifier).onQueryChanged(normalized);
     setState(() {});
   }
 
   void _onSelectTag(String tag) {
     final current = ref.read(searchProvider.notifier).currentFilter;
-    ref.read(searchProvider.notifier).updateFilter(
-      current.copyWith(tag: current.tag == tag ? null : tag, clearTag: current.tag == tag),
+    final next = List<String>.from(
+      current.includeTags ?? (current.tag != null ? [current.tag!] : const <String>[]),
     );
+    if (next.contains(tag)) {
+      next.remove(tag);
+    } else {
+      next.add(tag);
+    }
+    ref.read(searchProvider.notifier).updateFilter(
+      current.copyWith(
+        clearTag: true,
+        includeTags: next.isNotEmpty ? next : null,
+        clearIncludeTags: next.isEmpty,
+      ),
+    );
+  }
+
+  void _applyTropePreset(SearchFilter presetFilter) {
+    ref.read(searchProvider.notifier).updateFilter(presetFilter);
   }
 
   void _showFilterModal() {
@@ -123,7 +210,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         : (ref.read(availableTagsProvider).valueOrNull?.map((e) => e.tag).toList() ??
             const <String>[]);
     final selectedGenres = Set<String>.from(currentFilter.genres ?? (currentFilter.genre != null ? [currentFilter.genre!] : []));
-    String? selectedTag = currentFilter.tag;
+    final selectedIncludeTags = Set<String>.from(
+      currentFilter.includeTags ?? (currentFilter.tag != null ? [currentFilter.tag!] : const <String>[]),
+    );
+    final selectedExcludeTags = Set<String>.from(currentFilter.excludeTags ?? const <String>[]);
+    String selectedTagMode = currentFilter.tagMode ?? 'and';
+    final selectedAudioLanguages = Set<String>.from(currentFilter.audioLanguages ?? const <String>[]);
+    final selectedPlatforms = Set<String>.from(currentFilter.platforms ?? const <String>[]);
     String? selectedFormat = currentFilter.format;
     String? selectedStatus = currentFilter.status;
     String? selectedSeason = currentFilter.season;
@@ -131,8 +224,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     double? selectedMinScore = currentFilter.minScore;
 
     Widget buildFilterContent(BuildContext context, StateSetter setModalState, {ScrollController? scrollController}) {
+      final l10n = context.l10n;
       final theme = Theme.of(context);
       final colorScheme = theme.colorScheme;
+      final sortOptions = _buildSortOptions(l10n);
 
       return ListView(
         controller: scrollController,
@@ -147,18 +242,22 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   Icon(Symbols.tune, size: 20, color: colorScheme.primary),
                   const SizedBox(width: 8),
                   Text(
-                    'Filter & Sort Anime',
+                    l10n.searchFilterModalTitle,
                     style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                   ),
                 ],
               ),
               AniButton.ghost(
                 size: AniButtonSize.small,
-                label: 'Reset All',
+                label: l10n.searchResetAll,
                 onPressed: () {
                   setModalState(() {
                     selectedGenres.clear();
-                    selectedTag = null;
+                    selectedIncludeTags.clear();
+                    selectedExcludeTags.clear();
+                    selectedTagMode = 'and';
+                    selectedAudioLanguages.clear();
+                    selectedPlatforms.clear();
                     selectedFormat = null;
                     selectedStatus = null;
                     selectedSeason = null;
@@ -172,12 +271,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           const SizedBox(height: 16),
 
           // 1. Sort Order
-          Text('Sort Order', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          Text(l10n.searchSortOrder, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
-            children: _sortOptions.map((opt) {
+            children: sortOptions.map((opt) {
               final isSel = selectedSort == opt.value;
               return AniFilterChip(
                 isSelected: isSel,
@@ -193,10 +292,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Genres', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+              Text(l10n.searchGenresLabel, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
               if (selectedGenres.isNotEmpty)
                 Text(
-                  '${selectedGenres.length} selected',
+                  l10n.searchSelectedCount(selectedGenres.length),
                   style: TextStyle(fontSize: 11, color: colorScheme.primary, fontWeight: FontWeight.bold),
                 ),
             ],
@@ -209,7 +308,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               final style = _genreStyle(genreName, colorScheme.primary);
               final isSel = selectedGenres.contains(genreName);
               return AniFilterChip(
-                label: genreName,
+                label: AnimeL10nMapper.genre(l10n, genreName),
                 icon: style.icon,
                 isSelected: isSel,
                 onTap: () {
@@ -226,16 +325,27 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           ),
           const SizedBox(height: 20),
 
-          // 3. Tropes & Tags
+          // 3. Tropes & Tags (Multi-Tag Include / Exclude)
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text('Tropes & Tags', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
-              if (selectedTag != null)
-                Text(
-                  selectedTag!,
-                  style: TextStyle(fontSize: 11, color: colorScheme.primary, fontWeight: FontWeight.bold),
-                ),
+              Text(l10n.searchTropesTagsLabel, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  AniFilterChip(
+                    isSelected: selectedTagMode == 'and',
+                    label: 'Match All',
+                    onTap: () => setModalState(() => selectedTagMode = 'and'),
+                  ),
+                  const SizedBox(width: 6),
+                  AniFilterChip(
+                    isSelected: selectedTagMode == 'or',
+                    label: 'Match Any',
+                    onTap: () => setModalState(() => selectedTagMode = 'or'),
+                  ),
+                ],
+              ),
             ],
           ),
           const SizedBox(height: 8),
@@ -243,19 +353,108 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             spacing: 8,
             runSpacing: 8,
             children: liveTags.map((tag) {
-              final isSel = selectedTag == tag;
+              final isSel = selectedIncludeTags.contains(tag);
               return AniFilterChip(
                 isSelected: isSel,
                 icon: Symbols.sell,
                 label: tag,
-                onSelected: (_) => setModalState(() => selectedTag = isSel ? null : tag),
+                onTap: () {
+                  setModalState(() {
+                    if (isSel) {
+                      selectedIncludeTags.remove(tag);
+                    } else {
+                      selectedIncludeTags.add(tag);
+                      selectedExcludeTags.remove(tag);
+                    }
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+
+          Text('Exclude Tropes', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: <String>{
+              ..._excludeTagCandidates,
+              ...selectedExcludeTags,
+            }.map((tag) {
+              final isExcluded = selectedExcludeTags.contains(tag);
+              return AniFilterChip(
+                isSelected: isExcluded,
+                icon: Symbols.block,
+                label: tag,
+                onTap: () {
+                  setModalState(() {
+                    if (isExcluded) {
+                      selectedExcludeTags.remove(tag);
+                    } else {
+                      selectedExcludeTags.add(tag);
+                      selectedIncludeTags.remove(tag);
+                    }
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 20),
+
+          // 3b. Audio Language & Watch Platform
+          Text('Audio Language', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _audioLanguages.map((lang) {
+              final isSel = selectedAudioLanguages.contains(lang);
+              return AniFilterChip(
+                isSelected: isSel,
+                icon: Symbols.record_voice_over,
+                label: lang,
+                onTap: () {
+                  setModalState(() {
+                    if (isSel) {
+                      selectedAudioLanguages.remove(lang);
+                    } else {
+                      selectedAudioLanguages.add(lang);
+                    }
+                  });
+                },
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 16),
+
+          Text('Watch Platform', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _platforms.map((platform) {
+              final isSel = selectedPlatforms.contains(platform);
+              return AniFilterChip(
+                isSelected: isSel,
+                icon: Symbols.live_tv,
+                label: platform,
+                onTap: () {
+                  setModalState(() {
+                    if (isSel) {
+                      selectedPlatforms.remove(platform);
+                    } else {
+                      selectedPlatforms.add(platform);
+                    }
+                  });
+                },
               );
             }).toList(),
           ),
           const SizedBox(height: 20),
 
           // 4. Format
-          Text('Format', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          Text(l10n.searchFormatLabel, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
@@ -263,7 +462,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             children: _formats.map((fmt) {
               final isSel = selectedFormat == fmt;
               return AniFilterChip(
-                label: fmt,
+                label: AnimeL10nMapper.format(l10n, fmt),
                 isSelected: isSel,
                 onTap: () => setModalState(() => selectedFormat = isSel ? null : fmt),
               );
@@ -272,7 +471,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           const SizedBox(height: 20),
 
           // 5. Airing Status
-          Text('Status', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          Text(l10n.searchStatusLabel, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
@@ -280,7 +479,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             children: _statuses.map((st) {
               final isSel = selectedStatus == st;
               return AniFilterChip(
-                label: st.replaceAll('_', ' '),
+                label: AnimeL10nMapper.airingStatus(l10n, st),
                 isSelected: isSel,
                 onTap: () => setModalState(() => selectedStatus = isSel ? null : st),
               );
@@ -289,7 +488,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           const SizedBox(height: 20),
 
           // 6. Season
-          Text('Season', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          Text(l10n.searchSeasonLabel, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
@@ -297,7 +496,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             children: _seasons.map((season) {
               final isSel = selectedSeason == season;
               return AniFilterChip(
-                label: season,
+                label: AnimeL10nMapper.season(l10n, season),
                 isSelected: isSel,
                 onTap: () => setModalState(() => selectedSeason = isSel ? null : season),
               );
@@ -306,13 +505,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           const SizedBox(height: 20),
 
           // 7. Minimum Score
-          Text('Minimum Score', style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
+          Text(l10n.searchMinScoreLabel, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 8),
           Wrap(
             spacing: 8,
             runSpacing: 8,
             children: [
-              (label: 'Any', value: null),
+              (label: l10n.searchScoreAny, value: null),
               (label: '60%+', value: 6.0),
               (label: '70%+', value: 7.0),
               (label: '80%+', value: 8.0),
@@ -331,13 +530,19 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           AniButton.primary(
             isFullWidth: true,
             icon: Symbols.check,
-            label: 'Apply Filters',
+            label: l10n.searchApplyFilters,
             onPressed: () {
               ref.read(searchProvider.notifier).updateFilter(
                 SearchFilter(
                   genres: selectedGenres.isNotEmpty ? selectedGenres.toList() : null,
                   genre: selectedGenres.length == 1 ? selectedGenres.first : null,
-                  tag: selectedTag,
+                  includeTags: selectedIncludeTags.isNotEmpty ? selectedIncludeTags.toList() : null,
+                  excludeTags: selectedExcludeTags.isNotEmpty ? selectedExcludeTags.toList() : null,
+                  tagMode: selectedIncludeTags.length > 1 ? selectedTagMode : null,
+                  audioLanguages: selectedAudioLanguages.isNotEmpty
+                      ? selectedAudioLanguages.toList()
+                      : null,
+                  platforms: selectedPlatforms.isNotEmpty ? selectedPlatforms.toList() : null,
                   format: selectedFormat,
                   status: selectedStatus,
                   season: selectedSeason,
@@ -352,13 +557,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       );
     }
 
+    final l10n = context.l10n;
     final isWide = MediaQuery.sizeOf(context).width >= AppBreakpoints.tablet;
 
     if (isWide) {
       AniDialog.show(
         context: context,
         icon: Symbols.tune,
-        title: 'Filter & Sort Anime',
+        title: l10n.searchFilterModalTitle,
         maxWidth: 520,
         child: StatefulBuilder(
           builder: (context, setModalState) {
@@ -373,7 +579,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       AniBottomSheet.show(
         context: context,
         icon: Symbols.tune,
-        title: 'Filter & Sort Anime',
+        title: l10n.searchFilterModalTitle,
         child: StatefulBuilder(
           builder: (context, setModalState) {
             return buildFilterContent(context, setModalState);
@@ -385,6 +591,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(searchFocusRequestProvider, (_, _) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) {
+          _searchFocusNode.requestFocus();
+        }
+      });
+    });
+
+    final l10n = context.l10n;
     final searchState = ref.watch(searchProvider);
     final hasFilters = ref.watch(searchProvider.notifier).currentFilter.hasFilters;
     final currentFilter = ref.watch(searchProvider.notifier).currentFilter;
@@ -403,6 +618,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
                   child: _SearchHeaderBar(
                     controller: _searchController,
+                    focusNode: _searchFocusNode,
                     hasFilters: hasFilters,
                     onQueryChanged: (val) {
                       ref.read(searchProvider.notifier).onQueryChanged(val);
@@ -452,8 +668,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   SearchSuccess(:final items, :final query, :final total, :final hasMore, :final isLoadingMore) => items.isEmpty
                       ? EmptyStateWidget(
                           icon: Symbols.search_off,
-                          title: 'No anime matches found',
-                          message: 'No results for "$query". Try adjusting filters or keywords.',
+                          title: l10n.searchNoMatchesTitle,
+                          message: l10n.searchNoMatchesMessage(query),
                         )
                       : LayoutBuilder(
                           builder: (context, constraints) {
@@ -473,8 +689,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                         Expanded(
                                           child: Text(
                                             query.isNotEmpty
-                                                ? 'Found $total results for "$query"'
-                                                : 'Showing $total filtered anime',
+                                                ? l10n.searchFoundResults(total, query)
+                                                : l10n.searchShowingFiltered(total),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: Theme.of(context).textTheme.bodySmall?.copyWith(
@@ -490,7 +706,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                               ref.read(searchProvider.notifier).updateFilter(const SearchFilter());
                                             },
                                             child: Text(
-                                              'Clear filters',
+                                              l10n.searchClearFilters,
                                               style: TextStyle(
                                                 color: colorScheme.primary,
                                                 fontSize: 11,
@@ -513,17 +729,25 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                     delegate: SliverChildBuilderDelegate(
                                       (context, index) {
                                         final anime = items[index];
-                                        return AnimeCard(
-                                          key: ValueKey<int>(anime.id),
-                                          anime: anime,
-                                          onTap: () {
-                                            ref.read(analyticsServiceProvider).trackSearchResultClick(
-                                                  query: query,
-                                                  animeId: anime.id,
-                                                  rank: index + 1,
-                                                );
-                                            context.push(AppRoutes.animeDetailRoute(anime.id), extra: anime);
-                                          },
+                                        final heroTag = 'search_${anime.id}';
+                                        return AniStaggeredItem(
+                                          index: index,
+                                          child: AnimeCard(
+                                            key: ValueKey<int>(anime.id),
+                                            anime: anime,
+                                            heroTag: heroTag,
+                                            onTap: () {
+                                              ref.read(analyticsServiceProvider).trackSearchResultClick(
+                                                    query: query,
+                                                    animeId: anime.id,
+                                                    rank: index + 1,
+                                                  );
+                                              context.push(
+                                                AppRoutes.animeDetailRoute(anime.id),
+                                                extra: {'anime': anime, 'heroTag': heroTag},
+                                              );
+                                            },
+                                          ),
                                         );
                                       },
                                       childCount: items.length,
@@ -557,7 +781,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                                 ),
                                                 const SizedBox(width: 10),
                                                 Text(
-                                                  'Loading more anime...',
+                                                  l10n.searchLoadingMore,
                                                   style: TextStyle(
                                                     fontSize: 12,
                                                     color: colorScheme.onSurfaceVariant,
@@ -567,7 +791,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                             )
                                           : (!hasMore && items.isNotEmpty
                                               ? Text(
-                                                  'All results loaded (${items.length} titles)',
+                                                  l10n.searchAllLoaded(items.length),
                                                   style: TextStyle(
                                                     fontSize: 11.5,
                                                     color: colorScheme.onSurfaceVariant,
@@ -594,6 +818,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Widget _buildActiveFilterRibbon(BuildContext context, SearchFilter currentFilter) {
+    final l10n = context.l10n;
     final colorScheme = Theme.of(context).colorScheme;
 
     final chips = <Widget>[];
@@ -603,7 +828,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       AniButton.ghost(
         size: AniButtonSize.small,
         icon: Symbols.close,
-        label: 'Clear All',
+        label: l10n.searchClearAll,
         customColor: colorScheme.error,
         onPressed: () => ref.read(searchProvider.notifier).updateFilter(const SearchFilter()),
       ),
@@ -616,7 +841,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         AniFilterChip(
           isSelected: true,
           icon: Symbols.category,
-          label: 'Genre: $g',
+          label: l10n.searchFilterPrefixGenre(AnimeL10nMapper.genre(l10n, g)),
           onDeleted: () {
             final next = List<String>.from(genres)..remove(g);
             ref.read(searchProvider.notifier).updateFilter(
@@ -632,16 +857,83 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       );
     }
 
-    // Tag
-    if (currentFilter.tag != null) {
+    // Include Tags (multi-tag) & Legacy Single Tag
+    final activeIncludeTags = currentFilter.includeTags ??
+        (currentFilter.tag != null ? [currentFilter.tag!] : const <String>[]);
+    for (final tag in activeIncludeTags) {
       chips.add(
         AniFilterChip(
           isSelected: true,
           icon: Symbols.sell,
-          label: 'Tag: ${currentFilter.tag}',
+          label: l10n.searchFilterPrefixTag(tag),
           onDeleted: () {
+            final next = List<String>.from(activeIncludeTags)..remove(tag);
             ref.read(searchProvider.notifier).updateFilter(
-              currentFilter.copyWith(clearTag: true),
+              currentFilter.copyWith(
+                clearTag: true,
+                includeTags: next.isNotEmpty ? next : null,
+                clearIncludeTags: next.isEmpty,
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    // Exclude Tags
+    for (final tag in currentFilter.excludeTags ?? const <String>[]) {
+      chips.add(
+        AniFilterChip(
+          isSelected: true,
+          icon: Symbols.block,
+          label: 'Exclude: $tag',
+          onDeleted: () {
+            final next = List<String>.from(currentFilter.excludeTags!)..remove(tag);
+            ref.read(searchProvider.notifier).updateFilter(
+              currentFilter.copyWith(
+                excludeTags: next.isNotEmpty ? next : null,
+                clearExcludeTags: next.isEmpty,
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    // Audio Languages
+    for (final lang in currentFilter.audioLanguages ?? const <String>[]) {
+      chips.add(
+        AniFilterChip(
+          isSelected: true,
+          icon: Symbols.record_voice_over,
+          label: 'Audio: $lang',
+          onDeleted: () {
+            final next = List<String>.from(currentFilter.audioLanguages!)..remove(lang);
+            ref.read(searchProvider.notifier).updateFilter(
+              currentFilter.copyWith(
+                audioLanguages: next.isNotEmpty ? next : null,
+                clearAudioLanguages: next.isEmpty,
+              ),
+            );
+          },
+        ),
+      );
+    }
+
+    // Platforms
+    for (final platform in currentFilter.platforms ?? const <String>[]) {
+      chips.add(
+        AniFilterChip(
+          isSelected: true,
+          icon: Symbols.live_tv,
+          label: 'Platform: $platform',
+          onDeleted: () {
+            final next = List<String>.from(currentFilter.platforms!)..remove(platform);
+            ref.read(searchProvider.notifier).updateFilter(
+              currentFilter.copyWith(
+                platforms: next.isNotEmpty ? next : null,
+                clearPlatforms: next.isEmpty,
+              ),
             );
           },
         ),
@@ -654,7 +946,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         AniFilterChip(
           isSelected: true,
           icon: Symbols.video_library,
-          label: 'Format: ${currentFilter.format}',
+          label: l10n.searchFilterPrefixFormat(AnimeL10nMapper.format(l10n, currentFilter.format)),
           onDeleted: () {
             ref.read(searchProvider.notifier).updateFilter(
               currentFilter.copyWith(clearFormat: true),
@@ -670,7 +962,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         AniFilterChip(
           isSelected: true,
           icon: Symbols.info,
-          label: 'Status: ${currentFilter.status!.replaceAll('_', ' ')}',
+          label: l10n.searchFilterPrefixStatus(AnimeL10nMapper.airingStatus(l10n, currentFilter.status)),
           onDeleted: () {
             ref.read(searchProvider.notifier).updateFilter(
               currentFilter.copyWith(clearStatus: true),
@@ -686,7 +978,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         AniFilterChip(
           isSelected: true,
           icon: Symbols.calendar_month,
-          label: 'Season: ${currentFilter.season}',
+          label: l10n.searchFilterPrefixSeason(AnimeL10nMapper.season(l10n, currentFilter.season)),
           onDeleted: () {
             ref.read(searchProvider.notifier).updateFilter(
               currentFilter.copyWith(clearSeason: true),
@@ -702,7 +994,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         AniFilterChip(
           isSelected: true,
           icon: Symbols.sort,
-          label: 'Sort: ${currentFilter.sort}',
+          label: l10n.searchFilterPrefixSort(_sortLabel(l10n, currentFilter.sort!)),
           onDeleted: () {
             ref.read(searchProvider.notifier).updateFilter(
               currentFilter.copyWith(clearSort: true),
@@ -718,7 +1010,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         AniFilterChip(
           isSelected: true,
           icon: Symbols.leaderboard,
-          label: 'Min: ${(currentFilter.minScore! * 10).toInt()}%',
+          label: l10n.searchFilterPrefixMin((currentFilter.minScore! * 10).toInt()),
           onDeleted: () {
             ref.read(searchProvider.notifier).updateFilter(
               currentFilter.copyWith(clearMinScore: true),
@@ -742,26 +1034,27 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Widget _buildQuickFilterRibbon(BuildContext context, SearchFilter currentFilter) {
+    final l10n = context.l10n;
     final quickChips = [
-      (label: 'All', isSelected: !currentFilter.hasFilters, onSelect: () {
+      (label: l10n.searchChipAll, isSelected: !currentFilter.hasFilters, onSelect: () {
         ref.read(searchProvider.notifier).updateFilter(const SearchFilter());
       }),
-      (label: 'TV Series', isSelected: currentFilter.format == 'TV', onSelect: () {
+      (label: l10n.searchChipTvSeries, isSelected: currentFilter.format == 'TV', onSelect: () {
         ref.read(searchProvider.notifier).updateFilter(
           currentFilter.copyWith(format: currentFilter.format == 'TV' ? null : 'TV', clearFormat: currentFilter.format == 'TV'),
         );
       }),
-      (label: 'Movies', isSelected: currentFilter.format == 'MOVIE', onSelect: () {
+      (label: l10n.searchChipMovies, isSelected: currentFilter.format == 'MOVIE', onSelect: () {
         ref.read(searchProvider.notifier).updateFilter(
           currentFilter.copyWith(format: currentFilter.format == 'MOVIE' ? null : 'MOVIE', clearFormat: currentFilter.format == 'MOVIE'),
         );
       }),
-      (label: 'Top Airing', isSelected: currentFilter.status == 'RELEASING', onSelect: () {
+      (label: l10n.searchChipTopAiring, isSelected: currentFilter.status == 'RELEASING', onSelect: () {
         ref.read(searchProvider.notifier).updateFilter(
           currentFilter.copyWith(status: currentFilter.status == 'RELEASING' ? null : 'RELEASING', clearStatus: currentFilter.status == 'RELEASING'),
         );
       }),
-      (label: 'Completed', isSelected: currentFilter.status == 'FINISHED', onSelect: () {
+      (label: l10n.searchChipCompleted, isSelected: currentFilter.status == 'FINISHED', onSelect: () {
         ref.read(searchProvider.notifier).updateFilter(
           currentFilter.copyWith(status: currentFilter.status == 'FINISHED' ? null : 'FINISHED', clearStatus: currentFilter.status == 'FINISHED'),
         );
@@ -789,6 +1082,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   }
 
   Widget _buildIdleDiscoveryHub(BuildContext context, List<String> recentSearches) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final trendingAsync = ref.watch(trendingAnimeProvider);
@@ -825,7 +1119,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          'Recent Searches',
+                          l10n.searchRecentSearches,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
@@ -837,21 +1131,33 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 const SizedBox(width: 8),
                 AniButton.ghost(
                   size: AniButtonSize.small,
-                  label: 'Clear All',
+                  label: l10n.searchClearAll,
                   onPressed: () => ref.read(recentSearchesProvider.notifier).clearAll(),
                 ),
               ],
             ),
             const SizedBox(height: 6),
+            // Recent search history chips (UI-DEF-13: Swipe-to-dismiss support)
             Wrap(
               spacing: 8,
               runSpacing: 8,
               children: recentSearches.map((term) {
-                return AniFilterChip(
-                  icon: Symbols.search,
-                  label: term,
-                  onTap: () => _onSelectQuery(term),
-                  onDeleted: () => ref.read(recentSearchesProvider.notifier).removeSearch(term),
+                return Dismissible(
+                  key: ValueKey('recent_$term'),
+                  direction: DismissDirection.up,
+                  onDismissed: (_) {
+                    HapticFeedback.lightImpact();
+                    ref.read(recentSearchesProvider.notifier).removeSearch(term);
+                  },
+                  child: AniFilterChip(
+                    icon: Symbols.search,
+                    label: term,
+                    onTap: () => _onSelectQuery(term),
+                    onDeleted: () {
+                      HapticFeedback.lightImpact();
+                      ref.read(recentSearchesProvider.notifier).removeSearch(term);
+                    },
+                  ),
                 );
               }).toList(),
             ),
@@ -866,7 +1172,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    'Trending Searches',
+                    l10n.searchTrendingSearches,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
@@ -902,7 +1208,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       const SizedBox(width: 6),
                       Flexible(
                         child: Text(
-                          'Explore by Genre',
+                          l10n.searchExploreByGenre,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
                           style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
@@ -913,7 +1219,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  '${genreNames.length} Categories',
+                  l10n.searchCategoriesCount(genreNames.length),
                   style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
                 ),
               ],
@@ -942,16 +1248,17 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   itemCount: genreNames.length,
                   itemBuilder: (context, index) {
                     final genreName = genreNames[index];
+                    final localizedGenre = AnimeL10nMapper.genre(l10n, genreName);
                     final style = _genreStyle(genreName, colorScheme.primary);
                     return _GenreExploreTile(
-                      name: genreName,
+                      name: localizedGenre,
                       icon: style.icon,
-                      color: style.color,
+                      color: AppColors.adaptAccent(context, style.color),
                       onTap: () {
                         context.push(
                           AppRoutes.category,
                           extra: CategoryArgs(
-                            title: '$genreName Anime',
+                            title: localizedGenre,
                             icon: style.icon,
                             categoryType: 'genre',
                             genre: genreName,
@@ -966,6 +1273,35 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             const SizedBox(height: 28),
           ],
 
+          // 3b. Quick Micro-Trope Presets
+          Row(
+            children: [
+              Icon(Symbols.auto_awesome, size: 18, color: colorScheme.primary),
+              const SizedBox(width: 6),
+              Flexible(
+                child: Text(
+                  'Micro-Trope Presets',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            children: _tropePresets.map((preset) {
+              return AniFilterChip(
+                icon: preset.icon,
+                label: preset.label,
+                onTap: () => _applyTropePreset(preset.filter),
+              );
+            }).toList(),
+          ),
+          const SizedBox(height: 24),
+
           // 4. Explore by Popular Tropes & Tags Cloud
           if (popularTags.isNotEmpty) ...[
             Row(
@@ -974,7 +1310,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 const SizedBox(width: 6),
                 Flexible(
                   child: Text(
-                    'Explore by Trope & Tag',
+                    l10n.searchExploreByTropeTag,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
@@ -1008,7 +1344,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     const SizedBox(width: 6),
                     Flexible(
                       child: Text(
-                        'Popular Right Now',
+                        l10n.searchPopularRightNow,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
@@ -1022,15 +1358,15 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                 onTap: () {
                   context.push(
                     AppRoutes.category,
-                    extra: const CategoryArgs(
-                      title: 'Trending Anime',
+                    extra: CategoryArgs(
+                      title: l10n.discoverTrendingAnime,
                       icon: Symbols.trending_up,
                       categoryType: 'trending',
                     ),
                   );
                 },
                 child: Text(
-                  'See All',
+                  l10n.discoverSeeAll,
                   style: TextStyle(
                     color: colorScheme.primary,
                     fontSize: 11.5,
@@ -1065,11 +1401,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       final anime = animeList[index];
                       return SizedBox(
                         width: railCardWidth,
-                        child: AnimeCard(
-                          anime: anime,
-                          onTap: () {
-                            context.push(AppRoutes.animeDetailRoute(anime.id), extra: anime);
-                          },
+                        child: AniStaggeredItem(
+                          index: index,
+                          child: AnimeCard(
+                            anime: anime,
+                            onTap: () {
+                              context.push(AppRoutes.animeDetailRoute(anime.id), extra: anime);
+                            },
+                          ),
                         ),
                       );
                     },
@@ -1099,6 +1438,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
 class _SearchHeaderBar extends StatefulWidget {
   final TextEditingController controller;
+  final FocusNode? focusNode;
   final bool hasFilters;
   final ValueChanged<String> onQueryChanged;
   final VoidCallback onClear;
@@ -1106,6 +1446,7 @@ class _SearchHeaderBar extends StatefulWidget {
 
   const _SearchHeaderBar({
     required this.controller,
+    this.focusNode,
     required this.hasFilters,
     required this.onQueryChanged,
     required this.onClear,
@@ -1117,20 +1458,25 @@ class _SearchHeaderBar extends StatefulWidget {
 }
 
 class _SearchHeaderBarState extends State<_SearchHeaderBar> {
-  final FocusNode _focusNode = FocusNode();
+  FocusNode? _ownedFocusNode;
   bool _focused = false;
+
+  FocusNode get _effectiveFocusNode => widget.focusNode ?? (_ownedFocusNode ??= FocusNode());
+
+  void _handleFocusChange() {
+    if (mounted) setState(() => _focused = _effectiveFocusNode.hasFocus);
+  }
 
   @override
   void initState() {
     super.initState();
-    _focusNode.addListener(() {
-      if (mounted) setState(() => _focused = _focusNode.hasFocus);
-    });
+    _effectiveFocusNode.addListener(_handleFocusChange);
   }
 
   @override
   void dispose() {
-    _focusNode.dispose();
+    _effectiveFocusNode.removeListener(_handleFocusChange);
+    _ownedFocusNode?.dispose();
     super.dispose();
   }
 
@@ -1143,24 +1489,14 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 180),
-      height: 50,
-      decoration: BoxDecoration(
-        color: isDark ? cs.surfaceContainerHigh.withValues(alpha: 0.72) : Colors.white,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(
-          color: _focused
-              ? cs.primary
-              : (isDark ? Colors.white.withValues(alpha: 0.10) : cs.outlineVariant),
-          width: _focused ? 1.5 : 1,
-        ),
-        boxShadow: [
-          if (!isDark)
-            BoxShadow(
-              color: Colors.black.withValues(alpha: _focused ? 0.08 : 0.04),
-              blurRadius: _focused ? 14 : 8,
-              offset: const Offset(0, 2),
-            ),
-        ],
+      height: AppDimensions.controlLg + 2,
+      decoration: AppSurfaces.cardDecoration(
+        context,
+        radius: AppRadius.card,
+        tier: GlassSurfaceTier.primary,
+        borderColor: _focused
+            ? cs.primary
+            : AppSurfaces.borderColor(context, tier: GlassSurfaceTier.primary),
       ),
       child: Row(
         children: [
@@ -1174,11 +1510,14 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
           Expanded(
             child: TextField(
               controller: widget.controller,
-              focusNode: _focusNode,
+              focusNode: _effectiveFocusNode,
               onChanged: widget.onQueryChanged,
+              inputFormatters: [
+                LengthLimitingTextInputFormatter(SearchNotifier.maxQueryLength),
+              ],
               style: theme.textTheme.bodyLarge?.copyWith(fontSize: 13.5),
               decoration: InputDecoration(
-                hintText: 'Search anime by title, tag, genre...',
+                hintText: context.l10n.searchInputHint,
                 hintStyle: theme.textTheme.bodyMedium?.copyWith(
                   color: cs.onSurfaceVariant.withValues(alpha: 0.75),
                   fontSize: 13.5,
@@ -1194,7 +1533,7 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
           ),
           if (widget.controller.text.isNotEmpty)
             IconButton(
-              tooltip: 'Clear search',
+              tooltip: context.l10n.searchClearTooltip,
               icon: Icon(Symbols.close, size: 18, color: cs.onSurfaceVariant),
               onPressed: widget.onClear,
             ),
@@ -1210,7 +1549,8 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
               borderRadius: BorderRadius.circular(10),
               onTap: widget.onOpenFilters,
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 7),
+                height: AppDimensions.controlSm,
+                padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md),
                 decoration: BoxDecoration(
                   color: widget.hasFilters
                       ? cs.primary.withValues(alpha: 0.12)
@@ -1228,7 +1568,9 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
                     if (isWide) ...[
                       const SizedBox(width: 6),
                       Text(
-                        widget.hasFilters ? 'Filtered' : 'Filters',
+                        widget.hasFilters
+                            ? context.l10n.searchFilteredLabel
+                            : context.l10n.searchFiltersLabel,
                         style: theme.textTheme.labelMedium?.copyWith(
                           fontWeight: FontWeight.w600,
                           color: widget.hasFilters ? cs.primary : cs.onSurface,

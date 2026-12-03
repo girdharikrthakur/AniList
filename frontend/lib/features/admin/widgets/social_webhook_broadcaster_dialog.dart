@@ -1,14 +1,67 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:google_fonts/google_fonts.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+
+/// Custom [TextEditingController] that formats JSON syntax tokens with theme syntax colors (UI-DEF-15).
+class JsonSyntaxHighlightingTextController extends TextEditingController {
+  JsonSyntaxHighlightingTextController({super.text});
+
+  @override
+  TextSpan buildTextSpan({
+    required BuildContext context,
+    TextStyle? style,
+    required bool withComposing,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final text = value.text;
+
+    final spans = <TextSpan>[];
+    final tokenRegex = RegExp(
+      r'("(?:\\.|[^"\\])*")|(\b(?:true|false|null)\b)|(-?\d+(?:\.\d+)?)|([{}[\],:])|([^"{\[\]\s:,]+)',
+    );
+
+    int lastIndex = 0;
+    for (final match in tokenRegex.allMatches(text)) {
+      if (match.start > lastIndex) {
+        spans.add(TextSpan(text: text.substring(lastIndex, match.start), style: style));
+      }
+      final str = match.group(0)!;
+      TextStyle tokenStyle = style ?? const TextStyle();
+      if (match.group(1) != null) {
+        if (match.end < text.length && text.substring(match.end).trimLeft().startsWith(':')) {
+          tokenStyle = tokenStyle.copyWith(color: colorScheme.primary, fontWeight: FontWeight.w600);
+        } else {
+          tokenStyle = tokenStyle.copyWith(color: const Color(0xFF10B981));
+        }
+      } else if (match.group(2) != null) {
+        tokenStyle = tokenStyle.copyWith(color: const Color(0xFFF59E0B), fontWeight: FontWeight.bold);
+      } else if (match.group(3) != null) {
+        tokenStyle = tokenStyle.copyWith(color: const Color(0xFF3B82F6));
+      } else if (match.group(4) != null) {
+        tokenStyle = tokenStyle.copyWith(color: colorScheme.onSurfaceVariant.withValues(alpha: 0.8), fontWeight: FontWeight.bold);
+      }
+      spans.add(TextSpan(text: str, style: tokenStyle));
+      lastIndex = match.end;
+    }
+    if (lastIndex < text.length) {
+      spans.add(TextSpan(text: text.substring(lastIndex), style: style));
+    }
+
+    return TextSpan(style: style, children: spans);
+  }
+}
 
 class SocialWebhookBroadcasterDialog extends ConsumerStatefulWidget {
   const SocialWebhookBroadcasterDialog({super.key});
 
   static Future<void> show(BuildContext context) {
-    return showDialog(
+    return showAniDialog(
       context: context,
       builder: (context) => Dialog(
         child: ConstrainedBox(
@@ -25,7 +78,7 @@ class SocialWebhookBroadcasterDialog extends ConsumerStatefulWidget {
 
 class _SocialWebhookBroadcasterDialogState extends ConsumerState<SocialWebhookBroadcasterDialog> {
   final TextEditingController _titleController = TextEditingController(text: 'AniTrack Premiere Spotlight');
-  final TextEditingController _messageController = TextEditingController(
+  final TextEditingController _messageController = JsonSyntaxHighlightingTextController(
     text: 'A new episode has just aired and is trending on AniTrack! Check out ratings and community reactions now.',
   );
   bool _discordEnabled = true;
@@ -76,7 +129,7 @@ class _SocialWebhookBroadcasterDialogState extends ConsumerState<SocialWebhookBr
       });
     } catch (e) {
       setState(() {
-        _errorMessage = e.toString();
+        _errorMessage = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'broadcast webhook');
       });
     } finally {
       if (mounted) setState(() => _isBroadcasting = false);
@@ -146,6 +199,7 @@ class _SocialWebhookBroadcasterDialogState extends ConsumerState<SocialWebhookBr
           TextField(
             controller: _messageController,
             maxLines: 3,
+            style: GoogleFonts.jetBrainsMono(fontSize: 13),
             decoration: InputDecoration(
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(10)),
               contentPadding: const EdgeInsets.all(12),

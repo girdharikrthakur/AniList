@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
+import 'package:anitrack/core/l10n/anime_search_matcher.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/hive_provider.dart';
@@ -13,6 +14,12 @@ class SearchFilter {
   final String? genre;
   final List<String>? genres;
   final String? tag;
+  final List<String>? includeTags;
+  final List<String>? excludeTags;
+  final String? tagMode;
+  final int? minTagRank;
+  final List<String>? audioLanguages;
+  final List<String>? platforms;
   final String? format;
   final String? status;
   final double? minScore;
@@ -24,6 +31,12 @@ class SearchFilter {
     this.genre,
     this.genres,
     this.tag,
+    this.includeTags,
+    this.excludeTags,
+    this.tagMode,
+    this.minTagRank,
+    this.audioLanguages,
+    this.platforms,
     this.format,
     this.status,
     this.minScore,
@@ -36,6 +49,12 @@ class SearchFilter {
     String? genre,
     List<String>? genres,
     String? tag,
+    List<String>? includeTags,
+    List<String>? excludeTags,
+    String? tagMode,
+    int? minTagRank,
+    List<String>? audioLanguages,
+    List<String>? platforms,
     String? format,
     String? status,
     double? minScore,
@@ -45,6 +64,12 @@ class SearchFilter {
     bool clearGenre = false,
     bool clearGenres = false,
     bool clearTag = false,
+    bool clearIncludeTags = false,
+    bool clearExcludeTags = false,
+    bool clearTagMode = false,
+    bool clearMinTagRank = false,
+    bool clearAudioLanguages = false,
+    bool clearPlatforms = false,
     bool clearFormat = false,
     bool clearStatus = false,
     bool clearMinScore = false,
@@ -56,6 +81,12 @@ class SearchFilter {
       genre: clearGenre ? null : (genre ?? this.genre),
       genres: clearGenres ? null : (genres ?? this.genres),
       tag: clearTag ? null : (tag ?? this.tag),
+      includeTags: clearIncludeTags ? null : (includeTags ?? this.includeTags),
+      excludeTags: clearExcludeTags ? null : (excludeTags ?? this.excludeTags),
+      tagMode: clearTagMode ? null : (tagMode ?? this.tagMode),
+      minTagRank: clearMinTagRank ? null : (minTagRank ?? this.minTagRank),
+      audioLanguages: clearAudioLanguages ? null : (audioLanguages ?? this.audioLanguages),
+      platforms: clearPlatforms ? null : (platforms ?? this.platforms),
       format: clearFormat ? null : (format ?? this.format),
       status: clearStatus ? null : (status ?? this.status),
       minScore: clearMinScore ? null : (minScore ?? this.minScore),
@@ -69,6 +100,10 @@ class SearchFilter {
       genre != null ||
       (genres != null && genres!.isNotEmpty) ||
       tag != null ||
+      (includeTags != null && includeTags!.isNotEmpty) ||
+      (excludeTags != null && excludeTags!.isNotEmpty) ||
+      (audioLanguages != null && audioLanguages!.isNotEmpty) ||
+      (platforms != null && platforms!.isNotEmpty) ||
       format != null ||
       status != null ||
       minScore != null ||
@@ -187,6 +222,14 @@ final recentSearchesProvider = StateNotifierProvider<RecentSearchesNotifier, Lis
 });
 
 class SearchNotifier extends StateNotifier<SearchState> {
+  static const int maxQueryLength = 200;
+
+  static String normalizeQuery(String query) {
+    final trimmed = query.trim();
+    if (trimmed.length <= maxQueryLength) return trimmed;
+    return trimmed.substring(0, maxQueryLength);
+  }
+
   final Ref _ref;
   final Dio _dio;
   Timer? _debounce;
@@ -210,7 +253,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
   }
 
   void onQueryChanged(String query) {
-    _currentQuery = query.trim();
+    _currentQuery = normalizeQuery(query);
     _debounce?.cancel();
 
     if (_currentQuery.isEmpty && !_currentFilter.hasFilters) {
@@ -228,18 +271,14 @@ class SearchNotifier extends StateNotifier<SearchState> {
       return;
     }
 
-    // 2. Instant In-Memory Quick Index Filtering (< 1ms)
+    // 2. Instant In-Memory Quick Index Filtering (< 1ms) across titles + genres + fuzzy/localized genres
     if (_currentQuery.isNotEmpty) {
       final quickIndexAsync = _ref.read(quickIndexProvider);
       final quickIndex = quickIndexAsync.valueOrNull ?? const [];
       if (quickIndex.isNotEmpty) {
-        final q = _currentQuery.toLowerCase();
-        final localMatches = quickIndex.where((anime) {
-          final romaji = anime.titleRomaji.toLowerCase();
-          final english = anime.titleEnglish?.toLowerCase() ?? '';
-          if (!romaji.contains(q) && !english.contains(q)) {
-            return false;
-          }
+        final resolvedGenre = AnimeSearchMatcher.resolveGenreQuery(_currentQuery);
+
+        bool passesActiveFilters(AnimeModel anime) {
           if (_currentFilter.format != null && anime.format != _currentFilter.format) {
             return false;
           }
@@ -254,7 +293,37 @@ class SearchNotifier extends StateNotifier<SearchState> {
             return false;
           }
           return true;
-        }).take(25).toList();
+        }
+
+        var localMatches = quickIndex
+            .where(
+              (anime) =>
+                  passesActiveFilters(anime) &&
+                  AnimeSearchMatcher.matchesQuickIndex(
+                    anime,
+                    _currentQuery,
+                    resolvedGenre: resolvedGenre,
+                    allowFuzzyTitle: false,
+                  ),
+            )
+            .take(25)
+            .toList();
+
+        if (localMatches.isEmpty && _currentQuery.length >= 5) {
+          localMatches = quickIndex
+              .where(
+                (anime) =>
+                    passesActiveFilters(anime) &&
+                    AnimeSearchMatcher.matchesQuickIndex(
+                      anime,
+                      _currentQuery,
+                      resolvedGenre: resolvedGenre,
+                      allowFuzzyTitle: true,
+                    ),
+              )
+              .take(25)
+              .toList();
+        }
 
         if (localMatches.isNotEmpty) {
           state = SearchSuccess(
@@ -265,6 +334,12 @@ class SearchNotifier extends StateNotifier<SearchState> {
             page: 1,
             hasMore: false,
             isLoadingMore: false,
+            isRefining: true,
+          );
+        } else if (state is SearchSuccess) {
+          // Immediately reflect the latest typed query while backend refines
+          state = (state as SearchSuccess).copyWith(
+            query: _currentQuery,
             isRefining: true,
           );
         }
@@ -303,6 +378,24 @@ class SearchNotifier extends StateNotifier<SearchState> {
     }
     if (_currentFilter.tag != null && _currentFilter.tag!.isNotEmpty) {
       params['tag'] = _currentFilter.tag;
+    }
+    if (_currentFilter.includeTags != null && _currentFilter.includeTags!.isNotEmpty) {
+      params['include_tags'] = _currentFilter.includeTags!.join(',');
+    }
+    if (_currentFilter.excludeTags != null && _currentFilter.excludeTags!.isNotEmpty) {
+      params['exclude_tags'] = _currentFilter.excludeTags!.join(',');
+    }
+    if (_currentFilter.tagMode != null && _currentFilter.tagMode!.isNotEmpty) {
+      params['tag_mode'] = _currentFilter.tagMode;
+    }
+    if (_currentFilter.minTagRank != null) {
+      params['min_tag_rank'] = _currentFilter.minTagRank;
+    }
+    if (_currentFilter.audioLanguages != null && _currentFilter.audioLanguages!.isNotEmpty) {
+      params['audio_languages'] = _currentFilter.audioLanguages!.join(',');
+    }
+    if (_currentFilter.platforms != null && _currentFilter.platforms!.isNotEmpty) {
+      params['platforms'] = _currentFilter.platforms!.join(',');
     }
     if (_currentFilter.format != null && _currentFilter.format!.isNotEmpty) {
       params['format'] = _currentFilter.format;
@@ -558,7 +651,14 @@ class GenreCount {
 class TagCount {
   final String tag;
   final int count;
-  const TagCount({required this.tag, required this.count});
+  final String? category;
+  final String? description;
+  const TagCount({
+    required this.tag,
+    required this.count,
+    this.category,
+    this.description,
+  });
 }
 
 final availableGenresProvider = FutureProvider<List<GenreCount>>((ref) async {
@@ -639,6 +739,8 @@ final availableTagsProvider = FutureProvider<List<TagCount>>((ref) async {
         .map((e) => TagCount(
               tag: (e['tag'] as String?) ?? '',
               count: (e['count'] as int?) ?? 0,
+              category: e['category'] as String?,
+              description: e['description'] as String?,
             ))
         .where((e) => e.tag.isNotEmpty)
         .toList(),
@@ -646,3 +748,6 @@ final availableTagsProvider = FutureProvider<List<TagCount>>((ref) async {
     offlineFallback: () => [],
   );
 });
+
+/// Incremented by global shell keyboard shortcuts (Ctrl+K / `/`) to focus the Search bar.
+final searchFocusRequestProvider = StateProvider<int>((ref) => 0);

@@ -7,7 +7,9 @@ import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/discover/providers/category_paging_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/anime_card.dart';
@@ -112,9 +114,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen>
         error: state.error!,
         subject: widget.args.title,
         onRetry: () => ref.read(categoryPagingProvider(widget.args).notifier).loadInitial(),
-        secondaryLabel: Navigator.of(context).canPop() ? 'Go Back' : null,
-        onSecondaryAction: Navigator.of(context).canPop()
-            ? () => Navigator.of(context).maybePop()
+        secondaryLabel: context.canPop() ? context.l10n.goBack : null,
+        onSecondaryAction: context.canPop()
+            ? () => context.pop()
             : null,
       );
     }
@@ -151,16 +153,19 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen>
                   (context, index) {
                     final anime = state.items[index];
                     final heroTag = 'cat_${widget.args.categoryType}_${anime.id}';
-                    return AnimeCard(
-                      key: ValueKey<int>(anime.id),
-                      anime: anime,
-                      heroTag: heroTag,
-                      onTap: () {
-                        context.push(
-                          AppRoutes.animeDetailRoute(anime.id),
-                          extra: {'anime': anime, 'heroTag': heroTag},
-                        );
-                      },
+                    return AniStaggeredItem(
+                      index: index,
+                      child: AnimeCard(
+                        key: ValueKey<int>(anime.id),
+                        anime: anime,
+                        heroTag: heroTag,
+                        onTap: () {
+                          context.push(
+                            AppRoutes.animeDetailRoute(anime.id),
+                            extra: {'anime': anime, 'heroTag': heroTag},
+                          );
+                        },
+                      ),
                     );
                   },
                   childCount: state.items.length,

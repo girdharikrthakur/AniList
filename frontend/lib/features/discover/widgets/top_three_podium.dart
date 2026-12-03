@@ -1,12 +1,14 @@
 import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/shared/design_system/ani_chip.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
@@ -17,7 +19,18 @@ import 'package:anitrack/shared/widgets/score_badge.dart';
 final selectedYearEraProvider = StateProvider<String>((ref) => '2026');
 
 final topByYearProvider =
-    FutureProvider.family<List<AnimeModel>, String>((ref, era) async {
+    FutureProvider.autoDispose.family<List<AnimeModel>, String>((ref, era) async {
+  if (era == '2026') {
+    try {
+      final bundle = await ref.watch(discoverBundleProvider.future);
+      if (bundle.podium2026.isNotEmpty) {
+        return bundle.podium2026;
+      }
+    } catch (_) {
+      // Fall back to direct endpoint if bundle fails or lacks podium data.
+    }
+  }
+
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
 
@@ -27,7 +40,9 @@ final topByYearProvider =
     networkFetch: () async {
       final res =
           await dio.get('/anime/top-by-year', queryParameters: {'year': era});
-      return (res.data['podium'] as List<dynamic>?) ?? [];
+      final data = res.data;
+      if (data is! Map) throw const FormatException('Unexpected response format');
+      return (data['podium'] as List<dynamic>?) ?? [];
     },
     parser: (raw) => (raw as List<dynamic>)
         .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
@@ -61,9 +76,9 @@ class TopThreePodium extends ConsumerWidget {
     final podiumAsync = ref.watch(topByYearProvider(selectedEra));
 
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: GlassContainer(
-        padding: const EdgeInsets.all(18),
+        padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
         borderRadius: BorderRadius.circular(18),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -155,32 +170,53 @@ class TopThreePodium extends ConsumerWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 10),
 
-            // Era Selector Pills
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: _eras.map((era) {
-                  final isSel = era == selectedEra;
-                  return Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: AniFilterChip(
-                      label: era == 'Classics' ? 'Classics (<2010)' : era,
-                      isSelected: isSel,
-                      height: 30,
-                      onSelected: (val) {
-                        if (val) {
-                          ref.read(selectedYearEraProvider.notifier).state =
-                              era;
-                        }
-                      },
-                    ),
-                  );
-                }).toList(),
+            // Era Selector Pills with Desktop Keyboard Arrow Traversal (UI-DEF-01)
+            Focus(
+              onKeyEvent: (node, event) {
+                if (event is KeyDownEvent) {
+                  final currentIndex = _eras.indexOf(selectedEra);
+                  if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
+                    if (currentIndex < _eras.length - 1) {
+                      ref.read(selectedYearEraProvider.notifier).state =
+                          _eras[currentIndex + 1];
+                      return KeyEventResult.handled;
+                    }
+                  } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
+                    if (currentIndex > 0) {
+                      ref.read(selectedYearEraProvider.notifier).state =
+                          _eras[currentIndex - 1];
+                      return KeyEventResult.handled;
+                    }
+                  }
+                }
+                return KeyEventResult.ignored;
+              },
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: _eras.map((era) {
+                    final isSel = era == selectedEra;
+                    return Padding(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: AniFilterChip(
+                        label: era == 'Classics' ? 'Classics (<2010)' : era,
+                        isSelected: isSel,
+                        height: 30,
+                        onSelected: (val) {
+                          if (val) {
+                            ref.read(selectedYearEraProvider.notifier).state =
+                                era;
+                          }
+                        },
+                      ),
+                    );
+                  }).toList(),
+                ),
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 12),
 
             // Podium Display with smooth Era Switch transition
             AnimatedSwitcher(
@@ -478,16 +514,20 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. Subtle Blurred Art Backdrop
+                // 1. Subtle Blurred Art Backdrop (isolated in RepaintBoundary to avoid re-blurring on resize)
                 if (backdropUrl != null && backdropUrl.isNotEmpty)
-                  Opacity(
-                    opacity: isDark ? 0.22 : 0.11,
-                    child: ImageFiltered(
-                      imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                      child: CachedNetworkImage(
-                        imageUrl: backdropUrl,
-                        fit: BoxFit.cover,
-                        errorWidget: (_, _, _) => const SizedBox.shrink(),
+                  RepaintBoundary(
+                    child: Opacity(
+                      opacity: isDark ? 0.22 : 0.11,
+                      child: ImageFiltered(
+                        imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
+                        child: CachedNetworkImage(
+                          imageUrl: backdropUrl,
+                          memCacheWidth: 240,
+                          memCacheHeight: 135,
+                          fit: BoxFit.cover,
+                          errorWidget: (_, _, _) => const SizedBox.shrink(),
+                        ),
                       ),
                     ),
                   ),
@@ -501,13 +541,13 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                       colors: isDark
                           ? [
                               tokens.accentColor.withValues(alpha: 0.10),
-                              colorScheme.surfaceContainer.withValues(alpha: 0.85),
+                              colorScheme.surfaceContainer.withValues(alpha: 0.88),
                               colorScheme.surfaceContainerLowest.withValues(alpha: 0.94),
                             ]
                           : [
                               tokens.accentColor.withValues(alpha: 0.06),
-                              Colors.white.withValues(alpha: 0.86),
-                              Colors.white.withValues(alpha: 0.95),
+                              colorScheme.surfaceContainer.withValues(alpha: 0.88),
+                              colorScheme.surfaceContainer.withValues(alpha: 0.96),
                             ],
                     ),
                   ),
@@ -521,6 +561,8 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                       child: imageUrl != null && imageUrl.isNotEmpty
                           ? CachedNetworkImage(
                               imageUrl: imageUrl,
+                              memCacheWidth: 280,
+                              memCacheHeight: 400,
                               fit: BoxFit.cover,
                               placeholder: (_, _) => _PosterFallback(
                                 title: widget.anime.displayTitle,

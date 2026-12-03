@@ -68,6 +68,7 @@ from app.schemas.analytics import (
 )
 from app.schemas.anime import AnimeListItem
 from app.schemas.user import UserPreferencesData
+from app.core.cache import cache_service
 
 _DISALLOWED_PROP_KEYS = {
     "email",
@@ -302,6 +303,11 @@ class AnalyticsService:
                 for hk, hv in batch_hw.items():
                     if hk not in safe_props and hv is not None:
                         safe_props[hk] = hv
+
+            if current_user and safe_props.get("country_code") and not getattr(current_user, "country_code", None):
+                c_code = str(safe_props["country_code"]).strip().upper()[:10]
+                if c_code:
+                    current_user.country_code = c_code
 
             if ev.event_name in {"search_executed", "anime.searched"}:
                 query_text = str(safe_props.get("query") or "").strip()
@@ -574,6 +580,68 @@ class AnalyticsService:
             else:
                 lifecycle_tier = "Casual Explorer"
 
+        archetype_map = {
+            "Psychological": "Mindbender Strategist",
+            "Adrenaline": "Adrenaline Seeker",
+            "Emotion": "Heartstring Connoisseur",
+            "Worldbuilding": "Lore Architect",
+            "Wholesome": "Cozy Comfort Seeker",
+            "Classics": "Heritage Purist",
+        }
+        estimated_archetype = "Emerging Explorer"
+        if axis_raw:
+            top_ax, top_ax_val = max(axis_raw.items(), key=lambda x: x[1])
+            if top_ax_val > 0:
+                estimated_archetype = archetype_map.get(top_ax, "Balanced Explorer")
+
+        days_active = 0
+        top_search_intent: List[str] = []
+        try:
+            days_active = int(
+                (
+                    await db.execute(
+                        select(func.count(func.distinct(func.date(BehaviorEvent.created_at)))).where(
+                            BehaviorEvent.user_id == user.id
+                        )
+                    )
+                ).scalar()
+                or 0
+            )
+            search_rows = (
+                await db.execute(
+                    select(BehaviorEvent.metadata_json)
+                    .where(
+                        BehaviorEvent.user_id == user.id,
+                        BehaviorEvent.event_name.in_(("search", "vibe_search", "search_query", "discover_search")),
+                    )
+                    .order_by(BehaviorEvent.created_at.desc())
+                    .limit(40)
+                )
+            ).scalars().all()
+            term_counts: Dict[str, int] = {}
+            for raw_meta in search_rows:
+                meta = _loads_dict_any(raw_meta) if "_loads_dict_any" in globals() else {}
+                if not meta and raw_meta:
+                    try:
+                        import json as _j
+                        parsed = _j.loads(raw_meta)
+                        if isinstance(parsed, dict):
+                            meta = parsed
+                    except Exception:
+                        meta = {}
+                q_val = str(meta.get("query") or meta.get("q") or "").strip()
+                if q_val:
+                    term_counts[q_val] = term_counts.get(q_val, 0) + 1
+            top_search_intent = [
+                term for term, _ in sorted(term_counts.items(), key=lambda x: x[1], reverse=True)[:5]
+            ]
+        except Exception:
+            if profile.total_events > 0:
+                days_active = max(days_active, 1)
+
+        if profile.total_events > 0 and days_active == 0:
+            days_active = 1
+
         return UserBehaviorInsightsResponse(
             user_id=user.id,
             username=user.username,
@@ -590,6 +658,9 @@ class AnalyticsService:
             top_eras=_top_items(era_scores, limit=4),
             axis_scores=normalized_axes,
             top_features=_top_items(features, limit=5),
+            estimated_taste_archetype=estimated_archetype,
+            top_search_intent=top_search_intent,
+            days_active=days_active,
             last_event_at=profile.last_event_at,
         )
 
@@ -790,6 +861,27 @@ class AnalyticsService:
 
     @staticmethod
     async def get_platform_behavior_analytics(
+        db: AsyncSession,
+        *,
+        window_days: int = 30,
+    ) -> BehaviorAnalyticsSummary:
+        cache_key = f"admin:behavior_analytics:{window_days}"
+
+        async def _compute() -> dict:
+            computed = await AnalyticsService._compute_platform_behavior_analytics(
+                db, window_days=window_days
+            )
+            return computed.model_dump(mode="json")
+
+        cached_dict = await cache_service.get_or_set_singleflight(
+            cache_key,
+            ttl_seconds=60,
+            factory=_compute,
+        )
+        return BehaviorAnalyticsSummary.model_validate(cached_dict)
+
+    @staticmethod
+    async def _compute_platform_behavior_analytics(
         db: AsyncSession,
         *,
         window_days: int = 30,
@@ -1217,6 +1309,27 @@ class AnalyticsService:
 
     @staticmethod
     async def get_creator_opportunities(
+        db: AsyncSession,
+        *,
+        limit: int = 8,
+    ) -> CreatorOpportunitiesResponse:
+        cache_key = f"admin:creator_opportunities:{limit}"
+
+        async def _compute() -> dict:
+            computed = await AnalyticsService._compute_creator_opportunities(
+                db, limit=limit
+            )
+            return computed.model_dump(mode="json")
+
+        cached_dict = await cache_service.get_or_set_singleflight(
+            cache_key,
+            ttl_seconds=900,
+            factory=_compute,
+        )
+        return CreatorOpportunitiesResponse.model_validate(cached_dict)
+
+    @staticmethod
+    async def _compute_creator_opportunities(
         db: AsyncSession,
         *,
         limit: int = 8,
@@ -1738,19 +1851,22 @@ class AnalyticsService:
 
     @staticmethod
     async def get_device_and_environment_stats(
-        db: AsyncSession, window_days: int = 30
+        db: AsyncSession, window_days: int = 30, user_id: Optional[int] = None
     ) -> DeviceEnvironmentStatsResponse:
         cutoff = _utc_now_naive() - timedelta(days=window_days)
+        base_conds = [BehaviorEvent.created_at >= cutoff]
+        if user_id is not None:
+            base_conds.append(BehaviorEvent.user_id == user_id)
 
         total_sample = (
             await db.execute(
-                select(func.count(BehaviorEvent.id)).where(BehaviorEvent.created_at >= cutoff)
+                select(func.count(BehaviorEvent.id)).where(and_(*base_conds))
             )
         ).scalar() or 0
 
         d_stmt = (
             select(BehaviorEvent.device_class, func.count(BehaviorEvent.id))
-            .where(BehaviorEvent.created_at >= cutoff)
+            .where(and_(*base_conds))
             .group_by(BehaviorEvent.device_class)
         )
         d_res = await db.execute(d_stmt)
@@ -1760,7 +1876,7 @@ class AnalyticsService:
 
         p_stmt = (
             select(BehaviorEvent.platform, func.count(BehaviorEvent.id))
-            .where(BehaviorEvent.created_at >= cutoff)
+            .where(and_(*base_conds))
             .group_by(BehaviorEvent.platform)
         )
         p_res = await db.execute(p_stmt)
@@ -1768,7 +1884,7 @@ class AnalyticsService:
             (row[0] or "unknown").lower(): row[1] for row in p_res.all()
         }
 
-        h_stmt = select(BehaviorEvent.created_at).where(BehaviorEvent.created_at >= cutoff).limit(5000)
+        h_stmt = select(BehaviorEvent.created_at).where(and_(*base_conds)).limit(5000)
         h_res = await db.execute(h_stmt)
         hourly_counts: Dict[str, int] = {str(h): 0 for h in range(24)}
         for row in h_res.scalars().all():
@@ -1778,7 +1894,7 @@ class AnalyticsService:
 
         s_stmt = (
             select(BehaviorEvent.screen, func.count(BehaviorEvent.id))
-            .where(and_(BehaviorEvent.created_at >= cutoff, BehaviorEvent.screen.is_not(None)))
+            .where(and_(*base_conds, BehaviorEvent.screen.is_not(None)))
             .group_by(BehaviorEvent.screen)
             .order_by(func.count(BehaviorEvent.id).desc())
             .limit(10)
@@ -1890,6 +2006,40 @@ class AnalyticsService:
             )).scalar() or 0
             daily_signups.append({"label": day_label, "value": d_signup})
 
+        # Country distribution analysis
+        COUNTRY_NAMES = {
+            "US": "United States", "IN": "India", "JP": "Japan", "GB": "United Kingdom",
+            "CA": "Canada", "DE": "Germany", "FR": "France", "BR": "Brazil",
+            "AU": "Australia", "PH": "Philippines", "ID": "Indonesia", "MX": "Mexico",
+            "KR": "South Korea", "ES": "Spain", "IT": "Italy", "VN": "Vietnam",
+            "TH": "Thailand", "MY": "Malaysia", "SG": "Singapore", "NL": "Netherlands",
+            "SE": "Sweden", "PL": "Poland", "RU": "Russia", "TR": "Turkey",
+        }
+        country_rows = (
+            await db.execute(
+                select(
+                    func.coalesce(User.country_code, "GLOBAL").label("code"),
+                    func.count(User.id).label("cnt")
+                )
+                .group_by(func.coalesce(User.country_code, "GLOBAL"))
+                .order_by(desc("cnt"))
+            )
+        ).all()
+
+        country_distribution: List[Dict[str, Any]] = []
+        user_sum = max(1, total_users)
+        for rank, (code, cnt) in enumerate(country_rows, start=1):
+            c_code = (code or "GLOBAL").upper()
+            c_name = COUNTRY_NAMES.get(c_code, "Global / International" if c_code == "GLOBAL" else c_code)
+            pct = round((cnt / user_sum) * 100, 1)
+            country_distribution.append({
+                "rank": rank,
+                "country_code": c_code,
+                "country_name": c_name,
+                "user_count": cnt,
+                "percentage": pct,
+            })
+
         return UserAnalyticsOverview(
             window_days=window_days,
             total_users=total_users,
@@ -1905,6 +2055,7 @@ class AnalyticsService:
             session_duration_buckets=buckets,
             daily_active_trend=daily_active,
             daily_signup_trend=daily_signups,
+            country_distribution=country_distribution,
         )
 
     @staticmethod
@@ -2411,15 +2562,14 @@ class AnalyticsService:
 
     @staticmethod
     async def get_device_telemetry_analytics(
-        db: AsyncSession, *, window_days: int = 30
+        db: AsyncSession, *, window_days: int = 30, user_id: Optional[int] = None
     ) -> DeviceTelemetryAnalytics:
         cutoff = _utc_now_naive() - timedelta(days=window_days)
+        query = select(BehaviorEvent).where(BehaviorEvent.created_at >= cutoff)
+        if user_id is not None:
+            query = query.where(BehaviorEvent.user_id == user_id)
 
-        events = (
-            await db.execute(
-                select(BehaviorEvent).where(BehaviorEvent.created_at >= cutoff)
-            )
-        ).scalars().all()
+        events = (await db.execute(query)).scalars().all()
 
         device_categories: Counter[str] = Counter()
         os_breakdown: Counter[str] = Counter()
@@ -2849,6 +2999,25 @@ class AnalyticsService:
 
     @staticmethod
     async def get_automated_insights_engine(
+        db: AsyncSession, *, window_days: int = 30
+    ) -> AutomatedInsightsEngineResponse:
+        cache_key = f"admin:automated_insights:{window_days}"
+
+        async def _compute() -> dict:
+            computed = await AnalyticsService._compute_automated_insights_engine(
+                db, window_days=window_days
+            )
+            return computed.model_dump(mode="json")
+
+        cached_dict = await cache_service.get_or_set_singleflight(
+            cache_key,
+            ttl_seconds=120,
+            factory=_compute,
+        )
+        return AutomatedInsightsEngineResponse.model_validate(cached_dict)
+
+    @staticmethod
+    async def _compute_automated_insights_engine(
         db: AsyncSession, *, window_days: int = 30
     ) -> AutomatedInsightsEngineResponse:
         now = _utc_now_naive()

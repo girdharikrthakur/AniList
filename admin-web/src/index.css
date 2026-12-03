@@ -4,37 +4,435 @@
 
 @layer base {
   :root {
-    color-scheme: light dark;
-    --canvas: #f8fafc;
+    color-scheme: light;
+    --canvas: #eef2f5;
     --surface-lowest: #ffffff;
-    --surface-low: #f1f5f9;
+    --surface-low: #e8edf2;
     --surface: #ffffff;
-    --surface-high: #f8fafc;
-    --surface-highest: #e2e8f0;
+    --surface-high: #eef2f6;
+    --surface-highest: #e1e6ec;
     --border-subtle: #e2e8f0;
     --brand-primary: #ea580c;
     --brand-container: rgba(234, 88, 12, 0.12);
     --scrollbar-thumb: rgba(148, 163, 184, 0.35);
     --scrollbar-track: transparent;
+    /* Unified Design System Dimension & Radius Tokens */
+    --control-h-sm: 32px;
+    --control-h-md: 36px;
+    --control-h-lg: 42px;
+    --radius-control: 10px;
+    --radius-card: 14px;
+    --radius-dialog: 16px;
+    --space-xs: 4px;
+    --space-sm: 8px;
+    --space-md: 12px;
+    --space-lg: 16px;
+    --space-xl: 24px;
   }
 
+  /* Default Dark Mode: Neutral Black Canvas + Gray Foreground */
   .dark {
-    --canvas: #090d14;
-    --surface-lowest: #0b0f17;
-    --surface-low: #0f141f;
-    --surface: #141b29;
-    --surface-high: #1c2436;
-    --surface-highest: #243048;
-    --border-subtle: rgba(255, 255, 255, 0.08);
+    color-scheme: dark;
+    --canvas: #09090b;
+    --surface-lowest: #0a0a0a;
+    --surface-low: #121214;
+    --surface: #18181b;
+    --surface-high: #202024;
+    --surface-highest: #27272a;
+    --border-subtle: rgba(255, 255, 255, 0.09);
     --brand-primary: #f97316;
     --brand-container: rgba(249, 115, 22, 0.15);
     --scrollbar-thumb: rgba(255, 255, 255, 0.2);
     --scrollbar-track: transparent;
   }
 
+  /* Override legacy hardcoded blue-tinted slate classes for Neutral Black & Gray */
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#080c14]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#090d14]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#0b0f17]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#0c1017]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#0d111a]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#0f141f]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#101622]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#111723]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#111726]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-slate-950"] {
+    background-color: #0a0a0a !important;
+  }
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#141b29]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#141c2e]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-slate-900"] {
+    background-color: #18181b !important;
+  }
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#1a2234]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#1c2436]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-[#1f283d]"],
+  .dark[data-dark-tint="neutral"] [class*="dark:bg-slate-800"] {
+    background-color: #232329 !important;
+  }
+
+  /* Charcoal Tint */
+  .dark[data-dark-tint="charcoal"] {
+    --canvas: #111113;
+    --surface-lowest: #111113;
+    --surface-low: #17171a;
+    --surface: #1e1e22;
+    --surface-high: #26262b;
+    --surface-highest: #2e2e34;
+  }
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#080c14]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#090d14]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#0b0f17]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#0c1017]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#0d111a]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#0f141f]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#101622]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#111723]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#111726]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-slate-950"] {
+    background-color: #111113 !important;
+  }
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#141b29]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#141c2e]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-slate-900"] {
+    background-color: #1e1e22 !important;
+  }
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#1a2234]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#1c2436]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-[#1f283d]"],
+  .dark[data-dark-tint="charcoal"] [class*="dark:bg-slate-800"] {
+    background-color: #28282e !important;
+  }
+
+  /* Midnight Blue Tint (Original Slate Blue) */
+  .dark[data-dark-tint="slate-blue"] {
+    --canvas: #090d14;
+    --surface-lowest: #0b0f17;
+    --surface-low: #0f141f;
+    --surface: #141b29;
+    --surface-high: #1c2436;
+    --surface-highest: #243048;
+  }
+
+  /* OLED Deep Pitch Black Canvas Mode */
+  .oled-dark,
+  .dark[data-dark-tint="oled"] {
+    --canvas: #000000;
+    --surface-lowest: #000000;
+    --surface-low: #050507;
+    --surface: #0e0e11;
+    --surface-high: #17171b;
+    --surface-highest: #202026;
+    --border-subtle: rgba(255, 255, 255, 0.12);
+  }
+  .oled-dark [class*="dark:bg-[#080c14]"],
+  .oled-dark [class*="dark:bg-[#090d14]"],
+  .oled-dark [class*="dark:bg-[#0b0f17]"],
+  .oled-dark [class*="dark:bg-[#0c1017]"],
+  .oled-dark [class*="dark:bg-[#0d111a]"],
+  .oled-dark [class*="dark:bg-[#0f141f]"],
+  .oled-dark [class*="dark:bg-[#101622]"],
+  .oled-dark [class*="dark:bg-[#111723]"],
+  .oled-dark [class*="dark:bg-[#111726]"],
+  .oled-dark [class*="dark:bg-slate-950"] {
+    background-color: #000000 !important;
+  }
+  .oled-dark [class*="dark:bg-[#141b29]"],
+  .oled-dark [class*="dark:bg-[#141c2e]"],
+  .oled-dark [class*="dark:bg-slate-900"] {
+    background-color: #0e0e11 !important;
+  }
+  .oled-dark [class*="dark:bg-[#1a2234]"],
+  .oled-dark [class*="dark:bg-[#1c2436]"],
+  .oled-dark [class*="dark:bg-[#1f283d]"],
+  .oled-dark [class*="dark:bg-slate-800"] {
+    background-color: #17171b !important;
+  }
+
+  /* High Contrast Accessibility Overrides (WCAG AAA) */
+  [data-high-contrast="true"] {
+    --border-subtle: rgba(0, 0, 0, 0.35);
+  }
+  .dark[data-high-contrast="true"],
+  .oled-dark[data-high-contrast="true"] {
+    --border-subtle: rgba(255, 255, 255, 0.25);
+  }
+
+  /* Tabular Numerals for Jitter-Free Telemetry Streams */
+  [data-tabular-nums="true"] * {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Font Family Overrides */
+  [data-font="mono"],
+  [data-font="mono"] body,
+  [data-font="mono"] button,
+  [data-font="mono"] input,
+  [data-font="mono"] select,
+  [data-font="mono"] textarea {
+    font-family: 'JetBrains Mono', ui-monospace, monospace !important;
+  }
+  [data-font="system"],
+  [data-font="system"] body,
+  [data-font="system"] button,
+  [data-font="system"] input,
+  [data-font="system"] select,
+  [data-font="system"] textarea {
+    font-family: system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif !important;
+  }
+
+  /* Geometry / Border Radius Overrides */
+  [data-radius="sharp"] .rounded-2xl,
+  [data-radius="sharp"] .rounded-xl,
+  [data-radius="sharp"] .rounded-lg {
+    border-radius: 2px !important;
+  }
+  [data-radius="pill"] button:not(.rounded-none),
+  [data-radius="pill"] .rounded-xl:not(aside):not(header):not(main) {
+    border-radius: 9999px !important;
+  }
+
+  /* Information Density Modes */
+  [data-density="compact"] td,
+  [data-density="compact"] th {
+    padding-top: 0.35rem !important;
+    padding-bottom: 0.35rem !important;
+    font-size: 0.75rem !important;
+  }
+  [data-density="compact"] .table-row-compact {
+    height: 2.25rem !important;
+  }
+  [data-density="spacious"] td,
+  [data-density="spacious"] th {
+    padding-top: 1rem !important;
+    padding-bottom: 1rem !important;
+  }
+
+  /* Backdrop Blur Toggle (Battery and GPU Conservation) */
+  [data-backdrop-blur="false"] .backdrop-blur-md,
+  [data-backdrop-blur="false"] .backdrop-blur-sm,
+  [data-backdrop-blur="false"] .backdrop-blur-xs,
+  [data-backdrop-blur="false"] .glass-surface-primary,
+  [data-backdrop-blur="false"] .glass-surface-overlay {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  /* Ambient Backdrop Canvas Wash when Frosted Glassmorphism is Active */
+  :root[data-backdrop-blur="true"] body {
+    background-image:
+      radial-gradient(circle at 12% 10%, color-mix(in srgb, var(--brand-primary) 7%, transparent), transparent 46%),
+      radial-gradient(circle at 88% 86%, color-mix(in srgb, #64748b 8%, transparent), transparent 48%),
+      linear-gradient(160deg, rgba(226, 232, 240, 0.35), rgba(255, 255, 255, 0.45));
+    background-attachment: fixed;
+  }
+  .dark[data-backdrop-blur="true"] body {
+    background-image:
+      radial-gradient(circle at 14% 12%, color-mix(in srgb, var(--brand-primary) 9%, transparent), transparent 44%),
+      radial-gradient(circle at 86% 84%, color-mix(in srgb, #38bdf8 5.5%, transparent), transparent 48%);
+    background-attachment: fixed;
+  }
+
+  /* ===================================================================== */
+  /* Explicit Glassmorphism Surface Hierarchy (Primary / Secondary / Nested / Overlay) */
+  /* Gradients progress smoothly DARK -> LIGHT (top-left -> bottom-right).   */
+  /* ===================================================================== */
+  :root:not([data-high-contrast="true"]) .glass-surface-primary,
+  :root:not([data-high-contrast="true"]) :is(div, section, article):is(.rounded-2xl, .rounded-xl)[class*="bg-"][class*="border"]:not(:is(.rounded-2xl, .rounded-xl, .glass-surface-primary, .glass-surface-overlay) *):not([role="button"]):not([role="switch"]):not([role="dialog"]):not([role="listbox"]):not([aria-modal="true"]):not([class*="bg-orange-"]):not([class*="bg-emerald-"]):not([class*="bg-amber-"]):not([class*="bg-rose-"]):not([class*="bg-sky-"]):not([class*="bg-indigo-"]):not([class*="bg-gradient-"]):not(.no-glass):not(.glass-nested-plain):not(.glass-surface-secondary):not(.glass-surface-overlay) {
+    border-color: var(--glass-border, rgba(15, 23, 42, 0.09)) !important;
+    background-color: transparent !important;
+    background-image: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--surface-high) calc(var(--glass-alpha-start, 0.64) * 100%), transparent) 0%,
+      color-mix(in srgb, var(--surface) calc(var(--glass-alpha-mid, 0.61) * 100%), transparent) 52%,
+      color-mix(in srgb, #ffffff calc(var(--glass-alpha-end, 0.58) * 100%), transparent) 100%
+    ) !important;
+    backdrop-filter: blur(var(--glass-blur, 12px)) saturate(120%);
+    -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(120%);
+    box-shadow: var(--glass-shadow-card, 0 5px 14px -3px rgba(15, 23, 42, 0.042));
+  }
+
+  .dark:not([data-high-contrast="true"]) .glass-surface-primary,
+  .dark:not([data-high-contrast="true"]) :is(div, section, article):is(.rounded-2xl, .rounded-xl)[class*="bg-"][class*="border"]:not(:is(.rounded-2xl, .rounded-xl, .glass-surface-primary, .glass-surface-overlay) *):not([role="button"]):not([role="switch"]):not([role="dialog"]):not([role="listbox"]):not([aria-modal="true"]):not([class*="bg-orange-"]):not([class*="bg-emerald-"]):not([class*="bg-amber-"]):not([class*="bg-rose-"]):not([class*="bg-sky-"]):not([class*="bg-indigo-"]):not([class*="bg-gradient-"]):not(.no-glass):not(.glass-nested-plain):not(.glass-surface-secondary):not(.glass-surface-overlay) {
+    border-color: var(--glass-border, rgba(255, 255, 255, 0.08)) !important;
+    background-color: transparent !important;
+    background-image: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--surface-low) calc(var(--glass-alpha-start, 0.58) * 100%), transparent) 0%,
+      color-mix(in srgb, var(--surface) calc(var(--glass-alpha-mid, 0.55) * 100%), transparent) 52%,
+      color-mix(in srgb, var(--surface-high) calc(var(--glass-alpha-end, 0.52) * 100%), transparent) 100%
+    ) !important;
+    backdrop-filter: blur(var(--glass-blur, 12px)) saturate(120%);
+    -webkit-backdrop-filter: blur(var(--glass-blur, 12px)) saturate(120%);
+    box-shadow: var(--glass-shadow-card, 0 5px 14px -3px rgba(0, 0, 0, 0.22));
+  }
+
+  /* Glassmorphism OFF: Clean Opaque Dark-to-Light Gradient (Zero Blur) */
+  :root[data-backdrop-blur="false"]:not([data-high-contrast="true"]) .glass-surface-primary,
+  :root[data-backdrop-blur="false"]:not([data-high-contrast="true"]) :is(div, section, article):is(.rounded-2xl, .rounded-xl)[class*="bg-"][class*="border"]:not(:is(.rounded-2xl, .rounded-xl, .glass-surface-primary, .glass-surface-overlay) *):not([role="button"]):not([role="switch"]):not([role="dialog"]):not([role="listbox"]):not([aria-modal="true"]):not([class*="bg-orange-"]):not([class*="bg-emerald-"]):not([class*="bg-amber-"]):not([class*="bg-rose-"]):not([class*="bg-sky-"]):not([class*="bg-indigo-"]):not([class*="bg-gradient-"]):not(.no-glass):not(.glass-nested-plain) {
+    background-image: linear-gradient(135deg, #f6f8fb 0%, #fbfcfd 55%, #ffffff 100%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+  .dark[data-backdrop-blur="false"]:not([data-high-contrast="true"]) .glass-surface-primary,
+  .dark[data-backdrop-blur="false"]:not([data-high-contrast="true"]) :is(div, section, article):is(.rounded-2xl, .rounded-xl)[class*="bg-"][class*="border"]:not(:is(.rounded-2xl, .rounded-xl, .glass-surface-primary, .glass-surface-overlay) *):not([role="button"]):not([role="switch"]):not([role="dialog"]):not([role="listbox"]):not([aria-modal="true"]):not([class*="bg-orange-"]):not([class*="bg-emerald-"]):not([class*="bg-amber-"]):not([class*="bg-rose-"]):not([class*="bg-sky-"]):not([class*="bg-indigo-"]):not([class*="bg-gradient-"]):not(.no-glass):not(.glass-nested-plain) {
+    background-image: linear-gradient(135deg, var(--surface-low) 0%, var(--surface) 55%, var(--surface-high) 100%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+  }
+
+  /* Secondary Restrained Glass Surface (No Blur, No Heavy Shadow) */
+  .glass-surface-secondary {
+    border-color: var(--glass-border, rgba(15, 23, 42, 0.09)) !important;
+    background-color: color-mix(in srgb, var(--surface) calc(var(--glass-secondary-alpha, 0.44) * 100%), transparent) !important;
+    background-image: none !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+
+  /* Floating Overlay / Chrome Surface (Header, Sidebar, Modals, Dropdown Portals, Drawers) */
+  :root .glass-surface-overlay {
+    border-color: var(--glass-border, rgba(15, 23, 42, 0.09)) !important;
+    background-color: transparent !important;
+    background-image: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--surface-high) calc(var(--glass-overlay-alpha-start, 0.80) * 100%), transparent) 0%,
+      color-mix(in srgb, #ffffff calc(var(--glass-overlay-alpha-end, 0.75) * 100%), transparent) 100%
+    ) !important;
+    backdrop-filter: blur(var(--glass-overlay-blur, 14px)) saturate(125%);
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur, 14px)) saturate(125%);
+    box-shadow: var(--glass-shadow-overlay, 0 8px 20px -4px rgba(15, 23, 42, 0.075));
+  }
+  .dark .glass-surface-overlay {
+    border-color: var(--glass-border, rgba(255, 255, 255, 0.08)) !important;
+    background-color: transparent !important;
+    background-image: linear-gradient(
+      135deg,
+      color-mix(in srgb, var(--surface-low) calc(var(--glass-overlay-alpha-start, 0.77) * 100%), transparent) 0%,
+      color-mix(in srgb, var(--surface-high) calc(var(--glass-overlay-alpha-end, 0.72) * 100%), transparent) 100%
+    ) !important;
+    backdrop-filter: blur(var(--glass-overlay-blur, 14px)) saturate(125%);
+    -webkit-backdrop-filter: blur(var(--glass-overlay-blur, 14px)) saturate(125%);
+    box-shadow: var(--glass-shadow-overlay, 0 8px 20px -4px rgba(0, 0, 0, 0.30));
+  }
+
+  /* Nested Containers Inside Glass Surfaces: Flatten to Prevent Double Blur, Stacked Gradients & Shadows */
+  :root:not([data-high-contrast="true"]) :is(.rounded-2xl, .rounded-xl, .glass-surface-primary, .glass-surface-overlay) :is(div, section, article):is(.rounded-2xl, .rounded-xl, .rounded-lg)[class*="bg-"]:not(.glass-surface-overlay):not(.glass-surface-secondary):not([role="dialog"]):not([role="listbox"]):not([aria-modal="true"]):not([role="button"]):not([role="switch"]):not([role="tab"]):not(.rounded-full):not([class*="bg-orange-"]):not([class*="bg-emerald-"]):not([class*="bg-amber-"]):not([class*="bg-rose-"]):not([class*="bg-sky-"]):not([class*="bg-indigo-"]):not([class*="bg-purple-"]):not([class*="bg-slate-9"]):not([class*="bg-gradient-"]):not(.no-glass) {
+    background-image: none !important;
+    background-color: var(--glass-nested-bg, rgba(248, 250, 252, 0.50)) !important;
+    border-color: var(--glass-border, rgba(15, 23, 42, 0.09)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+
+  .glass-nested-plain {
+    background-image: none !important;
+    background-color: var(--glass-nested-bg, rgba(255, 255, 255, 0.03)) !important;
+    border-color: var(--glass-border, rgba(255, 255, 255, 0.08)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    box-shadow: none !important;
+  }
+
+  /* Restrained modal & dialog shadows across all floating admin dialogs */
+  :root:not([data-high-contrast="true"]) :is(div[class*="shadow-2xl"].rounded-2xl, div[class*="shadow-2xl"].rounded-3xl, div[class*="shadow-xl"].rounded-2xl, div[role="alertdialog"] > div, div[role="dialog"] > aside) {
+    box-shadow: var(--glass-shadow-overlay, 0 8px 20px -4px rgba(15, 23, 42, 0.08)) !important;
+  }
+
+  /* Unified Control Height Utility Classes matching AppDimensions (32 / 36 / 42px) */
+  .app-control-sm {
+    height: var(--control-h-sm, 32px);
+    min-height: var(--control-h-sm, 32px);
+  }
+  .app-control-md {
+    height: var(--control-h-md, 36px);
+    min-height: var(--control-h-md, 36px);
+  }
+  .app-control-lg {
+    height: var(--control-h-lg, 42px);
+    min-height: var(--control-h-lg, 42px);
+  }
+
+  /* Reduced Motion Mode */
+  [data-reduced-motion="true"] *,
+  [data-reduced-motion="true"] *::before,
+  [data-reduced-motion="true"] *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  /* Dynamic Accent Cascading for Buttons, Pills, and Highlights */
+  [data-accent]:not([data-accent="orange"]) .bg-orange-600,
+  [data-accent]:not([data-accent="orange"]) .bg-orange-500 {
+    background-color: var(--brand-primary) !important;
+  }
+
+  [data-accent]:not([data-accent="orange"]) .hover\:bg-orange-500:hover,
+  [data-accent]:not([data-accent="orange"]) .hover\:bg-orange-600:hover {
+    background-color: var(--brand-primary-hover) !important;
+  }
+
+  [data-accent]:not([data-accent="orange"]) .text-orange-600,
+  [data-accent]:not([data-accent="orange"]) .text-orange-500,
+  [data-accent]:not([data-accent="orange"]) .dark\:text-orange-400 {
+    color: var(--brand-primary) !important;
+  }
+
+  [data-accent]:not([data-accent="orange"]) .bg-orange-500\/10,
+  [data-accent]:not([data-accent="orange"]) .bg-orange-500\/15,
+  [data-accent]:not([data-accent="orange"]) .bg-orange-500\/20,
+  [data-accent]:not([data-accent="orange"]) .bg-orange-600\/10,
+  [data-accent]:not([data-accent="orange"]) .bg-orange-600\/15 {
+    background-color: var(--brand-primary-muted) !important;
+  }
+
+  [data-accent]:not([data-accent="orange"]) .border-orange-500,
+  [data-accent]:not([data-accent="orange"]) .border-orange-500\/30,
+  [data-accent]:not([data-accent="orange"]) .border-orange-500\/40,
+  [data-accent]:not([data-accent="orange"]) .border-orange-600 {
+    border-color: var(--brand-primary-border) !important;
+  }
+
+  [data-accent]:not([data-accent="orange"]) .hover\:border-orange-500\/50:hover,
+  [data-accent]:not([data-accent="orange"]) .hover\:border-orange-500:hover {
+    border-color: var(--brand-primary) !important;
+  }
+
+  [data-accent]:not([data-accent="orange"]) .accent-orange-600 {
+    accent-color: var(--brand-primary) !important;
+  }
+
   * {
     scrollbar-width: thin;
     scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+  }
+
+  .no-scrollbar::-webkit-scrollbar,
+  .scrollbar-none::-webkit-scrollbar {
+    display: none;
+  }
+  .no-scrollbar,
+  .scrollbar-none {
+    -ms-overflow-style: none;
+    scrollbar-width: none !important;
+  }
+
+  html {
+    background-color: var(--canvas);
+    scrollbar-gutter: stable;
+  }
+
+  @supports not (scrollbar-gutter: stable) {
+    html {
+      overflow-y: scroll;
+    }
+  }
+
+  .stable-scrollbar-gutter {
+    scrollbar-gutter: stable;
   }
 
   body {
@@ -46,6 +444,41 @@
 
   .dark body {
     color: #f8fafc;
+  }
+
+  input,
+  textarea,
+  select {
+    color-scheme: light;
+    color: #0f172a;
+  }
+
+  .dark input,
+  .dark textarea,
+  .dark select {
+    color-scheme: dark;
+    color: #f8fafc;
+  }
+
+  /* Modern Web Guidance: Normalize browser autofill styling across both light and dark themes */
+  input:is(:autofill, :-webkit-autofill),
+  textarea:is(:autofill, :-webkit-autofill),
+  select:is(:autofill, :-webkit-autofill) {
+    -webkit-text-fill-color: #0f172a !important;
+    caret-color: #0f172a !important;
+    box-shadow: inset 0 0 0 100vmax #f8fafc !important;
+    -webkit-box-shadow: inset 0 0 0 100vmax #f8fafc !important;
+    transition: background-color 5000s ease-in-out 0s;
+  }
+
+  .dark input:is(:autofill, :-webkit-autofill),
+  .dark textarea:is(:autofill, :-webkit-autofill),
+  .dark select:is(:autofill, :-webkit-autofill) {
+    -webkit-text-fill-color: #f8fafc !important;
+    caret-color: #f8fafc !important;
+    box-shadow: inset 0 0 0 100vmax #141b29 !important;
+    -webkit-box-shadow: inset 0 0 0 100vmax #141b29 !important;
+    transition: background-color 5000s ease-in-out 0s;
   }
 
   ::selection {
@@ -104,5 +537,31 @@
 .scrollbar-none::-webkit-scrollbar,
 .no-scrollbar::-webkit-scrollbar {
   display: none; /* Chrome, Safari and Opera */
+}
+
+@keyframes drawerSlideIn {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+
+.animate-drawer-slide-in {
+  animation: drawerSlideIn 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes fadeInBackdrop {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.animate-fade-in-backdrop {
+  animation: fadeInBackdrop 0.2s ease-out forwards;
 }
 

@@ -76,6 +76,58 @@ final oledModeProvider = StateNotifierProvider<OledModeNotifier, bool>((ref) {
   return OledModeNotifier(ref);
 });
 
+class GlassmorphismNotifier extends StateNotifier<bool> {
+  final Ref _ref;
+
+  GlassmorphismNotifier(this._ref)
+      : super(_ref.read(userPreferencesProvider).glassmorphismEnabled) {
+    _ref.listen<UserPreferences>(userPreferencesProvider, (_, next) {
+      if (state != next.glassmorphismEnabled) {
+        state = next.glassmorphismEnabled;
+      }
+    });
+  }
+
+  void setEnabled(bool enabled) {
+    state = enabled;
+    _ref.read(userPreferencesProvider.notifier).setGlassmorphismEnabled(enabled);
+  }
+}
+
+final glassmorphismProvider =
+    StateNotifierProvider<GlassmorphismNotifier, bool>((ref) {
+  return GlassmorphismNotifier(ref);
+});
+
+class GlassTransparencyNotifier extends StateNotifier<double> {
+  final Ref _ref;
+
+  GlassTransparencyNotifier(this._ref)
+      : super(_ref.read(userPreferencesProvider).glassTransparency) {
+    _ref.listen<UserPreferences>(userPreferencesProvider, (_, next) {
+      if ((state - next.glassTransparency).abs() > 0.001) {
+        state = next.glassTransparency;
+      }
+    });
+  }
+
+  void setTransparency(double transparency) {
+    final safe = transparency
+        .clamp(
+          UserPreferences.minGlassTransparency,
+          UserPreferences.maxGlassTransparency,
+        )
+        .toDouble();
+    state = safe;
+    _ref.read(userPreferencesProvider.notifier).setGlassTransparency(safe);
+  }
+}
+
+final glassTransparencyProvider =
+    StateNotifierProvider<GlassTransparencyNotifier, double>((ref) {
+  return GlassTransparencyNotifier(ref);
+});
+
 class FontPresetNotifier extends StateNotifier<FontPresetItem> {
   final Ref _ref;
 
@@ -97,4 +149,30 @@ class FontPresetNotifier extends StateNotifier<FontPresetItem> {
 
 final fontPresetProvider = StateNotifierProvider<FontPresetNotifier, FontPresetItem>((ref) {
   return FontPresetNotifier(ref);
+});
+
+class FontScaleNotifier extends StateNotifier<double> {
+  final Ref _ref;
+
+  FontScaleNotifier(this._ref)
+      : super(_ref.read(userPreferencesProvider).fontScale) {
+    _ref.listen<UserPreferences>(userPreferencesProvider, (_, next) {
+      if ((state - next.fontScale).abs() > 0.001) {
+        state = next.fontScale;
+      }
+    });
+  }
+
+  void setFontScale(double scale) {
+    final clamped = scale.clamp(
+      UserPreferences.minFontScale,
+      UserPreferences.maxFontScale,
+    );
+    state = clamped;
+    _ref.read(userPreferencesProvider.notifier).setFontScale(clamped);
+  }
+}
+
+final fontScaleProvider = StateNotifierProvider<FontScaleNotifier, double>((ref) {
+  return FontScaleNotifier(ref);
 });

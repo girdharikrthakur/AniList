@@ -14,8 +14,34 @@ import {
   IconX,
   IconSearchOff,
   IconSync,
+  IconFlame,
+  IconSwords,
+  IconHeart,
+  IconCoffee,
+  IconRocket,
+  IconPortal,
+  IconGamepad,
+  IconTrophyCup,
+  IconCrown,
+  IconTv,
+  IconCalendar,
+  IconMusic,
+  IconSkull,
+  IconBrain,
+  IconBookOpen,
+  IconGhost,
+  IconDiamondGem,
+  IconCrosshair,
+  IconPalette,
+  IconLightning,
+  IconGlobe,
+  IconSpark,
+  IconCompass,
+  IconFilm,
+  IconProps,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
+import { extractErrorMessage } from '../lib/errorUtils';
 import { CustomSelect } from '../components/CustomDropdown';
 import { Tooltip } from '../components/CustomTooltip';
 
@@ -28,6 +54,57 @@ export interface DiscoverRailItem {
   enabled: boolean;
   limit: number;
   unlimited?: boolean;
+  icon?: string;
+}
+
+export interface RailIconOption {
+  id: string;
+  label: string;
+  icon: React.FC<IconProps>;
+}
+
+export const RAIL_ICON_OPTIONS: RailIconOption[] = [
+  { id: 'flame', label: 'Trending & Hot', icon: IconFlame },
+  { id: 'swords', label: 'Action & Combat', icon: IconSwords },
+  { id: 'heart', label: 'Romance & Drama', icon: IconHeart },
+  { id: 'coffee', label: 'Slice of Life & Relaxing', icon: IconCoffee },
+  { id: 'rocket', label: 'Sci-Fi & Cyberpunk', icon: IconRocket },
+  { id: 'portal', label: 'Isekai & Reincarnation', icon: IconPortal },
+  { id: 'gamepad', label: 'Gaming & Virtual Reality', icon: IconGamepad },
+  { id: 'trophy', label: 'Top Rated & Acclaimed', icon: IconTrophyCup },
+  { id: 'crown', label: 'Masterpiece & Classics', icon: IconCrown },
+  { id: 'tv', label: 'Seasonal Broadcast', icon: IconTv },
+  { id: 'calendar', label: 'Weekly Airing Schedule', icon: IconCalendar },
+  { id: 'music', label: 'Music & Idol Concerts', icon: IconMusic },
+  { id: 'skull', label: 'Horror & Survival', icon: IconSkull },
+  { id: 'brain', label: 'Psychological & Mystery', icon: IconBrain },
+  { id: 'book', label: 'Manga & Light Novels', icon: IconBookOpen },
+  { id: 'ghost', label: 'Supernatural & Yokai', icon: IconGhost },
+  { id: 'diamond', label: 'Hidden Gems', icon: IconDiamondGem },
+  { id: 'target', label: 'Tournaments & Martial Arts', icon: IconCrosshair },
+  { id: 'palette', label: 'Artistry & Studio Showcase', icon: IconPalette },
+  { id: 'lightning', label: 'Super Power & Hype', icon: IconLightning },
+  { id: 'globe', label: 'Global Hits & Worldwide', icon: IconGlobe },
+  { id: 'spark', label: 'Magic & Fantasy Wonders', icon: IconSpark },
+  { id: 'compass', label: 'Adventure & Exploration', icon: IconCompass },
+  { id: 'film', label: 'Cinematic Movies & OVAs', icon: IconFilm },
+];
+
+export function resolveRailIconComponent(iconId?: string, fallbackId?: string): React.FC<IconProps> {
+  const targetId = (iconId || '').toLowerCase();
+  const match = RAIL_ICON_OPTIONS.find((o) => o.id === targetId);
+  if (match) return match.icon;
+
+  const fId = (fallbackId || '').toLowerCase();
+  if (fId === 'trending') return IconFlame;
+  if (fId === 'seasonal') return IconCalendar;
+  if (fId === 'top_rated') return IconTrophyCup;
+  if (fId.includes('action')) return IconSwords;
+  if (fId.includes('romance')) return IconHeart;
+  if (fId.includes('slice')) return IconCoffee;
+  if (fId.includes('psych')) return IconBrain;
+  if (fId.includes('sci')) return IconRocket;
+  return IconSliders;
 }
 
 export const RELATED_TAGS_MAP: Record<string, string[]> = {
@@ -148,14 +225,14 @@ export function getSuggestedTags(category: string): string[] {
 }
 
 const DEFAULT_DISCOVER_RAILS: DiscoverRailItem[] = [
-  { id: 'trending', title: 'Trending Now', type: 'builtin', enabled: true, limit: 15 },
-  { id: 'seasonal', title: 'Popular This Season', type: 'builtin', enabled: true, limit: 15 },
-  { id: 'top_rated', title: 'All-Time Masterpieces', type: 'builtin', enabled: true, limit: 20 },
-  { id: 'action', title: 'Top Action & Adventure', type: 'genre', genre: 'Action', enabled: true, limit: 20 },
-  { id: 'romance', title: 'Romance & Drama Hits', type: 'genre', genre: 'Romance', enabled: true, limit: 20 },
-  { id: 'slice_of_life', title: 'Slice of Life & Relaxing', type: 'genre', genre: 'Slice of Life', enabled: true, limit: 20 },
-  { id: 'psychological', title: 'Psychological & Mind Games', type: 'genre', genre: 'Psychological', enabled: true, limit: 20 },
-  { id: 'sci_fi', title: 'Sci-Fi & Cyberpunk', type: 'genre', genre: 'Sci-Fi', enabled: true, limit: 20 },
+  { id: 'trending', title: 'Trending Now', type: 'builtin', icon: 'flame', enabled: true, limit: 15 },
+  { id: 'seasonal', title: 'Popular This Season', type: 'builtin', icon: 'calendar', enabled: true, limit: 15 },
+  { id: 'top_rated', title: 'All-Time Masterpieces', type: 'builtin', icon: 'trophy', enabled: true, limit: 20 },
+  { id: 'action', title: 'Top Action & Adventure', type: 'genre', genre: 'Action', icon: 'swords', enabled: true, limit: 20 },
+  { id: 'romance', title: 'Romance & Drama Hits', type: 'genre', genre: 'Romance', icon: 'heart', enabled: true, limit: 20 },
+  { id: 'slice_of_life', title: 'Slice of Life & Relaxing', type: 'genre', genre: 'Slice of Life', icon: 'coffee', enabled: true, limit: 20 },
+  { id: 'psychological', title: 'Psychological & Mind Games', type: 'genre', genre: 'Psychological', icon: 'brain', enabled: true, limit: 20 },
+  { id: 'sci_fi', title: 'Sci-Fi & Cyberpunk', type: 'genre', genre: 'Sci-Fi', icon: 'rocket', enabled: true, limit: 20 },
 ];
 
 export interface GenreCategoryGroup {
@@ -277,6 +354,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
   const [customTagInput, setCustomTagInput] = useState('');
   const [newRailUnlimited, setNewRailUnlimited] = useState(true);
   const [newRailLimit, setNewRailLimit] = useState(25);
+  const [newRailIcon, setNewRailIcon] = useState('portal');
 
   const finalGenre = isCustomGenre ? customGenreText.trim() : newRailGenre.trim();
 
@@ -305,9 +383,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
       onToast(label, 'ok');
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Failed to update setting';
+      const msg = extractErrorMessage(err, 'Failed to update setting');
       onToast(msg, 'err');
     },
   });
@@ -423,6 +499,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
       enabled: true,
       unlimited: newRailUnlimited,
       limit: newRailUnlimited ? 0 : (Number(newRailLimit) || 20),
+      icon: newRailIcon || 'portal',
     };
     saveRails([...activeRails, newRail], `Added "${newRail.title}" shelf`);
     setNewRailTitle('Top Isekai & Reincarnation Hits');
@@ -624,26 +701,37 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
               </div>
 
               <div>
-                <div className="flex items-center justify-between mb-1">
-                  <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
-                    Shelf Limit Strategy
-                  </label>
-                  <label className="flex items-center gap-1.5 cursor-pointer text-[10px] font-semibold text-orange-600 dark:text-orange-400">
-                    <input
-                      type="checkbox"
-                      checked={newRailUnlimited}
-                      onChange={(e) => setNewRailUnlimited(e.target.checked)}
-                      className="rounded border-slate-300 text-orange-600 focus:ring-orange-500 h-3.5 w-3.5"
-                    />
-                    <span>All in DB (Unlimited)</span>
-                  </label>
-                </div>
-                {newRailUnlimited ? (
-                  <div className="flex items-center justify-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
-                    <IconDatabase className="h-3.5 w-3.5" />
-                    <span>No Limit - Returns all matched anime</span>
+                  <div className="flex items-center justify-between mb-1">
+                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                      Shelf Limit Strategy
+                    </label>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={newRailUnlimited}
+                      onClick={() => setNewRailUnlimited((prev) => !prev)}
+                      className="flex items-center gap-2 cursor-pointer text-[10px] font-semibold text-orange-600 dark:text-orange-400"
+                    >
+                      <span
+                        className={`relative inline-flex h-4 w-7 shrink-0 rounded-full border-2 border-transparent transition-colors ${
+                          newRailUnlimited ? 'bg-orange-600' : 'bg-slate-300 dark:bg-white/15'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-3 w-3 transform rounded-full bg-white shadow transition ${
+                            newRailUnlimited ? 'translate-x-3' : 'translate-x-0'
+                          }`}
+                        />
+                      </span>
+                      <span>Unlimited (DB + Online)</span>
+                    </button>
                   </div>
-                ) : (
+                  {newRailUnlimited ? (
+                    <div className="flex items-center justify-center gap-2 rounded-lg border border-emerald-500/20 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                      <IconDatabase className="h-3.5 w-3.5" />
+                      <span>All Matches · Local DB + Online Sources</span>
+                    </div>
+                  ) : (
                   <input
                     type="number"
                     min={1}
@@ -654,6 +742,47 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                     className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] px-2.5 py-1.5 text-xs outline-none focus:border-orange-500 font-mono"
                   />
                 )}
+              </div>
+            </div>
+
+            {/* Shelf Icon Selection (24 Custom Minimalist Icons) */}
+            <div className="rounded-lg border border-slate-200 dark:border-white/10 bg-white/70 dark:bg-[#141b29]/70 p-3 space-y-2">
+              <div className="flex items-center justify-between">
+                <div className="text-xs font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                  <IconSliders className="h-3.5 w-3.5 text-orange-500" />
+                  <span>Shelf Icon Selection</span>
+                  <span className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
+                    (24 custom minimalist vector icons)
+                  </span>
+                </div>
+                <span className="text-[11px] font-mono font-semibold text-orange-600 dark:text-orange-400 bg-orange-500/10 px-2 py-0.5 rounded border border-orange-500/20">
+                  Selected: {RAIL_ICON_OPTIONS.find((o) => o.id === newRailIcon)?.label || newRailIcon}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 sm:grid-cols-6 md:grid-cols-8 gap-1.5 max-h-40 overflow-y-auto p-1.5 rounded-lg border border-slate-200/60 dark:border-white/5 bg-slate-50/50 dark:bg-white/[0.01]">
+                {RAIL_ICON_OPTIONS.map((opt) => {
+                  const IconComp = opt.icon;
+                  const isSelected = newRailIcon === opt.id;
+                  return (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => setNewRailIcon(opt.id)}
+                      title={opt.label}
+                      className={`flex flex-col items-center justify-center p-2 rounded-lg border transition cursor-pointer text-center ${
+                        isSelected
+                          ? 'border-orange-500 bg-orange-500/15 text-orange-600 dark:text-orange-400 shadow-xs'
+                          : 'border-transparent text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5'
+                      }`}
+                    >
+                      <IconComp className="w-5 h-5 mb-1 shrink-0" />
+                      <span className="text-[9px] font-medium truncate w-full leading-tight">
+                        {opt.label.split(' ')[0]}
+                      </span>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
@@ -776,7 +905,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                       ) : (
                         <IconAlertTriangle className="h-3 w-3" />
                       )}
-                      <span>{previewQuery.data?.total ?? 0} titles matched in local DB</span>
+                      <span>{previewQuery.data?.total ?? 0} titles matched (DB + Online)</span>
                     </span>
                   )}
                 </div>
@@ -795,7 +924,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                   )}
                   {newRailUnlimited && (
                     <span className="text-[10px] font-mono font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/20">
-                      Catch All: ON (No limit cap)
+                      Unlimited: DB + Online Sources
                     </span>
                   )}
                 </div>
@@ -804,7 +933,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
               {/* Mini Poster Preview Strip */}
               <div className="pt-2 border-t border-slate-100 dark:border-white/5">
                 <div className="text-[10px] uppercase tracking-wider font-semibold text-slate-400 mb-2">
-                  Sample Titles for this Shelf (Live DB Preview):
+                  Sample Titles for this Shelf (DB + Online Preview):
                 </div>
                 {previewQuery.isLoading ? (
                   <div className="flex items-center gap-2">
@@ -887,7 +1016,8 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                 <th className="px-4 py-2.5 w-16 text-center">Status</th>
                 <th className="px-4 py-2.5">Rail Name</th>
                 <th className="px-4 py-2.5 w-44 min-w-[150px]">Type</th>
-                <th className="px-4 py-2.5 w-32">Limit</th>
+                <th className="px-4 py-2.5 w-36 text-center">Unlimited Scrolling</th>
+                <th className="px-4 py-2.5 w-36">Limit</th>
                 <th className="px-4 py-2.5 w-20 text-right">Actions</th>
               </tr>
             </thead>
@@ -944,8 +1074,12 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
 
                   {/* Rail Title */}
                   <td className="px-4 py-2">
-                    <div className="font-semibold text-slate-800 dark:text-slate-200">
-                      {rail.title}
+                    <div className="font-semibold text-slate-800 dark:text-slate-200 flex items-center gap-2">
+                      {(() => {
+                        const IconComp = resolveRailIconComponent(rail.icon, rail.id);
+                        return <IconComp className="w-4 h-4 text-orange-500 shrink-0" />;
+                      })()}
+                      <span>{rail.title}</span>
                     </div>
                     <div className="text-[10px] font-mono text-slate-400">{rail.id}</div>
                     {rail.tags && rail.tags.length > 0 && (
@@ -984,22 +1118,41 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                     </div>
                   </td>
 
+                  {/* Unlimited Scrolling (DB + Online Sources) Toggle Switch */}
+                  <td className="px-4 py-2 text-center">
+                    <Tooltip
+                      content={
+                        rail.limit <= 0 || rail.unlimited
+                          ? 'Unlimited Scrolling ON (fetches Local DB + Online Sources)'
+                          : 'Turn on Unlimited Scrolling (DB + Online Sources)'
+                      }
+                      side="top"
+                    >
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={rail.limit <= 0 || Boolean(rail.unlimited)}
+                        onClick={() => handleLimitChange(index, rail.limit <= 0 || rail.unlimited ? 20 : 0)}
+                        className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                          rail.limit <= 0 || rail.unlimited ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-white/15'
+                        }`}
+                      >
+                        <span
+                          className={`inline-block h-4 w-4 transform rounded-full bg-white shadow transition ${
+                            rail.limit <= 0 || rail.unlimited ? 'translate-x-4' : 'translate-x-0'
+                          }`}
+                        />
+                      </button>
+                    </Tooltip>
+                  </td>
+
                   {/* Limit Input / Unlimited Pill */}
                   <td className="px-4 py-2">
                     {rail.limit <= 0 || rail.unlimited ? (
-                      <div className="inline-flex items-center gap-1.5">
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-mono text-[10px] font-semibold border border-emerald-500/20">
-                          <IconDatabase className="h-3 w-3" />
-                          All in DB
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => handleLimitChange(index, 20)}
-                          className="text-[10px] text-slate-400 hover:text-orange-500 underline cursor-pointer"
-                        >
-                          Set Limit
-                        </button>
-                      </div>
+                      <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-mono text-[10px] font-semibold border border-emerald-500/20">
+                        <IconDatabase className="h-3 w-3" />
+                        Unlimited (DB + Online)
+                      </span>
                     ) : (
                       <div className="inline-flex items-center gap-1.5">
                         <input
@@ -1011,13 +1164,6 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                           className="w-16 rounded border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-2 py-1 text-xs font-mono outline-none focus:border-orange-500 text-center"
                         />
                         <span className="text-[10px] text-slate-400">titles</span>
-                        <button
-                          type="button"
-                          onClick={() => handleLimitChange(index, 0)}
-                          className="text-[10px] text-slate-400 hover:text-orange-500 underline ml-1 cursor-pointer"
-                        >
-                          Unlimited
-                        </button>
                       </div>
                     )}
                   </td>

@@ -19,7 +19,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     else:
         expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
 
-    to_encode.update({"exp": expire, "iat": datetime.utcnow()})
+    to_encode.update({"exp": expire, "iat": datetime.utcnow(), "type": to_encode.get("type", "access")})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
 
@@ -37,9 +37,44 @@ def create_refresh_token() -> Tuple[str, str, datetime]:
 
 
 def decode_access_token(token: str) -> Optional[dict]:
-    """Decode and validate a JWT access token."""
+    """Decode and validate a JWT access token, rejecting non-access challenge tokens."""
     try:
         payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        tok_type = payload.get("type")
+        if tok_type is not None and tok_type != "access":
+            return None
+        return payload
+    except JWTError:
+        return None
+
+
+def create_mfa_token(
+    user_id: int, allowed_methods: list, expires_delta: Optional[timedelta] = None
+) -> Tuple[str, str]:
+    """
+    Create a short-lived (5-minute default) signed JWT challenge token for multi-factor authentication.
+    Returns: (encoded_jwt, jti).
+    """
+    jti = secrets.token_hex(16)
+    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=5))
+    payload = {
+        "sub": str(user_id),
+        "type": "mfa_challenge",
+        "allowed_methods": allowed_methods,
+        "jti": jti,
+        "iat": datetime.utcnow(),
+        "exp": expire,
+    }
+    encoded = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+    return encoded, jti
+
+
+def decode_mfa_token(token: str) -> Optional[dict]:
+    """Decode and validate an MFA challenge token, verifying its type is mfa_challenge."""
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        if payload.get("type") != "mfa_challenge":
+            return None
         return payload
     except JWTError:
         return None

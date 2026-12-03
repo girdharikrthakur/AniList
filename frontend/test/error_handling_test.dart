@@ -48,6 +48,22 @@ void main() {
       expect(formatted.message, isNot(contains('466')));
     });
 
+    test('maps 404 voice actor DioException to clean Voice Actor Unavailable message', () {
+      final err = _makeDioError(
+        type: DioExceptionType.badResponse,
+        statusCode: 404,
+        data: {'detail': "Voice actor 'Hisako Kotobuki' not found in database or catalog"},
+        message: "Voice actor 'Hisako Kotobuki' not found in database or catalog",
+      );
+
+      final formatted = AppErrorFormatter.format(err, fallbackSubject: 'voice actor');
+      expect(formatted.kind, AppErrorKind.notFound);
+      expect(formatted.title, 'Voice Actor Unavailable');
+      expect(formatted.message, 'Voice actor data is not available.');
+      expect(formatted.message, isNot(contains('DioException')));
+      expect(formatted.message, isNot(contains('Hisako Kotobuki')));
+    });
+
     test('maps timeout, network, auth, rate limit, and server DioExceptions cleanly', () {
       final timeout = AppErrorFormatter.format(
         _makeDioError(type: DioExceptionType.receiveTimeout),

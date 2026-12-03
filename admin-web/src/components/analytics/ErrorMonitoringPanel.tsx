@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { IconBug, IconShield, IconClock } from '../MinimalistIcons';
 import type { ErrorMonitoringResponse, ErrorGroupItem } from '../../types/admin';
+import { sanitizeErrorString } from '../../lib/errorUtils';
 
 interface ErrorMonitoringPanelProps {
   errors?: ErrorMonitoringResponse;
@@ -13,7 +14,6 @@ export const ErrorMonitoringPanel: React.FC<ErrorMonitoringPanelProps> = ({
   isLoading,
   onToast,
 }) => {
-  const [selectedError, setSelectedError] = useState<ErrorGroupItem | null>(null);
 
   if (isLoading) {
     return (
@@ -136,7 +136,7 @@ export const ErrorMonitoringPanel: React.FC<ErrorMonitoringPanelProps> = ({
                   </div>
 
                   <p className="font-mono text-xs text-rose-600 dark:text-rose-400 line-clamp-2 bg-rose-500/5 p-2 rounded-lg border border-rose-500/15">
-                    {err.message_sample}
+                    {sanitizeErrorString(err.message_sample)}
                   </p>
 
                   <div className="mt-2.5 flex items-center justify-between text-[11px] text-slate-400">

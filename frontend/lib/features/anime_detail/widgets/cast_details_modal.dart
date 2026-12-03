@@ -2,6 +2,7 @@ import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
@@ -235,7 +236,7 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                                     size: 48,
                                     color: colorScheme.onSurfaceVariant.withValues(alpha: 0.5)),
                                 const SizedBox(height: 12),
-                                Text('No matching characters found',
+                                Text(context.l10n.castNoMatchingCharacters,
                                     style: theme.textTheme.titleSmall?.copyWith(
                                         color: colorScheme.onSurfaceVariant)),
                               ],
@@ -266,13 +267,7 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                                   if (isNarrowCols) {
                                     return Container(
                                       padding: const EdgeInsets.all(7),
-                                      decoration: BoxDecoration(
-                                        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                                        borderRadius: BorderRadius.circular(12),
-                                        border: Border.all(
-                                          color: colorScheme.outlineVariant.withValues(alpha: 0.25),
-                                        ),
-                                      ),
+                                      decoration: AppSurfaces.cardDecoration(context, radius: 12),
                                       child: Column(
                                         mainAxisAlignment: MainAxisAlignment.center,
                                         children: [
@@ -336,13 +331,7 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
 
                                   return Container(
                             padding: const EdgeInsets.all(8),
-                            decoration: BoxDecoration(
-                              color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                              borderRadius: BorderRadius.circular(12),
-                              border: Border.all(
-                                color: colorScheme.outlineVariant.withValues(alpha: 0.25),
-                              ),
-                            ),
+                            decoration: AppSurfaces.cardDecoration(context, radius: 12),
                             child: Row(
                               children: [
                                 // Character Image
@@ -386,9 +375,10 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                                           char.nameNative!,
                                           style: TextStyle(
                                             fontSize: 10,
-                                            color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                                            color: colorScheme.onSurfaceVariant.withValues(alpha: 0.75),
                                           ),
-                                          maxLines: 1,
+                                          maxLines: 2,
+                                          softWrap: true,
                                           overflow: TextOverflow.ellipsis,
                                         ),
                                       const SizedBox(height: 4),

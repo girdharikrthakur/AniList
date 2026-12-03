@@ -2,6 +2,8 @@ import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/features/reports/widgets/report_issue_dialog.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
@@ -14,9 +16,12 @@ class ErrorStateWidget extends StatelessWidget {
   final String? message;
   final IconData? icon;
   final VoidCallback? onRetry;
-  final String retryLabel;
+  final String? retryLabel;
   final VoidCallback? onSecondaryAction;
   final String? secondaryLabel;
+  final String? targetType;
+  final String? targetId;
+  final String? targetTitle;
   final bool compact;
 
   const ErrorStateWidget({
@@ -27,9 +32,12 @@ class ErrorStateWidget extends StatelessWidget {
     this.message,
     this.icon,
     this.onRetry,
-    this.retryLabel = 'Try Again',
+    this.retryLabel,
     this.onSecondaryAction,
     this.secondaryLabel,
+    this.targetType,
+    this.targetId,
+    this.targetTitle,
     this.compact = false,
   });
 
@@ -39,9 +47,12 @@ class ErrorStateWidget extends StatelessWidget {
     String? subject,
     String? title,
     VoidCallback? onRetry,
-    String retryLabel = 'Try Again',
+    String? retryLabel,
     VoidCallback? onSecondaryAction,
     String? secondaryLabel,
+    String? targetType,
+    String? targetId,
+    String? targetTitle,
     bool compact = false,
   }) {
     return ErrorStateWidget(
@@ -53,12 +64,17 @@ class ErrorStateWidget extends StatelessWidget {
       retryLabel: retryLabel,
       onSecondaryAction: onSecondaryAction,
       secondaryLabel: secondaryLabel,
+      targetType: targetType,
+      targetId: targetId,
+      targetTitle: targetTitle,
       compact: compact,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final resolvedRetryLabel = retryLabel ?? l10n.tryAgain;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
@@ -72,7 +88,9 @@ class ErrorStateWidget extends StatelessWidget {
     final displayTitle = title ?? friendly.title;
     final displayMessage =
         (error == null && message != null && message!.trim().isNotEmpty)
-            ? message!.trim()
+            ? (AppErrorFormatter.looksTechnical(message!)
+                ? friendly.message
+                : message!.trim())
             : friendly.message;
     final displayHint = friendly.actionHint;
     final displayIcon = icon ?? friendly.icon;
@@ -130,7 +148,7 @@ class ErrorStateWidget extends StatelessWidget {
                       size: AniButtonSize.small,
                       onPressed: onRetry,
                       icon: Symbols.refresh,
-                      label: retryLabel,
+                      label: resolvedRetryLabel,
                     ),
                   ],
                 ],
@@ -141,36 +159,26 @@ class ErrorStateWidget extends StatelessWidget {
       );
     }
 
+    final glassEnabled = AniSurfaceStyle.isGlassEnabled(context);
     final surfaceColor = isDark
-        ? const Color(0xFF131823).withValues(alpha: 0.78)
-        : Colors.white.withValues(alpha: 0.90);
+        ? colorScheme.surfaceContainer.withValues(alpha: glassEnabled ? 0.78 : 1.0)
+        : colorScheme.surface.withValues(alpha: glassEnabled ? 0.88 : 1.0);
 
-    return Center(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.all(24),
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 460),
-          child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-              child: Container(
-                padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
-                decoration: BoxDecoration(
-                  color: surfaceColor,
-                  borderRadius: BorderRadius.circular(20),
-                  border: Border.all(
-                    color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.25),
-                  ),
-                  boxShadow: [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
-                      blurRadius: 24,
-                      offset: const Offset(0, 12),
-                    ),
-                  ],
-                ),
-                child: Column(
+    final innerCard = Container(
+      padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
+      decoration: BoxDecoration(
+        color: surfaceColor,
+        borderRadius: BorderRadius.circular(20),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.065),
+            blurRadius: 30,
+            spreadRadius: -4,
+            offset: const Offset(0, 12),
+          ),
+        ],
+      ),
+      child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Container(
@@ -240,26 +248,58 @@ class ErrorStateWidget extends StatelessWidget {
                           AniButton.primary(
                             onPressed: onRetry,
                             icon: Symbols.refresh,
-                            label: retryLabel,
+                            label: resolvedRetryLabel,
                           ),
                         AniButton.ghost(
                           onPressed: onSecondaryAction ??
                               () {
+                                final isNotFound = friendly.kind == AppErrorKind.notFound;
+                                final reportCategory = isNotFound ? 'data_error' : 'bug';
+                                final reportTitle = isNotFound && targetTitle != null
+                                    ? 'Missing $displayTitle: $targetTitle'
+                                    : displayTitle;
+                                final cleanDescription = isNotFound && targetTitle != null
+                                    ? '$displayMessage\nRequested item: $targetTitle'
+                                    : displayMessage;
                                 ReportIssueDialog.show(
                                   context,
-                                  initialCategory: 'bug',
-                                  initialDescription: 'Error occurred: $displayMessage\n$rawSource',
+                                  initialCategory: reportCategory,
+                                  initialTitle: reportTitle,
+                                  targetType: targetType,
+                                  targetId: targetId,
+                                  targetTitle: targetTitle,
+                                  initialDescription: cleanDescription,
                                 );
                               },
-                          icon: onSecondaryAction != null ? Symbols.arrow_back : Symbols.flag,
-                          label: secondaryLabel ?? 'Report Issue',
+                          icon: onSecondaryAction != null
+                              ? Symbols.arrow_back
+                              : (friendly.kind == AppErrorKind.notFound
+                                  ? Symbols.database
+                                  : Symbols.flag),
+                          label: secondaryLabel ??
+                              (friendly.kind == AppErrorKind.notFound
+                                  ? 'Report Missing Data'
+                                  : l10n.reportIssue),
                         ),
                       ],
                     ),
                   ],
                 ),
-              ),
-            ),
+    );
+
+    return Center(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.all(24),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 460),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(20),
+            child: glassEnabled
+                ? BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                    child: innerCard,
+                  )
+                : innerCard,
           ),
         ),
       ),

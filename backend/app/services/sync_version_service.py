@@ -41,6 +41,8 @@ _MODEL_DOMAINS: dict[str, set[str]] = {
     "WatchlistHistory": {"user"},
     "AnimeRating": {"catalog", "user"},
     "User": {"user"},
+    "UserNotification": {"user"},
+    "AnimeNotificationSubscription": {"user"},
 }
 
 _ts_lock = threading.Lock()
@@ -178,6 +180,10 @@ class SyncVersionService:
     @staticmethod
     def get_cached_global_timestamp() -> Optional[str]:
         return _memory_cache.get(GLOBAL_KEY)
+
+    @staticmethod
+    def get_cached_catalog_timestamp() -> Optional[str]:
+        return _memory_cache.get(CATALOG_KEY) or _memory_cache.get(GLOBAL_KEY)
 
     @staticmethod
     async def bump_domains(

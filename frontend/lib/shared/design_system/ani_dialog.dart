@@ -1,8 +1,93 @@
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/shared/design_system/ani_button.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
+
+typedef AniSelectionOption<T> = ({T value, String label, String? sublabel, IconData? icon});
+
+class AniSelectionOptionList<T> extends StatelessWidget {
+  final List<AniSelectionOption<T>> options;
+  final T? selectedValue;
+  final ValueChanged<T> onSelected;
+  final Color? Function(T value)? optionColor;
+
+  const AniSelectionOptionList({
+    super.key,
+    required this.options,
+    this.selectedValue,
+    required this.onSelected,
+    this.optionColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: options.map((opt) {
+        final isSel = opt.value == selectedValue;
+        final accent = optionColor?.call(opt.value) ?? colorScheme.primary;
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Material(
+            color: isSel
+                ? accent.withValues(alpha: 0.12)
+                : colorScheme.surfaceContainerHighest.withValues(alpha: 0.22),
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(10),
+              side: BorderSide(
+                color: isSel
+                    ? accent.withValues(alpha: 0.45)
+                    : colorScheme.outlineVariant.withValues(alpha: 0.18),
+                width: 1,
+              ),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: ListTile(
+              dense: true,
+              visualDensity: VisualDensity.compact,
+              leading: opt.icon != null
+                  ? Icon(
+                      opt.icon,
+                      size: 18,
+                      color: isSel
+                          ? accent
+                          : (optionColor != null
+                              ? accent.withValues(alpha: 0.85)
+                              : colorScheme.onSurfaceVariant),
+                    )
+                  : null,
+              title: Text(
+                opt.label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
+                  color: isSel ? accent : colorScheme.onSurface,
+                ),
+              ),
+              subtitle: opt.sublabel != null
+                  ? Text(
+                      opt.sublabel!,
+                      style: TextStyle(
+                        fontSize: 11,
+                        color: colorScheme.onSurfaceVariant,
+                      ),
+                    )
+                  : null,
+              trailing: isSel ? Icon(Symbols.check, size: 18, color: accent) : null,
+              onTap: () => onSelected(opt.value),
+            ),
+          ),
+        );
+      }).toList(),
+    );
+  }
+}
+
+typedef AniDialogActionsBuilder = List<Widget> Function(BuildContext dialogContext);
 
 class AniDialog extends StatelessWidget {
   final IconData? icon;
@@ -11,6 +96,7 @@ class AniDialog extends StatelessWidget {
   final String? subtitle;
   final Widget child;
   final List<Widget>? actions;
+  final AniDialogActionsBuilder? actionsBuilder;
   final double maxWidth;
   final bool showCloseButton;
 
@@ -22,9 +108,13 @@ class AniDialog extends StatelessWidget {
     this.subtitle,
     required this.child,
     this.actions,
+    this.actionsBuilder,
     this.maxWidth = 480,
     this.showCloseButton = true,
   });
+
+  static void pop<T>(BuildContext dialogContext, [T? result]) =>
+      _safePopDialog<T>(dialogContext, result);
 
   static void _safePopDialog<T>(BuildContext dialogContext, [T? result]) {
     final route = ModalRoute.of(dialogContext);
@@ -41,14 +131,15 @@ class AniDialog extends StatelessWidget {
     String? subtitle,
     required Widget child,
     List<Widget>? actions,
+    AniDialogActionsBuilder? actionsBuilder,
     double maxWidth = 480,
     bool barrierDismissible = true,
   }) {
     return showAniDialog<T>(
       context: context,
       barrierDismissible: barrierDismissible,
-      barrierColor: Colors.black.withValues(alpha: 0.55),
-      blurSigma: 14.0,
+      barrierColor: Colors.black.withValues(alpha: 0.42),
+      blurSigma: AniSurfaceStyle.isGlassEnabled(context) ? 10.0 : 0.0,
       builder: (ctx) => AniDialog(
         icon: icon,
         iconColor: iconColor,
@@ -56,6 +147,7 @@ class AniDialog extends StatelessWidget {
         subtitle: subtitle,
         maxWidth: maxWidth,
         actions: actions,
+        actionsBuilder: actionsBuilder,
         child: child,
       ),
     );
@@ -193,69 +285,31 @@ class AniDialog extends StatelessWidget {
   static Future<T?> select<T>({
     required BuildContext context,
     IconData icon = Symbols.check_circle,
+    Color? iconColor,
     required String title,
     String? subtitle,
-    required List<({T value, String label, String? sublabel, IconData? icon})> options,
+    required List<AniSelectionOption<T>> options,
     T? selectedValue,
+    Color? Function(T value)? optionColor,
+    double maxWidth = 480,
   }) {
     return show<T>(
       context: context,
       icon: icon,
+      iconColor: iconColor,
       title: title,
       subtitle: subtitle,
+      maxWidth: maxWidth,
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxHeight: 380),
         child: SingleChildScrollView(
           child: Builder(
-            builder: (dialogCtx) {
-              final colorScheme = Theme.of(dialogCtx).colorScheme;
-              return Column(
-                mainAxisSize: MainAxisSize.min,
-                children: options.map((opt) {
-                  final isSel = opt.value == selectedValue;
-                  return Padding(
-                    padding: const EdgeInsets.only(bottom: 6),
-                    child: Material(
-                      color: isSel ? colorScheme.primary.withValues(alpha: 0.12) : Colors.transparent,
-                      shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(10),
-                        side: BorderSide(
-                          color: isSel ? colorScheme.primary.withValues(alpha: 0.4) : Colors.transparent,
-                          width: 1,
-                        ),
-                      ),
-                      clipBehavior: Clip.antiAlias,
-                      child: ListTile(
-                        dense: true,
-                        visualDensity: VisualDensity.compact,
-                        leading: opt.icon != null
-                            ? Icon(opt.icon, size: 18, color: isSel ? colorScheme.primary : colorScheme.onSurfaceVariant)
-                            : null,
-                        title: Text(
-                          opt.label,
-                          style: TextStyle(
-                            fontSize: 12.5,
-                            fontWeight: isSel ? FontWeight.bold : FontWeight.w500,
-                            color: isSel ? colorScheme.primary : colorScheme.onSurface,
-                          ),
-                        ),
-                        subtitle: opt.sublabel != null
-                            ? Text(
-                                opt.sublabel!,
-                                style: TextStyle(
-                                  fontSize: 11,
-                                  color: colorScheme.onSurfaceVariant,
-                                ),
-                              )
-                            : null,
-                        trailing: isSel ? Icon(Symbols.check, size: 18, color: colorScheme.primary) : null,
-                        onTap: () => _safePopDialog<T>(dialogCtx, opt.value),
-                      ),
-                    ),
-                  );
-                }).toList(),
-              );
-            },
+            builder: (dialogCtx) => AniSelectionOptionList<T>(
+              options: options,
+              selectedValue: selectedValue,
+              optionColor: optionColor,
+              onSelected: (value) => _safePopDialog<T>(dialogCtx, value),
+            ),
           ),
         ),
       ),
@@ -266,11 +320,10 @@ class AniDialog extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
-
-    final bgColor = isDark
-        ? colorScheme.surfaceContainerHigh.withValues(alpha: 0.92)
-        : colorScheme.surface.withValues(alpha: 0.96);
+    final resolvedActions = <Widget>[
+      ...?actions,
+      if (actionsBuilder != null) ...actionsBuilder!(context),
+    ];
 
     return Dialog(
       backgroundColor: Colors.transparent,
@@ -282,29 +335,16 @@ class AniDialog extends StatelessWidget {
           maxHeight: MediaQuery.sizeOf(context).height * 0.86,
         ),
         child: Container(
-          decoration: BoxDecoration(
-            color: bgColor,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(
-              color: colorScheme.outlineVariant.withValues(alpha: isDark ? 0.35 : 0.25),
-              width: 1,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.12),
-                blurRadius: 24,
-                offset: const Offset(0, 10),
-              ),
-              BoxShadow(
-                color: colorScheme.primary.withValues(alpha: isDark ? 0.08 : 0.05),
-                blurRadius: 16,
-                offset: const Offset(0, 4),
-              ),
-            ],
+          decoration: AppSurfaces.cardDecoration(
+            context,
+            radius: 16,
+            tier: GlassSurfaceTier.overlay,
           ),
-          child: Material(
-            type: MaterialType.transparency,
-            child: Column(
+          child: GlassSurfaceScope(
+            insideGlassSurface: true,
+            child: Material(
+              type: MaterialType.transparency,
+              child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
@@ -355,7 +395,7 @@ class AniDialog extends StatelessWidget {
                     if (showCloseButton)
                       IconButton(
                         visualDensity: VisualDensity.compact,
-                        icon: const Icon(Symbols.close, size: 18),
+                        icon: Icon(Symbols.close, size: 18, color: colorScheme.onSurfaceVariant),
                         onPressed: () => _safePopDialog<void>(context),
                         tooltip: 'Close',
                       ),
@@ -373,7 +413,7 @@ class AniDialog extends StatelessWidget {
               ),
 
               // Actions
-              if (actions != null && actions!.isNotEmpty) ...[
+              if (resolvedActions.isNotEmpty) ...[
                 const Divider(height: 1, thickness: 0.5),
                 Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
@@ -381,11 +421,12 @@ class AniDialog extends StatelessWidget {
                     alignment: WrapAlignment.end,
                     spacing: 8,
                     runSpacing: 8,
-                    children: actions!,
+                    children: resolvedActions,
                   ),
                 ),
               ],
             ],
+          ),
           ),
           ),
         ),

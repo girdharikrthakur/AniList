@@ -107,211 +107,212 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
       padding: const EdgeInsets.all(14),
       borderRadius: BorderRadius.circular(14),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
-          // Header
-          Row(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Container(
-                padding: const EdgeInsets.all(6),
-                decoration: BoxDecoration(
-                  color: colorScheme.primary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(8),
-                ),
-                child: Icon(Symbols.bolt, size: 18, color: colorScheme.primary, fill: 1),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      'Binge Planner & Schedule',
-                      style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
-                    ),
-                    Text(
-                      remainingEps > 0
-                          ? '$remainingEps episodes left • ${_formatDurationHours(remainingMinutes)} net watch time'
-                          : totalEps != null
-                              ? 'Completed all $totalEps episodes'
-                              : 'Ongoing broadcast schedule',
-                      style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
-                    ),
-                  ],
-                ),
-              ),
-              if (remainingEps > 0)
-                InkWell(
-                  borderRadius: BorderRadius.circular(8),
-                  onTap: () => setState(() => _targetDateMode = !_targetDateMode),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
-                      borderRadius: BorderRadius.circular(8),
-                      border: Border.all(color: colorScheme.primary.withValues(alpha: 0.3)),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          _targetDateMode ? Symbols.speed : Symbols.calendar_month,
-                          size: 14,
-                          color: colorScheme.primary,
-                        ),
-                        const SizedBox(width: 4),
-                        Text(
-                          _targetDateMode ? 'Pace Mode' : 'Target Date',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
-                            color: colorScheme.primary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-            ],
-          ),
-
-          // Live Next Airing Countdown (if ongoing)
-          if (nextAiring != null) ...[
-            const SizedBox(height: 12),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-              decoration: BoxDecoration(
-                color: colorScheme.primary.withValues(alpha: 0.1),
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: colorScheme.primary.withValues(alpha: 0.32)),
-              ),
-              child: Row(
+              // Header
+              Row(
                 children: [
-                  Icon(Symbols.schedule, size: 17, color: colorScheme.primary, fill: 1),
-                  const SizedBox(width: 8),
+                  Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      color: colorScheme.primary.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Icon(Symbols.bolt, size: 18, color: colorScheme.primary, fill: 1),
+                  ),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Episode ${nextAiring.episode} drops in ${_formatCountdown(nextAiring.timeUntilAiring)}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w800,
-                            color: colorScheme.primary,
-                          ),
+                          'Binge Planner & Schedule',
+                          style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w800),
                         ),
                         Text(
-                          _formatLocalTime(nextAiring.airingAt),
-                          style: TextStyle(fontSize: 10.5, color: colorScheme.onSurfaceVariant),
+                          remainingEps > 0
+                              ? '$remainingEps episodes left • ${_formatDurationHours(remainingMinutes)} net watch time'
+                              : totalEps != null
+                                  ? 'Completed all $totalEps episodes'
+                                  : 'Ongoing broadcast schedule',
+                          style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
                         ),
                       ],
                     ),
                   ),
-                ],
-              ),
-            ),
-          ],
-
-          // Binge Calculator Controls (if remaining episodes > 0)
-          if (remainingEps > 0) ...[
-            const SizedBox(height: 12),
-            AniContentSwitcher(
-              duration: AppMotion.selectionDuration,
-              child: !_targetDateMode
-                  ? Column(
-                      key: const ValueKey('pace_mode'),
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        Wrap(
-                          alignment: WrapAlignment.spaceBetween,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          spacing: 8,
-                          runSpacing: 4,
+                  if (remainingEps > 0)
+                    InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => setState(() => _targetDateMode = !_targetDateMode),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+                        decoration: AppSurfaces.panelDecoration(
+                          context,
+                          radius: 8,
+                          borderColor: colorScheme.primary.withValues(alpha: 0.3),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              'Daily Pace: ${_episodesPerDay.toInt()} ${_episodesPerDay.toInt() == 1 ? 'episode' : 'episodes'}/day',
-                              style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                            Icon(
+                              _targetDateMode ? Symbols.speed : Symbols.calendar_month,
+                              size: 14,
+                              color: colorScheme.primary,
                             ),
+                            const SizedBox(width: 4),
                             Text(
-                              '~${_formatDurationHours(_episodesPerDay.toInt() * effectiveEpMinutes)} / day',
-                              style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
+                              _targetDateMode ? 'Pace Mode' : 'Target Date',
+                              style: TextStyle(
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.w700,
+                                color: colorScheme.primary,
+                              ),
                             ),
                           ],
                         ),
-                        SliderTheme(
-                          data: SliderTheme.of(context).copyWith(
-                            trackHeight: 4,
-                            thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
-                            overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
-                          ),
-                          child: Slider(
-                            value: _episodesPerDay,
-                            min: 1,
-                            max: 12,
-                            divisions: 11,
-                            onChanged: (v) => setState(() => _episodesPerDay = v),
-                          ),
-                        ),
-                      ],
-                    )
-                  : Column(
-                      key: const ValueKey('target_mode'),
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        InkWell(
-                          borderRadius: BorderRadius.circular(10),
-                          onTap: () async {
-                            final picked = await showDatePicker(
-                              context: context,
-                              initialDate: _targetDate,
-                              firstDate: DateTime.now(),
-                              lastDate: DateTime.now().add(const Duration(days: 365)),
-                            );
-                            if (picked != null) {
-                              setState(() => _targetDate = picked);
-                            }
-                          },
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                            decoration: BoxDecoration(
-                              color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                              borderRadius: BorderRadius.circular(10),
-                              border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.25)),
+                      ),
+                    ),
+                ],
+              ),
+
+              // Live Next Airing Countdown (if ongoing)
+              if (nextAiring != null) ...[
+                const SizedBox(height: 12),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary.withValues(alpha: 0.1),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: colorScheme.primary.withValues(alpha: 0.32)),
+                  ),
+                  child: Row(
+                    children: [
+                      Icon(Symbols.schedule, size: 17, color: colorScheme.primary, fill: 1),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Episode ${nextAiring.episode} drops in ${_formatCountdown(nextAiring.timeUntilAiring)}',
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w800,
+                                color: colorScheme.primary,
+                              ),
                             ),
-                            child: Row(
+                            Text(
+                              _formatLocalTime(nextAiring.airingAt),
+                              style: TextStyle(fontSize: 10.5, color: colorScheme.onSurfaceVariant),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // Binge Calculator Controls (if remaining episodes > 0)
+              if (remainingEps > 0) ...[
+                const SizedBox(height: 12),
+                AniContentSwitcher(
+                  duration: AppMotion.selectionDuration,
+                  child: !_targetDateMode
+                      ? Column(
+                          key: const ValueKey('pace_mode'),
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 4,
                               children: [
-                                Icon(Symbols.event, size: 17, color: colorScheme.primary),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text(
-                                    'Target Deadline: ${_formatShortDate(_targetDate)}',
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
                                 Text(
-                                  'Change',
-                                  style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: colorScheme.primary),
+                                  'Daily Pace: ${_episodesPerDay.toInt()} ${_episodesPerDay.toInt() == 1 ? 'episode' : 'episodes'}/day',
+                                  style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                ),
+                                Text(
+                                  '~${_formatDurationHours(_episodesPerDay.toInt() * effectiveEpMinutes)} / day',
+                                  style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
                                 ),
                               ],
                             ),
-                          ),
+                            SliderTheme(
+                              data: SliderTheme.of(context).copyWith(
+                                trackHeight: 4,
+                                thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7),
+                                overlayShape: const RoundSliderOverlayShape(overlayRadius: 14),
+                              ),
+                              child: Slider(
+                                value: _episodesPerDay,
+                                min: 1,
+                                max: 12,
+                                divisions: 11,
+                                onChanged: (v) => setState(() => _episodesPerDay = v),
+                              ),
+                            ),
+                          ],
+                        )
+                      : Column(
+                          key: const ValueKey('target_mode'),
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            InkWell(
+                              borderRadius: BorderRadius.circular(10),
+                              onTap: () async {
+                                final picked = await showDatePicker(
+                                  context: context,
+                                  initialDate: _targetDate,
+                                  firstDate: DateTime.now(),
+                                  lastDate: DateTime.now().add(const Duration(days: 365)),
+                                );
+                                if (picked != null) {
+                                  setState(() => _targetDate = picked);
+                                }
+                              },
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                                decoration: AppSurfaces.panelDecoration(context, radius: 10),
+                                child: Row(
+                                  children: [
+                                    Icon(Symbols.event, size: 17, color: colorScheme.primary),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: Text(
+                                        'Target Deadline: ${_formatShortDate(_targetDate)}',
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Text(
+                                      'Change',
+                                      style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold, color: colorScheme.primary),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(height: 10),
+                          ],
                         ),
-                        const SizedBox(height: 10),
-                      ],
-                    ),
-            ),
+                ),
+              ],
+            ],
+          ),
 
-            // Finish Projection Runway
+          // Finish Projection Runway (anchored at bottom for equal-height bento cards)
+          if (remainingEps > 0)
             Container(
               width: double.infinity,
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              decoration: BoxDecoration(
-                color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(10),
-              ),
+              decoration: AppSurfaces.panelDecoration(context, radius: 10),
               child: Wrap(
                 spacing: 12,
                 runSpacing: 8,
@@ -361,7 +362,6 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
                 ],
               ),
             ),
-          ],
         ],
       ),
     );

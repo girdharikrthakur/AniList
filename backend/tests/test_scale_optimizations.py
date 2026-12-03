@@ -1,4 +1,5 @@
 import uuid
+from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 from app.auth.jwt import create_access_token
@@ -7,10 +8,19 @@ from app.db.database import async_session_factory
 from app.main import app
 from app.models.anime import Anime
 from app.models.user import User
+from app.services.sync.anilist_client import anilist_client
+from app.services.sync.jikan_client import jikan_client
+from app.services.sync.kitsu_client import kitsu_client
 
 
 @pytest.mark.asyncio
-async def test_discover_bundle_and_cache_headers():
+async def test_discover_bundle_and_cache_headers(monkeypatch):
+    monkeypatch.setattr(anilist_client, "get_catalog_page", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(anilist_client, "get_catalog", AsyncMock(return_value=[]))
+    monkeypatch.setattr(anilist_client, "get_trending", AsyncMock(return_value=[]))
+    monkeypatch.setattr(anilist_client, "get_seasonal", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(kitsu_client, "search_anime", AsyncMock(return_value=([], False)))
     async with async_session_factory() as db:
         anime = Anime(
             title_romaji=f"ScaleBundle_{uuid.uuid4().hex[:6]}",
@@ -27,6 +37,8 @@ async def test_discover_bundle_and_cache_headers():
         db.add(anime)
         await db.commit()
 
+        await cache_service.delete_prefix("catalog:discover_bundle:")
+
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -37,6 +49,13 @@ async def test_discover_bundle_and_cache_headers():
         assert "trending" in body
         assert "seasonal" in body
         assert "top_rated" in body
+        assert "podium_2026" in body
+        assert isinstance(body["podium_2026"], list)
+        assert "upcoming_preview" in body
+        assert isinstance(body["upcoming_preview"], list)
+        assert "public_flags" in body
+        assert isinstance(body["public_flags"], dict)
+        assert "maintenance_mode" in body["public_flags"]
         assert "max-age=60" in (res.headers.get("cache-control") or "")
         assert res.headers.get("etag")
 

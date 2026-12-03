@@ -167,3 +167,148 @@ def test_cache_audit_schemas():
     assert audit.characters.total_cached == 12
     assert audit.dynamic_metrics.imdb_rating == 8.2
     assert audit.is_fully_cached is False
+
+
+@pytest.mark.asyncio
+async def test_storage_backfill_worker_state():
+    from app.services.storage.manager import StorageBackfillWorker
+
+    worker = StorageBackfillWorker.get_instance()
+    status = worker.get_status()
+    assert "is_running" in status
+    assert "status" in status
+    assert "percent_complete" in status
+    assert "rpm_limit" in status
+
+    # Stop test
+    worker.stop()
+    assert worker.is_running is False
+    assert worker.status == "STOPPED"
+
+
+@pytest.mark.asyncio
+async def test_filter_18_plus_query_exclusion():
+    from app.db.database import async_session_factory
+    from app.services.anime_service import AnimeService
+
+    async with async_session_factory() as db:
+        # Test list_anime with filter_18_plus=True
+        clean_res = await AnimeService.list_anime(db, page=1, per_page=50, filter_18_plus=True)
+        for item in clean_res.items:
+            lower_genres = [g.lower() for g in item.genres]
+            assert "hentai" not in lower_genres
+            assert "erotica" not in lower_genres
+
+
+@pytest.mark.asyncio
+async def test_cache_image_asset_negative_caches_404_urls(tmp_path, monkeypatch):
+    import httpx
+    from unittest.mock import AsyncMock
+    from app.services.storage import manager
+
+    manager.clear_dead_image_url_cache()
+    monkeypatch.setattr(manager, "is_safe_external_url", lambda url: True)
+    provider = LocalStorageProvider(base_dir=tmp_path, public_base_url="/media/cached")
+    dead_url = "https://s4.anilist.co/file/anilistcdn/character/large/b999999-oldhash.png"
+
+    mock_client = AsyncMock(spec=httpx.AsyncClient)
+    mock_client.get = AsyncMock(return_value=httpx.Response(404, content=b"Not Found"))
+
+    try:
+        first = await manager.cache_image_asset(dead_url, "characters/999999.jpg", provider, mock_client)
+        second = await manager.cache_image_asset(dead_url, "characters/999999.jpg", provider, mock_client)
+        assert first is None
+        assert second is None
+        assert mock_client.get.await_count == 1
+    finally:
+        manager.clear_dead_image_url_cache()
+
+
+@pytest.mark.asyncio
+async def test_upsert_refreshes_stale_external_character_and_va_images():
+    from sqlalchemy import select
+    from app.db.database import async_session_factory
+    from app.models.character import Character, VoiceActor
+    from app.services.anime_service import AnimeService
+
+    stale_payload = {
+        "id": 999881234,
+        "title": {"romaji": "Cache Refresh Test Anime", "english": "Cache Refresh Test Anime"},
+        "coverImage": {"large": "https://s4.anilist.co/cover.jpg", "medium": "https://s4.anilist.co/cover_m.jpg"},
+        "characters": {
+            "edges": [
+                {
+                    "role": "MAIN",
+                    "node": {
+                        "id": 881001,
+                        "name": {"full": "Stale Hash Char"},
+                        "image": {"large": "https://s4.anilist.co/file/anilistcdn/character/large/b881001-oldhash.png"},
+                    },
+                    "voiceActors": [
+                        {
+                            "name": {"full": "Test Seiyuu"},
+                            "languageV2": "Japanese",
+                            "image": {"large": "https://s4.anilist.co/file/anilistcdn/staff/large/n1-oldhash.png"},
+                        }
+                    ],
+                },
+                {
+                    "role": "SUPPORTING",
+                    "node": {
+                        "id": 881002,
+                        "name": {"full": "Cached Local Char"},
+                        "image": {"large": "/media/cached/characters/881002.jpg"},
+                    },
+                    "voiceActors": [],
+                },
+            ]
+        },
+    }
+    refreshed_payload = {
+        "id": 999881234,
+        "title": {"romaji": "Cache Refresh Test Anime", "english": "Cache Refresh Test Anime"},
+        "coverImage": {"large": "https://s4.anilist.co/cover.jpg", "medium": "https://s4.anilist.co/cover_m.jpg"},
+        "characters": {
+            "edges": [
+                {
+                    "role": "MAIN",
+                    "node": {
+                        "id": 881001,
+                        "name": {"full": "Stale Hash Char"},
+                        "image": {"large": "https://s4.anilist.co/file/anilistcdn/character/large/b881001-newhash.png"},
+                    },
+                    "voiceActors": [
+                        {
+                            "name": {"full": "Test Seiyuu"},
+                            "languageV2": "Japanese",
+                            "image": {"large": "https://s4.anilist.co/file/anilistcdn/staff/large/n1-newhash.png"},
+                        }
+                    ],
+                },
+                {
+                    "role": "SUPPORTING",
+                    "node": {
+                        "id": 881002,
+                        "name": {"full": "Cached Local Char"},
+                        "image": {"large": "https://s4.anilist.co/file/anilistcdn/character/large/b881002-new.png"},
+                    },
+                    "voiceActors": [],
+                },
+            ]
+        },
+    }
+
+    async with async_session_factory() as db:
+        anime = await AnimeService.upsert_from_anilist(db, stale_payload, commit=False)
+        await AnimeService.upsert_from_anilist(db, refreshed_payload, commit=False)
+        chars = (
+            await db.execute(select(Character).where(Character.anime_id == anime.id))
+        ).scalars().all()
+        by_cid = {c.anilist_char_id: c for c in chars}
+        assert by_cid[881001].image_url == "https://s4.anilist.co/file/anilistcdn/character/large/b881001-newhash.png"
+        assert by_cid[881002].image_url == "/media/cached/characters/881002.jpg"
+        va = (
+            await db.execute(select(VoiceActor).where(VoiceActor.character_id == by_cid[881001].id))
+        ).scalar_one()
+        assert va.image_url == "https://s4.anilist.co/file/anilistcdn/staff/large/n1-newhash.png"
+        await db.rollback()

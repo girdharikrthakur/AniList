@@ -10,7 +10,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 /// Generates a stable hardware hash (fp_<16_hex>) to reliably identify
 /// and distinguish physical devices across guest and authenticated sessions.
 class DeviceFingerprintUtil {
-  static const String _fingerprintStorageKey = 'analytics_device_fingerprint_v1';
+  static const String _fingerprintStorageKey = 'analytics_device_fingerprint_v2';
   static String? _inMemoryCachedFingerprint;
 
   /// Returns the currently cached device fingerprint if already computed.
@@ -34,15 +34,22 @@ class DeviceFingerprintUtil {
   }
 
   /// Computes or retrieves the deterministic device fingerprint.
-  /// If [context] is provided, physical resolution and DPR are factored in.
+  /// Uses strictly immutable physical hardware traits and CPU architecture, completely
+  /// independent from dynamic application window resizing, display scaling, or split-screen views.
   static Future<String> getOrComputeFingerprint([BuildContext? context]) async {
     final cached = getCachedFingerprint();
     if (cached != null) {
       return cached;
     }
 
-    // Safely extract display metrics synchronously before any async gap
-    final media = (context != null && context.mounted) ? MediaQuery.maybeOf(context) : null;
+    try {
+      final box = Hive.isBoxOpen('settings') ? Hive.box('settings') : await Hive.openBox('settings');
+      final saved = box.get(_fingerprintStorageKey);
+      if (saved is String && saved.startsWith('fp_') && saved.length >= 19) {
+        _inMemoryCachedFingerprint = saved;
+        return saved;
+      }
+    } catch (_) {}
 
     final buffer = StringBuffer();
 
@@ -57,7 +64,7 @@ class DeviceFingerprintUtil {
       }
     }
 
-    // 2. Hardware traits via device_info_plus
+    // 2. Hardware traits via device_info_plus (immutable system identifiers)
     try {
       final devInfo = DeviceInfoPlugin();
       if (!kIsWeb && Platform.isWindows) {
@@ -74,7 +81,8 @@ class DeviceFingerprintUtil {
         buffer.write('${l.machineId}|${l.name}|${l.versionId}|');
       } else if (!kIsWeb && Platform.isMacOS) {
         final m = await devInfo.macOsInfo;
-        buffer.write('${m.systemGUID}|${m.model}|${m.computerName}|${m.kernelVersion}|');
+        // Omit computerName for privacy (Subagent 10 audit finding)
+        buffer.write('${m.systemGUID}|${m.model}|${m.kernelVersion}|');
       } else if (kIsWeb) {
         final b = await devInfo.webBrowserInfo;
         buffer.write('${b.browserName.name}|${b.platform}|${b.userAgent}|${b.hardwareConcurrency}|${b.vendor}|');
@@ -88,20 +96,11 @@ class DeviceFingerprintUtil {
       }
     } catch (_) {}
 
-    // 4. Timezone & Locale
+    // 4. Timezone Name (Omit volatile minutes offset to prevent DST shift)
     try {
       final now = DateTime.now();
-      buffer.write('${now.timeZoneName}|${now.timeZoneOffset.inMinutes}|');
+      buffer.write('${now.timeZoneName}|');
     } catch (_) {}
-
-    // 5. Display Geometry
-    if (media != null) {
-      try {
-        final physW = (media.size.width * media.devicePixelRatio).round();
-        final physH = (media.size.height * media.devicePixelRatio).round();
-        buffer.write('${physW}x$physH@${media.devicePixelRatio.toStringAsFixed(2)}|');
-      } catch (_) {}
-    }
 
     final rawTraits = buffer.toString();
     final bytes = utf8.encode(rawTraits);
@@ -112,10 +111,8 @@ class DeviceFingerprintUtil {
     _inMemoryCachedFingerprint = fingerprint;
 
     try {
-      if (Hive.isBoxOpen('settings')) {
-        final box = Hive.box('settings');
-        box.put(_fingerprintStorageKey, fingerprint);
-      }
+      final box = Hive.isBoxOpen('settings') ? Hive.box('settings') : await Hive.openBox('settings');
+      await box.put(_fingerprintStorageKey, fingerprint);
     } catch (_) {}
 
     return fingerprint;

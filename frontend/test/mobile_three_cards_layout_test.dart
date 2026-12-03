@@ -216,7 +216,7 @@ void main() {
     );
 
     testWidgets(
-      'AiringScheduleScreen and skeleton grids render >= 3 cards horizontally on ${size.width.toInt()}x${size.height.toInt()}',
+      'AiringScheduleScreen renders spacious mobile 1-column cards and skeleton grids fit cleanly on ${size.width.toInt()}x${size.height.toInt()}',
       (tester) async {
         setMobileSurface(tester, size);
 
@@ -274,11 +274,11 @@ void main() {
         );
         await tester.pumpAndSettle();
 
-        expectHorizontalRowOfThree(tester, [
-          find.text('Frieren'),
-          find.text('Dandadan'),
-          find.text('Blue Box'),
-        ]);
+        final grid = tester.widget<GridView>(find.byType(GridView));
+        final delegate = grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+        expect(delegate.crossAxisCount, 1);
+        expect(find.text('Frieren'), findsOneWidget);
+        expect(find.text('Dandadan'), findsOneWidget);
         expect(tester.takeException(), isNull);
 
         // Also confirm ShimmerGrid, ShimmerCompactAnimeGrid, ShimmerScheduleGrid fit 320/360 without overflow

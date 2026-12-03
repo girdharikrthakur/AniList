@@ -125,6 +125,7 @@ void main() async {
         _safeOpenBox(AppConstants.communityBoxName),
         _safeOpenBox(AppConstants.watchlistBoxName),
         _safeOpenBox(AppConstants.settingsBoxName),
+        _safeOpenBox(AppConstants.offlineQueueBoxName),
       ]);
     } catch (e, st) {
       developer.log('Hive initialization warning: $e', name: 'AniTrack.Hive', error: e, stackTrace: st);

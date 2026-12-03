@@ -2,18 +2,20 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:url_launcher/url_launcher.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/router/guarded_navigation.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/features/watchlist/models/watchlist_model.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
+import 'package:anitrack/shared/design_system/in_app_notification.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 enum FranchiseOrderMode { release, story, canon }
 
 class _TimelineNode {
+  final int? animeId;
   final String title;
   final String relationLabel;
   final String? format;
@@ -22,12 +24,15 @@ class _TimelineNode {
   final double? avgScore;
   final String? coverImage;
   final int? anilistId;
-  final String? url;
+  final int? malId;
+  final String? externalUrl;
+  final bool isMangaOrNovel;
   final bool isCurrent;
   final bool isCanonCore;
   final int storyOrderWeight;
 
   const _TimelineNode({
+    this.animeId,
     required this.title,
     required this.relationLabel,
     this.format,
@@ -36,7 +41,9 @@ class _TimelineNode {
     this.avgScore,
     this.coverImage,
     this.anilistId,
-    this.url,
+    this.malId,
+    this.externalUrl,
+    this.isMangaOrNovel = false,
     this.isCurrent = false,
     this.isCanonCore = true,
     this.storyOrderWeight = 0,
@@ -84,6 +91,7 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
   List<_TimelineNode> _buildNodes() {
     final anime = widget.anime;
     final currentNode = _TimelineNode(
+      animeId: anime.id,
       title: anime.displayTitle,
       relationLabel: 'CURRENT',
       format: anime.format,
@@ -98,16 +106,22 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
     );
 
     final relNodes = anime.relations.map((rel) {
+      final isSourcePrint = rel.isMangaOrNovel;
       return _TimelineNode(
+        animeId: isSourcePrint ? null : rel.animeId,
         title: rel.title,
-        relationLabel: rel.relation.toUpperCase(),
-        format: rel.type,
+        relationLabel: isSourcePrint
+            ? 'SOURCE (${rel.relation.toUpperCase()})'
+            : rel.relation.toUpperCase(),
+        format: rel.type ?? rel.mediaType,
         year: rel.seasonYear,
         episodes: rel.episodes,
         avgScore: rel.avgScore,
         coverImage: rel.coverImage,
         anilistId: rel.anilistId,
-        url: rel.url,
+        malId: rel.malId,
+        externalUrl: rel.url,
+        isMangaOrNovel: isSourcePrint,
         isCurrent: false,
         isCanonCore: rel.isCanon ?? _isCanonRelation(rel.relation),
         storyOrderWeight: rel.storyOrderWeight ?? _weightForRelation(rel.relation),
@@ -182,27 +196,34 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
         ),
         const SizedBox(height: 10),
 
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            _ModeButton(
-              icon: Symbols.auto_stories,
-              label: 'Story Order',
-              selected: _mode == FranchiseOrderMode.story,
-              onTap: () => setState(() => _mode = FranchiseOrderMode.story),
+            Expanded(
+              child: _ModeButton(
+                icon: Symbols.auto_stories,
+                label: 'Story Order',
+                selected: _mode == FranchiseOrderMode.story,
+                onTap: () => setState(() => _mode = FranchiseOrderMode.story),
+              ),
             ),
-            _ModeButton(
-              icon: Symbols.calendar_today,
-              label: 'Release Order',
-              selected: _mode == FranchiseOrderMode.release,
-              onTap: () => setState(() => _mode = FranchiseOrderMode.release),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _ModeButton(
+                icon: Symbols.calendar_today,
+                label: 'Release Order',
+                selected: _mode == FranchiseOrderMode.release,
+                onTap: () => setState(() => _mode = FranchiseOrderMode.release),
+              ),
             ),
-            _ModeButton(
-              icon: Symbols.verified,
-              label: 'Canon Only',
-              selected: _mode == FranchiseOrderMode.canon,
-              onTap: () => setState(() => _mode = FranchiseOrderMode.canon),
+            const SizedBox(width: 8),
+            Expanded(
+              child: _ModeButton(
+                icon: Symbols.verified,
+                label: 'Canon Only',
+                selected: _mode == FranchiseOrderMode.canon,
+                onTap: () => setState(() => _mode = FranchiseOrderMode.canon),
+              ),
             ),
           ],
         ),
@@ -213,6 +234,7 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
         if (nextSequel != null && isNearEndOrDone) ...[
           GlassContainer(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            enableBlur: false,
             customBorder: Border.all(color: colorScheme.primary.withValues(alpha: 0.45)),
             child: InkWell(
               onTap: () => _openNode(context, nextSequel),
@@ -311,6 +333,9 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
   ) {
     if (node.isCurrent) return widget.currentWatchlistEntry;
     for (final item in items) {
+      if (node.animeId != null && item.anime.id == node.animeId) {
+        return item;
+      }
       if (node.anilistId != null && item.anime.anilistId == node.anilistId) {
         return item;
       }
@@ -321,21 +346,52 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
     return null;
   }
 
+  bool _isResolvingNode = false;
+
   Future<void> _openNode(BuildContext context, _TimelineNode node) async {
-    if (node.isCurrent) return;
-    if (node.anilistId != null) {
+    if (node.isCurrent || _isResolvingNode) return;
+    if (node.isMangaOrNovel) {
+      final targetUrl = node.externalUrl ??
+          (node.anilistId != null
+              ? 'https://anilist.co/manga/${node.anilistId}'
+              : null);
+      if (targetUrl != null && targetUrl.isNotEmpty) {
+        await safeLaunchExternalUrl(targetUrl, context: context);
+      } else if (context.mounted) {
+        InAppNotification.info(
+          context,
+          'Source reference "${node.title}" has no external link available.',
+        );
+      }
+      return;
+    }
+    if (node.animeId != null && node.animeId! > 0) {
       await GuardedNavigation.openAnimeDetail(
         context,
         ref,
-        animeId: node.anilistId!,
-        fallbackExternalUrl: node.url,
+        animeId: node.animeId!,
       );
       return;
     }
-    if (node.url != null) {
-      final uri = Uri.tryParse(node.url!);
-      if (uri != null) {
-        await launchUrl(uri, mode: LaunchMode.externalApplication);
+
+    setState(() => _isResolvingNode = true);
+    try {
+      final opened = await GuardedNavigation.resolveAndOpenAnimeDetail(
+        context,
+        ref,
+        anilistId: node.anilistId,
+        malId: node.malId,
+        title: node.title,
+      );
+      if (!opened && context.mounted) {
+        InAppNotification.warning(
+          context,
+          '"${node.title}" is not yet available in the catalog.',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _isResolvingNode = false);
       }
     }
   }
@@ -365,16 +421,17 @@ class _ModeButton extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected
               ? colorScheme.primary.withValues(alpha: 0.16)
-              : colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+              : AppSurfaces.panelFill(context),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: selected
                 ? colorScheme.primary.withValues(alpha: 0.55)
-                : colorScheme.outlineVariant.withValues(alpha: 0.25),
+                : AppSurfaces.borderColor(context),
           ),
         ),
         child: Row(
-          mainAxisSize: MainAxisSize.min,
+          mainAxisAlignment: MainAxisAlignment.center,
+          mainAxisSize: MainAxisSize.max,
           children: [
             Icon(
               icon,
@@ -382,12 +439,16 @@ class _ModeButton extends StatelessWidget {
               color: selected ? colorScheme.primary : colorScheme.onSurfaceVariant,
             ),
             const SizedBox(width: 5),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 11,
-                fontWeight: FontWeight.w700,
-                color: selected ? colorScheme.primary : colorScheme.onSurfaceVariant,
+            Flexible(
+              child: Text(
+                label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  color: selected ? colorScheme.primary : colorScheme.onSurfaceVariant,
+                ),
               ),
             ),
           ],
@@ -432,6 +493,7 @@ class _FranchiseNodeCard extends StatelessWidget {
       child: GlassContainer(
         padding: EdgeInsets.zero,
         borderRadius: BorderRadius.circular(12),
+        enableBlur: false,
         customBorder: Border.all(color: borderColor),
         child: InkWell(
           borderRadius: BorderRadius.circular(12),
@@ -453,7 +515,7 @@ class _FranchiseNodeCard extends StatelessWidget {
                         decoration: BoxDecoration(
                           color: node.isCurrent
                               ? colorScheme.primary.withValues(alpha: 0.18)
-                              : colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                              : AppSurfaces.panelFill(context),
                           borderRadius: BorderRadius.circular(5),
                         ),
                         child: Text(
@@ -478,16 +540,16 @@ class _FranchiseNodeCard extends StatelessWidget {
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                         decoration: BoxDecoration(
-                          color: const Color(0xFFFBBF24).withValues(alpha: 0.15),
+                          color: AppColors.adaptAccent(context, const Color(0xFFFBBF24)).withValues(alpha: 0.15),
                           borderRadius: BorderRadius.circular(4),
-                          border: Border.all(color: const Color(0xFFFBBF24).withValues(alpha: 0.35)),
+                          border: Border.all(color: AppColors.adaptAccent(context, const Color(0xFFFBBF24)).withValues(alpha: 0.35)),
                         ),
                         child: Text(
                           node.avgScore!.toStringAsFixed(1),
-                          style: const TextStyle(
+                          style: TextStyle(
                             fontSize: 10,
                             fontWeight: FontWeight.w700,
-                            color: Color(0xFFFBBF24),
+                            color: AppColors.adaptAccent(context, const Color(0xFFFBBF24)),
                           ),
                         ),
                       ),
@@ -604,7 +666,11 @@ class _FranchiseNodeCard extends StatelessWidget {
                   )
                 else
                   Text(
-                    node.isCurrent ? 'Viewing Now' : 'Tap to explore',
+                    node.isCurrent
+                        ? 'Viewing Now'
+                        : (node.isMangaOrNovel
+                            ? 'Open Source Reference'
+                            : 'Tap to explore'),
                     style: TextStyle(
                       fontSize: 10,
                       color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),

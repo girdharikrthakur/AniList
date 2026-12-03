@@ -122,3 +122,56 @@ async def test_watchlist_lifecycle():
         res_empty = await client.get("/api/v1/watchlist", headers=headers)
         assert res_empty.status_code == 200
         assert res_empty.json()["total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_watchlist_caps_progress_to_available_episodes():
+    import json
+    import time
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        uid = uuid.uuid4().hex[:8]
+        res_auth = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"wl_avail_{uid}@anitrack.com",
+                "username": f"wl_avail_{uid}",
+                "password": "Password123!",
+            },
+        )
+        assert res_auth.status_code == 201
+        headers = {"Authorization": f"Bearer {res_auth.json()['access_token']}"}
+
+        future_ts = int(time.time()) + 3600 * 24
+        async with async_session_factory() as db:
+            airing_anime = Anime(
+                title_romaji=f"Airing Anime {uid}",
+                status="RELEASING",
+                episodes=24,
+                next_airing_episode_json=json.dumps({"episode": 8, "airingAt": future_ts}),
+                format="TV",
+            )
+            airing_anime.genres = []
+            airing_anime.tags = []
+            airing_anime.characters = []
+            airing_anime.streaming_links = []
+            airing_anime.studios = []
+            airing_anime.episodes_list = []
+            db.add(airing_anime)
+            await db.commit()
+            await db.refresh(airing_anime)
+            anime_id = airing_anime.id
+
+        res_add = await client.post(
+            "/api/v1/watchlist",
+            json={"anime_id": anime_id, "status": "WATCHING", "progress": 12},
+            headers=headers,
+        )
+        assert res_add.status_code == 201
+        data = res_add.json()
+        assert data["anime"]["episodes"] == 24
+        assert data["anime"]["available_episodes"] == 7
+        assert data["progress"] == 7
+        assert data["status"] == "WATCHING"

@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/anime_detail/models/episode_note_model.dart';
 import 'package:anitrack/features/anime_detail/providers/episode_notes_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
@@ -26,7 +28,7 @@ class EpisodeNoteSheet extends ConsumerStatefulWidget {
     String? episodeTitle,
     EpisodeNoteModel? existingNote,
   }) {
-    return showModalBottomSheet(
+    return showAniModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -177,7 +179,7 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
           // Quick Rating slider / selector
           Row(
             children: [
-              Text('Episode Rating:', style: theme.textTheme.labelMedium),
+              Text(context.l10n.episodeNoteRatingLabel, style: theme.textTheme.labelMedium),
               const Spacer(),
               if (_rating != null)
                 Text(
@@ -188,7 +190,7 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
                   ),
                 )
               else
-                Text('Unrated', style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant)),
+                Text(context.l10n.episodeNoteUnrated, style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant)),
             ],
           ),
           Slider(
@@ -209,7 +211,7 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
               hintText: 'Jot your live impressions, plot twists, theories, or favorite quotes...',
               border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
               filled: true,
-              fillColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
+              fillColor: colorScheme.surfaceContainerLow,
             ),
           ),
           const SizedBox(height: 12),
@@ -221,7 +223,7 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
                 value: _isSpoiler,
                 onChanged: (val) => setState(() => _isSpoiler = val ?? false),
               ),
-              Text('Contains major plot spoilers', style: theme.textTheme.bodySmall),
+              Text(context.l10n.episodeNoteSpoilerLabel, style: theme.textTheme.bodySmall),
             ],
           ),
           const SizedBox(height: 16),
@@ -231,7 +233,9 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
             children: [
               Expanded(
                 child: AniButton.primary(
-                  label: widget.existingNote != null ? 'Update Note' : 'Save Episode Note',
+                  label: widget.existingNote != null
+                      ? context.l10n.episodeNoteUpdate
+                      : context.l10n.episodeNoteSave,
                   icon: Symbols.save,
                   isLoading: _isSaving,
                   onPressed: _isSaving ? null : _save,

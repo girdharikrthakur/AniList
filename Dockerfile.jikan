@@ -1,0 +1,19 @@
+# =====================================================================
+# AniTrack - Jikan REST API v4 Container Definition
+# =====================================================================
+# Based on official Jikan REST v4 (PHP / Lumen MyAnimeList parser)
+# To build locally:
+#   docker build -t anitrack/jikan-rest:latest -f Dockerfile.jikan .
+# =====================================================================
+
+FROM jikanme/jikan-rest:latest
+
+LABEL maintainer="AniTrack Team"
+LABEL description="Self-hosted Jikan REST v4 MyAnimeList proxy for AniTrack"
+
+# Expose standard Jikan REST port
+EXPOSE 8080
+
+# Default health check against Jikan v4 root endpoint
+HEALTHCHECK --interval=30s --timeout=10s --retries=3 --start-period=20s \
+  CMD curl -f http://localhost:8080/v4/anime/1 || exit 1

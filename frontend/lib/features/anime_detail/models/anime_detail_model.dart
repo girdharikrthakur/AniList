@@ -63,6 +63,9 @@ class StreamingLinkModel {
   final String? iconUrl;
   final String? color;
   final String type;
+  final String? regionCodes;
+  final bool isFreeWithAds;
+  final List<String> audioLanguages;
 
   const StreamingLinkModel({
     required this.id,
@@ -71,6 +74,9 @@ class StreamingLinkModel {
     this.iconUrl,
     this.color,
     this.type = 'streaming',
+    this.regionCodes,
+    this.isFreeWithAds = false,
+    this.audioLanguages = const [],
   });
 
   static const Set<String> _nonStreamingSites = {
@@ -128,6 +134,7 @@ class StreamingLinkModel {
   }
 
   factory StreamingLinkModel.fromJson(Map<String, dynamic> json) {
+    final rawAudio = (json['audio_languages'] as List<dynamic>?) ?? const [];
     return StreamingLinkModel(
       id: json['id'] as int,
       site: (json['site'] as String?) ?? 'Stream',
@@ -135,6 +142,35 @@ class StreamingLinkModel {
       iconUrl: json['icon_url'] as String?,
       color: json['color'] as String?,
       type: (json['type'] as String?) ?? 'streaming',
+      regionCodes: json['region_codes'] as String?,
+      isFreeWithAds: json['is_free_with_ads'] as bool? ?? false,
+      audioLanguages: rawAudio.map((e) => e.toString()).toList(),
+    );
+  }
+}
+
+class AudioTrackModel {
+  final int id;
+  final String language;
+  final String dubStatus;
+  final String platform;
+  final String verifiedSource;
+
+  const AudioTrackModel({
+    required this.id,
+    required this.language,
+    this.dubStatus = 'CONFIRMED',
+    this.platform = '',
+    this.verifiedSource = 'anilist_va',
+  });
+
+  factory AudioTrackModel.fromJson(Map<String, dynamic> json) {
+    return AudioTrackModel(
+      id: (json['id'] as num?)?.toInt() ?? 0,
+      language: (json['language'] as String?) ?? 'Japanese',
+      dubStatus: (json['dub_status'] as String?) ?? 'CONFIRMED',
+      platform: (json['platform'] as String?) ?? '',
+      verifiedSource: (json['verified_source'] as String?) ?? 'anilist_va',
     );
   }
 }
@@ -146,6 +182,7 @@ class EpisodeItemModel {
   final String? airDate;
   final bool isFiller;
   final bool isRecap;
+  final String canonType;
   final String? synopsis;
   final String? thumbnailUrl;
 
@@ -156,20 +193,61 @@ class EpisodeItemModel {
     this.airDate,
     this.isFiller = false,
     this.isRecap = false,
+    this.canonType = 'CANON',
     this.synopsis,
     this.thumbnailUrl,
   });
 
   factory EpisodeItemModel.fromJson(Map<String, dynamic> json) {
+    final isFiller = json['is_filler'] as bool? ?? false;
+    final isRecap = json['is_recap'] as bool? ?? false;
+    final rawCanonType = (json['canon_type'] as String?)?.toUpperCase();
+    final resolvedCanonType = rawCanonType != null && rawCanonType.isNotEmpty
+        ? rawCanonType
+        : (isRecap ? 'RECAP' : (isFiller ? 'FILLER' : 'CANON'));
     return EpisodeItemModel(
       id: json['id'] as int,
       number: json['number'] as int,
       title: json['title'] as String?,
       airDate: json['air_date'] as String?,
-      isFiller: json['is_filler'] as bool? ?? false,
-      isRecap: json['is_recap'] as bool? ?? false,
+      isFiller: isFiller,
+      isRecap: isRecap,
+      canonType: resolvedCanonType,
       synopsis: json['synopsis'] as String?,
       thumbnailUrl: resolveMediaUrl(json['thumbnail_url']),
+    );
+  }
+}
+
+class CanonBreakdownModel {
+  final int totalEpisodes;
+  final int canonEpisodes;
+  final int mixedCanonEpisodes;
+  final int animeCanonEpisodes;
+  final int fillerEpisodes;
+  final int recapEpisodes;
+  final double fillerPercentage;
+
+  const CanonBreakdownModel({
+    this.totalEpisodes = 0,
+    this.canonEpisodes = 0,
+    this.mixedCanonEpisodes = 0,
+    this.animeCanonEpisodes = 0,
+    this.fillerEpisodes = 0,
+    this.recapEpisodes = 0,
+    this.fillerPercentage = 0.0,
+  });
+
+  factory CanonBreakdownModel.fromJson(Map<String, dynamic> json) {
+    return CanonBreakdownModel(
+      totalEpisodes: (json['total_episodes'] as int?) ?? 0,
+      canonEpisodes: (json['canon_count'] as int?) ?? (json['canon_episodes'] as int?) ?? 0,
+      mixedCanonEpisodes:
+          (json['mixed_canon_count'] as int?) ?? (json['mixed_canon_episodes'] as int?) ?? 0,
+      animeCanonEpisodes: (json['anime_canon_count'] as int?) ?? 0,
+      fillerEpisodes: (json['filler_count'] as int?) ?? (json['filler_episodes'] as int?) ?? 0,
+      recapEpisodes: (json['recap_count'] as int?) ?? (json['recap_episodes'] as int?) ?? 0,
+      fillerPercentage: (json['filler_percentage'] as num?)?.toDouble() ?? 0.0,
     );
   }
 }
@@ -199,11 +277,13 @@ class StudioModel {
 }
 
 class AnimeRelationModel {
+  final int? animeId;
   final String relation;
   final String title;
   final int? anilistId;
   final int? malId;
   final String? type;
+  final String? mediaType;
   final String? status;
   final int? seasonYear;
   final int? episodes;
@@ -214,11 +294,13 @@ class AnimeRelationModel {
   final bool? isCanon;
 
   const AnimeRelationModel({
+    this.animeId,
     required this.relation,
     required this.title,
     this.anilistId,
     this.malId,
     this.type,
+    this.mediaType,
     this.status,
     this.seasonYear,
     this.episodes,
@@ -229,13 +311,21 @@ class AnimeRelationModel {
     this.isCanon,
   });
 
+  bool get isMangaOrNovel =>
+      mediaType?.toUpperCase() == 'MANGA' ||
+      type?.toUpperCase() == 'MANGA' ||
+      type?.toUpperCase() == 'NOVEL' ||
+      type?.toUpperCase() == 'ONE_SHOT';
+
   factory AnimeRelationModel.fromJson(Map<String, dynamic> json) {
     return AnimeRelationModel(
+      animeId: json['anime_id'] as int?,
       relation: (json['relation'] as String?) ?? 'Related',
       title: (json['title'] as String?) ?? 'Unknown Title',
       anilistId: json['anilist_id'] as int?,
       malId: json['mal_id'] as int?,
       type: json['type'] as String?,
+      mediaType: json['media_type'] as String?,
       status: json['status'] as String?,
       seasonYear: json['season_year'] as int?,
       episodes: json['episodes'] as int?,
@@ -290,7 +380,7 @@ class AnimeDetailModel extends AnimeModel {
   final List<StreamingLinkModel> streamingLinks;
   final List<EpisodeItemModel> episodesList;
   final List<String> screenshots;
-  final List<String> availableLanguages;
+  final List<AudioTrackModel> audioTracks;
   final List<StudioModel> studios;
   final List<AnimeRelationModel> relations;
   final String? trailerUrl;
@@ -308,12 +398,26 @@ class AnimeDetailModel extends AnimeModel {
   final String? mangaSourceType;
   final String? mangaStartChapter;
   final String? mangaStartVolume;
+  final String? mangaAdaptedRange;
+  final String? mangaSkippedNotes;
   final String? mangaAdaptationNotes;
   final String? mangaReadUrl;
+  final int? mangaSourceAnilistId;
+  final String? mangaVerificationSource;
+  final String? continuationStatus;
+  final CanonBreakdownModel? canonBreakdown;
 
   bool get hasMangaBridge =>
       (mangaStartChapter != null && mangaStartChapter!.isNotEmpty) ||
-      (mangaAdaptationNotes != null && mangaAdaptationNotes!.isNotEmpty);
+      (mangaAdaptedRange != null && mangaAdaptedRange!.isNotEmpty) ||
+      (mangaAdaptationNotes != null && mangaAdaptationNotes!.isNotEmpty) ||
+      (mangaSkippedNotes != null && mangaSkippedNotes!.isNotEmpty) ||
+      (mangaReadUrl != null && mangaReadUrl!.isNotEmpty);
+
+  bool get isContinuationVerified =>
+      mangaVerificationSource == 'admin_verified' ||
+      mangaVerificationSource == 'verified' ||
+      continuationStatus == 'VERIFIED';
 
   const AnimeDetailModel({
     required super.id,
@@ -343,7 +447,9 @@ class AnimeDetailModel extends AnimeModel {
     this.streamingLinks = const [],
     this.episodesList = const [],
     this.screenshots = const [],
-    this.availableLanguages = const [],
+    super.availableLanguages = const [],
+    super.watchPlatforms = const [],
+    this.audioTracks = const [],
     this.studios = const [],
     this.relations = const [],
     this.trailerUrl,
@@ -361,8 +467,14 @@ class AnimeDetailModel extends AnimeModel {
     this.mangaSourceType,
     this.mangaStartChapter,
     this.mangaStartVolume,
+    this.mangaAdaptedRange,
+    this.mangaSkippedNotes,
     this.mangaAdaptationNotes,
     this.mangaReadUrl,
+    this.mangaSourceAnilistId,
+    this.mangaVerificationSource,
+    this.continuationStatus,
+    this.canonBreakdown,
   });
 
   /// True when non-custom anime data is missing core fields or has broken placeholders.
@@ -393,7 +505,7 @@ class AnimeDetailModel extends AnimeModel {
     final rawStreams = (json['streaming_links'] as List<dynamic>?) ?? [];
     final rawEps = (json['episodes_list'] as List<dynamic>?) ?? [];
     final rawScreenshots = (json['screenshots'] as List<dynamic>?) ?? [];
-    final rawLangs = (json['available_languages'] as List<dynamic>?) ?? [];
+    final rawAudioTracks = (json['audio_tracks'] as List<dynamic>?) ?? [];
     final rawStudios = (json['studios'] as List<dynamic>?) ?? [];
     final rawRelations = (json['relations'] as List<dynamic>?) ?? [];
     final rawTags = (json['tags'] as List<dynamic>?) ?? [];
@@ -429,7 +541,12 @@ class AnimeDetailModel extends AnimeModel {
           .map((e) => resolveMediaUrl(e) ?? e.toString())
           .where((e) => e.isNotEmpty)
           .toList(),
-      availableLanguages: rawLangs.map((e) => e.toString()).toList(),
+      availableLanguages: base.availableLanguages,
+      watchPlatforms: base.watchPlatforms,
+      audioTracks: rawAudioTracks
+          .whereType<Map>()
+          .map((e) => AudioTrackModel.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
       studios: rawStudios.map((e) => StudioModel.fromJson(e as Map<String, dynamic>)).toList(),
       relations: rawRelations.map((e) => AnimeRelationModel.fromJson(e as Map<String, dynamic>)).toList(),
       trailerUrl: json['trailer_url'] as String?,
@@ -453,8 +570,18 @@ class AnimeDetailModel extends AnimeModel {
       mangaSourceType: json['manga_source_type'] as String?,
       mangaStartChapter: json['manga_start_chapter'] as String?,
       mangaStartVolume: json['manga_start_volume'] as String?,
+      mangaAdaptedRange: json['manga_adapted_range'] as String?,
+      mangaSkippedNotes: json['manga_skipped_notes'] as String?,
       mangaAdaptationNotes: json['manga_adaptation_notes'] as String?,
       mangaReadUrl: json['manga_read_url'] as String?,
+      mangaSourceAnilistId: json['manga_source_anilist_id'] as int?,
+      mangaVerificationSource: json['manga_verification_source'] as String?,
+      continuationStatus: json['continuation_status'] as String?,
+      canonBreakdown: json['canon_breakdown'] is Map
+          ? CanonBreakdownModel.fromJson(
+              Map<String, dynamic>.from(json['canon_breakdown'] as Map),
+            )
+          : null,
     );
   }
 }

@@ -3,7 +3,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/features/admin/models/admin_models.dart';
+import 'package:anitrack/features/admin/models/auth_security_config_model.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
+import 'package:anitrack/features/community/providers/tournament_provider.dart';
 
 final adminDashboardProvider = FutureProvider<AdminDashboardModel>((ref) async {
   final dio = ref.watch(dioProvider);
@@ -116,6 +118,211 @@ final syncLogsProvider = FutureProvider<List<SyncLogItemModel>>((ref) async {
   final res = await dio.get('/admin/sync/logs', queryParameters: {'limit': 20});
   final List<dynamic> data = res.data;
   return data.map((e) => SyncLogItemModel.fromJson(e as Map<String, dynamic>)).toList();
+});
+
+typedef ServiceLogQuery = ({String serviceType, String statusFilter, String search});
+
+final serviceVerificationOverviewProvider =
+    FutureProvider<ServiceVerificationOverviewModel>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/service-verification/overview');
+  return ServiceVerificationOverviewModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+final serviceDeliveryLogsProvider =
+    FutureProvider.family<ServiceDeliveryLogPageModel, ServiceLogQuery>((ref, query) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get(
+    '/admin/service-verification/logs',
+    queryParameters: {
+      if (query.serviceType != 'all') 'service_type': query.serviceType,
+      if (query.statusFilter != 'all') 'status': query.statusFilter,
+      if (query.search.isNotEmpty) 'search': query.search,
+      'per_page': 40,
+    },
+  );
+  return ServiceDeliveryLogPageModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+// Web-Parity Additional Admin Providers
+
+typedef ReportsQuery = ({String status, String severity, String category, String search, int page});
+
+final adminReportsProvider =
+    FutureProvider.family<AdminUserReportPageModel, ReportsQuery>((ref, query) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get(
+    '/admin/reports',
+    queryParameters: {
+      if (query.status.isNotEmpty) 'status': query.status,
+      if (query.severity.isNotEmpty) 'severity': query.severity,
+      if (query.category.isNotEmpty) 'category': query.category,
+      if (query.search.isNotEmpty) 'search': query.search,
+      'page': query.page,
+      'per_page': 20,
+    },
+  );
+  return AdminUserReportPageModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+typedef PostsQuery = ({String postType, String status, String q, int page});
+
+final adminPostsProvider =
+    FutureProvider.family<AdminCommunityPostPageModel, PostsQuery>((ref, query) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get(
+    '/community/posts',
+    queryParameters: {
+      'post_type': query.postType,
+      if (query.status != 'all') 'status': query.status,
+      if (query.q.isNotEmpty) 'q': query.q,
+      'page': query.page,
+      'per_page': 20,
+    },
+  );
+  return AdminCommunityPostPageModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+final adminAnimeGenresProvider = FutureProvider<List<AdminBreakdownModel>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/anime/genres');
+  final list = res.data as List<dynamic>? ?? const [];
+  return list.map((e) {
+    final m = e as Map<String, dynamic>;
+    return AdminBreakdownModel(
+      name: m['genre'] as String? ?? '',
+      count: (m['count'] as num?)?.toInt() ?? 0,
+    );
+  }).toList();
+});
+
+final adminSourcesHealthProvider = FutureProvider<List<AdminSourceHealthModel>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/sources/health');
+  final data = res.data as Map<String, dynamic>? ?? const {};
+  final sources = data['sources'] as List<dynamic>? ?? const [];
+  return sources.map((e) => AdminSourceHealthModel.fromJson(e as Map<String, dynamic>)).toList();
+});
+
+final adminSourceLogsProvider = FutureProvider<List<AdminSourceLogModel>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/source-logs', queryParameters: {'page': 1, 'page_size': 30});
+  final data = res.data as Map<String, dynamic>? ?? const {};
+  final items = data['items'] as List<dynamic>? ?? const [];
+  return items.map((e) => AdminSourceLogModel.fromJson(e as Map<String, dynamic>)).toList();
+});
+
+final adminBackupsProvider = FutureProvider<List<AdminBackupSnapshotModel>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/backups');
+  final data = res.data as Map<String, dynamic>? ?? const {};
+  final list = data['backups'] as List<dynamic>? ?? const [];
+  return list.map((e) => AdminBackupSnapshotModel.fromJson(e as Map<String, dynamic>)).toList();
+});
+
+final adminApiEndpointsProvider = FutureProvider<ApiEndpointCatalogModel>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/api-telemetry/endpoints');
+  return ApiEndpointCatalogModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+final adminApiQueriesProvider = FutureProvider.family<List<ApiQueryLogModel>, String>((ref, search) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get(
+    '/admin/api-telemetry/queries',
+    queryParameters: {
+      if (search.isNotEmpty) 'search': search,
+      'page': 1,
+      'page_size': 35,
+    },
+  );
+  final data = res.data as Map<String, dynamic>? ?? const {};
+  final items = data['items'] as List<dynamic>? ?? const [];
+  return items.map((e) => ApiQueryLogModel.fromJson(e as Map<String, dynamic>)).toList();
+});
+
+final adminSecurityIncidentsProvider = FutureProvider<SecurityIncidentPageModel>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/security/incidents');
+  return SecurityIncidentPageModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+final adminThreatActorsProvider = FutureProvider.family<List<ThreatActorModel>, bool>((ref, quarantinedOnly) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get(
+    '/admin/security/threat-intel/actors',
+    queryParameters: {
+      if (quarantinedOnly) 'quarantined_only': true,
+      'page': 1,
+      'page_size': 30,
+    },
+  );
+  final data = res.data as Map<String, dynamic>? ?? const {};
+  final actors = data['actors'] as List<dynamic>? ?? const [];
+  return actors.map((e) => ThreatActorModel.fromJson(e as Map<String, dynamic>)).toList();
+});
+
+final adminServerLogsProvider = FutureProvider.family<List<ServerLogItemModel>, ({String level, String logType, String search})>(
+  (ref, query) async {
+    final dio = ref.watch(dioProvider);
+    final res = await dio.get(
+      '/admin/server-logs',
+      queryParameters: {
+        if (query.level != 'ALL') 'level': query.level,
+        'log_type': query.logType,
+        if (query.search.isNotEmpty) 'search': query.search,
+        'limit': 100,
+      },
+    );
+    final data = res.data as Map<String, dynamic>? ?? const {};
+    final items = data['items'] as List<dynamic>? ?? const [];
+    return items.map((e) => ServerLogItemModel.fromJson(e as Map<String, dynamic>)).toList();
+  },
+);
+
+final adminUserAnalyticsOverviewProvider = FutureProvider.family<UserAnalyticsOverviewModel, int>((ref, days) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/analytics/users', queryParameters: {'days': days});
+  return UserAnalyticsOverviewModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+final adminAutomatedInsightsProvider = FutureProvider.family<List<AutomatedInsightItemModel>, int>((ref, days) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/analytics/automated-insights', queryParameters: {'days': days});
+  final data = res.data as Map<String, dynamic>? ?? const {};
+  final items = data['insights'] as List<dynamic>? ?? const [];
+  return items.map((e) => AutomatedInsightItemModel.fromJson(e as Map<String, dynamic>)).toList();
+});
+
+final adminUserInsightsProvider = FutureProvider.family<AdminUserBehaviorInsightsModel, int>((ref, userId) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/users/$userId/insights');
+  return AdminUserBehaviorInsightsModel.fromJson(res.data as Map<String, dynamic>);
+});
+
+final adminNotificationStatsProvider = FutureProvider<Map<String, dynamic>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/notifications/stats');
+  return Map<String, dynamic>.from(res.data as Map);
+});
+
+final adminStorageStatsProvider = FutureProvider<Map<String, dynamic>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/storage/stats');
+  return Map<String, dynamic>.from(res.data as Map);
+});
+
+final adminRedisStatsProvider = FutureProvider<Map<String, dynamic>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/redis/stats');
+  return Map<String, dynamic>.from(res.data as Map);
+});
+
+final adminTournamentsProvider = FutureProvider<List<AdminTournamentModel>>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/admin/tournaments');
+  final list = res.data as List<dynamic>? ?? const [];
+  return list.map((e) => AdminTournamentModel.fromJson(e as Map<String, dynamic>)).toList();
 });
 
 class AdminActionsNotifier extends StateNotifier<AsyncValue<void>> {
@@ -511,6 +718,361 @@ class AdminActionsNotifier extends StateNotifier<AsyncValue<void>> {
       return ContentPackModel.fromJson(res.data as Map<String, dynamic>);
     } catch (e) {
       _lastError = _extractError(e, 'Failed to generate content pack');
+      return null;
+    }
+  }
+
+  Future<ServiceProbeResultModel?> probeService({
+    required String endpoint,
+    required Map<String, dynamic> data,
+  }) async {
+    _lastError = null;
+    try {
+      final res = await _dio.post(endpoint, data: data);
+      _ref.invalidate(serviceVerificationOverviewProvider);
+      _ref.invalidate(serviceDeliveryLogsProvider);
+      _ref.invalidate(adminAuditLogsProvider);
+      return ServiceProbeResultModel.fromJson(
+        Map<String, dynamic>.from(res.data as Map),
+      );
+    } catch (e) {
+      _lastError = _extractError(e, 'Service verification probe failed');
+      return null;
+    }
+  }
+
+  Future<ServiceHealthCheckAllModel?> runLiveServiceChecks() async {
+    _lastError = null;
+    try {
+      final res = await _dio.post('/admin/service-verification/check-all');
+      _ref.invalidate(serviceVerificationOverviewProvider);
+      _ref.invalidate(serviceDeliveryLogsProvider);
+      _ref.invalidate(adminAuditLogsProvider);
+      return ServiceHealthCheckAllModel.fromJson(
+        Map<String, dynamic>.from(res.data as Map),
+      );
+    } catch (e) {
+      _lastError = _extractError(e, 'Live service check failed');
+      return null;
+    }
+  }
+
+  Future<bool> updateReport(int reportId, Map<String, dynamic> payload) {
+    return _executeBoolAction(
+      request: () => _dio.patch('/admin/reports/$reportId', data: payload),
+      fallbackError: 'Failed to update report',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminReportsProvider);
+        _ref.invalidate(adminAuditLogsProvider);
+      },
+    );
+  }
+
+  Future<bool> reviewCommunityPost(int postId, {required String action, String? reviewNotes}) {
+    return _executeBoolAction(
+      request: () => _dio.post(
+        '/admin/community/posts/$postId/review',
+        data: {
+          'action': action,
+          if (reviewNotes != null && reviewNotes.isNotEmpty) 'review_notes': reviewNotes,
+        },
+      ),
+      fallbackError: 'Failed to review post',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminPostsProvider);
+        _ref.invalidate(adminAuditLogsProvider);
+      },
+    );
+  }
+
+  Future<bool> deleteCommunityPost(int postId) {
+    return _executeBoolAction(
+      request: () => _dio.delete('/community/posts/$postId'),
+      fallbackError: 'Failed to delete post',
+      expectedStatuses: const [200, 204],
+      onSuccess: () {
+        _ref.invalidate(adminPostsProvider);
+        _ref.invalidate(adminAuditLogsProvider);
+      },
+    );
+  }
+
+  Future<bool> bulkDeleteCommunityPosts(List<int> ids) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/community/posts/bulk-delete', data: {'ids': ids}),
+      fallbackError: 'Bulk delete posts failed',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminPostsProvider);
+        _ref.invalidate(adminAuditLogsProvider);
+      },
+    );
+  }
+
+  Future<bool> resetSourceBreaker(String source) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/sources/$source/reset-breaker'),
+      fallbackError: 'Failed to reset circuit breaker',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminSourcesHealthProvider);
+      },
+    );
+  }
+
+  Future<bool> createManagedBackup() {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/backups/create'),
+      fallbackError: 'Failed to create backup snapshot',
+      expectedStatuses: const [200, 201],
+      onSuccess: () {
+        _ref.invalidate(adminBackupsProvider);
+        _ref.invalidate(adminAuditLogsProvider);
+      },
+    );
+  }
+
+  Future<bool> quarantineIp(String ip, {String? reason}) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/security/quarantine', data: {
+        'ip': ip,
+        if (reason != null && reason.isNotEmpty) 'reason': reason,
+      }),
+      fallbackError: 'Failed to quarantine IP',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminSecurityIncidentsProvider);
+        _ref.invalidate(adminThreatActorsProvider);
+      },
+    );
+  }
+
+  Future<bool> unquarantineIp(String ip) {
+    return _executeBoolAction(
+      request: () => _dio.delete('/admin/security/quarantine/${Uri.encodeComponent(ip)}'),
+      fallbackError: 'Failed to release IP',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminSecurityIncidentsProvider);
+        _ref.invalidate(adminThreatActorsProvider);
+      },
+    );
+  }
+
+  Future<bool> broadcastNotification(Map<String, dynamic> payload) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/notifications/broadcast', data: payload),
+      fallbackError: 'Broadcast failed',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminNotificationStatsProvider);
+      },
+    );
+  }
+
+  Future<bool> dispatchNotificationsNow() {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/notifications/dispatch'),
+      fallbackError: 'Dispatch failed',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminNotificationStatsProvider);
+      },
+    );
+  }
+
+  Future<bool> createTournament({
+    required String title,
+    required String season,
+    required int year,
+    required String status,
+    required List<int> animeIds,
+  }) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/tournaments', data: {
+        'title': title,
+        'season': season,
+        'year': year,
+        'status': status,
+        'anime_ids': animeIds,
+      }),
+      fallbackError: 'Failed to create tournament',
+      expectedStatuses: const [201],
+      onSuccess: () {
+        _ref.invalidate(adminTournamentsProvider);
+        _ref.invalidate(communityTournamentsProvider);
+        _ref.invalidate(seasonalTournamentProvider);
+        _ref.invalidate(seasonalTournamentByIdProvider);
+      },
+    );
+  }
+
+  Future<bool> updateTournament({
+    required String tournamentId,
+    required String title,
+    required String season,
+    required int year,
+    required String status,
+    required List<int> animeIds,
+  }) {
+    return _executeBoolAction(
+      request: () => _dio.patch('/admin/tournaments/$tournamentId', data: {
+        'title': title,
+        'season': season,
+        'year': year,
+        'status': status,
+        'anime_ids': animeIds,
+      }),
+      fallbackError: 'Failed to update tournament',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminTournamentsProvider);
+        _ref.invalidate(communityTournamentsProvider);
+        _ref.invalidate(seasonalTournamentProvider);
+        _ref.invalidate(seasonalTournamentByIdProvider);
+      },
+    );
+  }
+
+  Future<bool> activateTournament(String tournamentId) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/tournaments/$tournamentId/activate'),
+      fallbackError: 'Failed to activate tournament',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminTournamentsProvider);
+        _ref.invalidate(communityTournamentsProvider);
+        _ref.invalidate(seasonalTournamentProvider);
+        _ref.invalidate(seasonalTournamentByIdProvider);
+      },
+    );
+  }
+
+  Future<bool> resetTournamentVotes(String tournamentId) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/tournaments/$tournamentId/reset-votes'),
+      fallbackError: 'Failed to reset votes',
+      expectedStatuses: const [200],
+      onSuccess: () {
+        _ref.invalidate(adminTournamentsProvider);
+        _ref.invalidate(communityTournamentsProvider);
+        _ref.invalidate(seasonalTournamentProvider);
+        _ref.invalidate(seasonalTournamentByIdProvider);
+      },
+    );
+  }
+
+  Future<bool> deleteTournament(String tournamentId) {
+    return _executeBoolAction(
+      request: () => _dio.delete('/admin/tournaments/$tournamentId'),
+      fallbackError: 'Failed to delete tournament',
+      expectedStatuses: const [200, 204],
+      onSuccess: () {
+        _ref.invalidate(adminTournamentsProvider);
+        _ref.invalidate(communityTournamentsProvider);
+        _ref.invalidate(seasonalTournamentProvider);
+        _ref.invalidate(seasonalTournamentByIdProvider);
+      },
+    );
+  }
+
+  Future<AnimeDetailModel?> fetchAdminAnimeDetail(int animeId) async {
+    _lastError = null;
+    try {
+      final res = await _dio.get('/admin/anime/$animeId');
+      return AnimeDetailModel.fromJson(
+        Map<String, dynamic>.from(res.data as Map),
+      );
+    } catch (e) {
+      _lastError = _extractError(e, 'Failed to load anime details');
+      return null;
+    }
+  }
+
+  Future<bool> updateContinuation(int animeId, Map<String, dynamic> payload) {
+    return _executeBoolAction(
+      request: () => _dio.put('/anime/$animeId/continuation', data: payload),
+      fallbackError: 'Failed to update manga continuation',
+      expectedStatuses: const [200],
+      onSuccess: _invalidateCatalogAndMetrics,
+    );
+  }
+
+  Future<bool> replaceAudioTracks(int animeId, List<Map<String, dynamic>> tracks) {
+    return _executeBoolAction(
+      request: () => _dio.put('/anime/$animeId/audio-tracks', data: {'tracks': tracks}),
+      fallbackError: 'Failed to save audio tracks',
+      expectedStatuses: const [200],
+      onSuccess: _invalidateCatalogAndMetrics,
+    );
+  }
+
+  Future<bool> replaceStreamingLinks(int animeId, List<Map<String, dynamic>> links) {
+    return _executeBoolAction(
+      request: () => _dio.put('/anime/$animeId/streaming-links', data: {'links': links}),
+      fallbackError: 'Failed to save streaming platforms',
+      expectedStatuses: const [200],
+      onSuccess: _invalidateCatalogAndMetrics,
+    );
+  }
+
+  Future<bool> upsertAdminEpisode(int animeId, Map<String, dynamic> payload) {
+    return _executeBoolAction(
+      request: () => _dio.post('/admin/anime/$animeId/episodes', data: payload),
+      fallbackError: 'Failed to save episode canon entry',
+      expectedStatuses: const [200],
+      onSuccess: _invalidateCatalogAndMetrics,
+    );
+  }
+
+  Future<bool> deleteAdminEpisode(int animeId, int episodeId) {
+    return _executeBoolAction(
+      request: () => _dio.delete('/admin/anime/$animeId/episodes/$episodeId'),
+      fallbackError: 'Failed to delete episode entry',
+      expectedStatuses: const [200, 204],
+      onSuccess: _invalidateCatalogAndMetrics,
+    );
+  }
+
+  Future<int?> syncMicroTropeTaxonomy() async {
+    _lastError = null;
+    try {
+      final res = await _dio.post('/anime/tags/sync');
+      _invalidateCatalogAndMetrics();
+      final data = res.data as Map<String, dynamic>?;
+      return (data?['synced_count'] as num?)?.toInt() ?? 0;
+    } catch (e) {
+      _lastError = _extractError(e, 'Failed to sync AniList micro-trope taxonomy');
+      return null;
+    }
+  }
+
+  Future<AuthSecurityConfigModel?> fetchAuthSecurityConfig() async {
+    _lastError = null;
+    try {
+      final res = await _dio.get('/admin/auth-security/config');
+      return AuthSecurityConfigModel.fromJson(
+        Map<String, dynamic>.from(res.data as Map),
+      );
+    } catch (e) {
+      _lastError = _extractError(e, 'Failed to load OAuth & security configuration');
+      return null;
+    }
+  }
+
+  Future<AuthSecurityConfigModel?> saveAuthSecurityConfig(Map<String, dynamic> payload) async {
+    _lastError = null;
+    try {
+      final res = await _dio.post('/admin/auth-security/config', data: payload);
+      _ref.invalidate(serviceVerificationOverviewProvider);
+      _ref.invalidate(adminAuditLogsProvider);
+      return AuthSecurityConfigModel.fromJson(
+        Map<String, dynamic>.from(res.data as Map),
+      );
+    } catch (e) {
+      _lastError = _extractError(e, 'Failed to save OAuth & security configuration');
       return null;
     }
   }

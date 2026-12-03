@@ -44,8 +44,10 @@ Click on the **Variables** tab of the `anitrack-backend` service and add the fol
 | `SECRET_KEY` | *(Generate a 64-char random string)* | Used for JWT signing (see below) |
 | `CORS_ORIGINS` | `https://your-admin.netlify.app, https://your-app.netlify.app` | Authorized frontend web domains (comma-separated or JSON list) |
 | `ENABLE_IN_PROCESS_SCHEDULER` | `true` | Run sync scheduler inside API container *(set `false` if using dedicated worker)* |
-| `RUN_SCHEMA_CHECK_ON_STARTUP` | `false` | Migrations are applied via Alembic at boot |
+| `RUN_SCHEMA_CHECK_ON_STARTUP` | `false` | Migrations are applied via Alembic at boot (`alembic upgrade head`) |
 | `ANALYTICS_ASYNC_BUFFER` | `true` | In-memory queue for non-blocking telemetry writes |
+| `MEDIA_CDN_BASE_URL` | *(Optional)* | Public CDN/R2 URL (if omitted, automatically resolves `https://$RAILWAY_PUBLIC_DOMAIN` for `/media/` paths) |
+| `TRUST_PRIVATE_PROXIES` | `true` *(auto on Railway)* | Trusts Railway's internal reverse-proxy `X-Forwarded-For` headers for accurate client IP rate limiting |
 
 #### Generate a Strong `SECRET_KEY`:
 Run this in PowerShell or terminal:
@@ -55,7 +57,19 @@ python -c "import secrets; print(secrets.token_urlsafe(48))"
 
 ---
 
-### Step 4: Persistent Media Storage Strategy
+### Step 4: Create Your Initial Super-Admin Account
+A fresh Railway PostgreSQL database starts with zero users. After the first deploy completes and migrations finish, create your administrator account using Railway CLI (or a one-off Railway shell):
+```bash
+railway run python -m scripts.create_admin \
+  --email admin@yourdomain.com \
+  --username admin \
+  --password "ReplaceWithStrongPassword123!" \
+  --role super_admin
+```
+
+---
+
+### Step 5: Persistent Media Storage Strategy
 
 Container filesystems on cloud platforms like Railway are ephemeral by default. AniTrack provides two strategies for cached media assets (`/media/cached`):
 
@@ -73,7 +87,7 @@ Container filesystems on cloud platforms like Railway are ephemeral by default. 
 
 ---
 
-### Step 5: Generate a Public Domain & Verify
+### Step 6: Generate a Public Domain & Verify
 1. Go to **Settings** -> **Networking** -> Click **Generate Domain**.
 2. Railway will assign a public domain like `https://anitrack-backend-production.up.railway.app`.
 3. Verify the deployment:
@@ -119,10 +133,10 @@ When deploying **Admin Web** or **Flutter Web** to Netlify:
 1. Copy your Railway backend URL (e.g. `https://anitrack-backend-production.up.railway.app`).
 2. Add the backend URL to your Netlify site environment variables:
    - For **Admin Web**: `VITE_API_BASE_URL=https://anitrack-backend-production.up.railway.app/api/v1`
-   - For **Flutter Web**: `--dart-define=ANITRACK_API_BASE_URL=https://anitrack-backend-production.up.railway.app/api/v1`
-3. In Railway `anitrack-backend` -> **Variables**, add your Netlify domain to `CORS_ORIGINS`:
+   - For **Flutter Web**: `ANITRACK_API_BASE_URL=https://anitrack-backend-production.up.railway.app/api/v1` and `ANITRACK_WS_BASE_URL=wss://anitrack-backend-production.up.railway.app`
+3. In Railway `anitrack-backend` -> **Variables**, add your Netlify domain(s) to `CORS_ORIGINS`:
    ```ini
-   CORS_ORIGINS=https://your-site.netlify.app
+   CORS_ORIGINS=https://your-admin.netlify.app,https://your-app.netlify.app
    ```
 4. See [docs/NETLIFY_DEPLOYMENT.md](file:///i:/Antigravity%20Projects/AniList/docs/NETLIFY_DEPLOYMENT.md) for full details.
 

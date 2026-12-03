@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 
 typedef FeedQueryParams = ({
@@ -18,6 +19,7 @@ final feedPostsProvider = FutureProvider.family<FeedPostPaginationModel, FeedQue
   (ref, params) async {
     final dio = ref.watch(dioProvider);
     final cache = ref.watch(dataCacheServiceProvider);
+    final viewerId = ref.watch(currentUserProvider.select((u) => u?.id ?? 0));
 
     Future<Map<String, dynamic>> fetchRemote() async {
       final res = await dio.get(
@@ -40,7 +42,7 @@ final feedPostsProvider = FutureProvider.family<FeedPostPaginationModel, FeedQue
     }
 
     final key =
-        'feed_${params.postType}_${params.sort}_${params.tag}_${params.query.trim().toLowerCase()}_p${params.page}';
+        'feed_u${viewerId}_${params.postType}_${params.sort}_${params.tag}_${params.query.trim().toLowerCase()}_p${params.page}';
     return cache.fetchWithTimestampCache<FeedPostPaginationModel>(
       domain: CacheDomain.community,
       key: key,
@@ -51,14 +53,15 @@ final feedPostsProvider = FutureProvider.family<FeedPostPaginationModel, FeedQue
   },
 );
 
-final postDetailProvider = FutureProvider.family<PostDetailModel, int>(
+final postDetailProvider = FutureProvider.autoDispose.family<PostDetailModel, int>(
   (ref, postId) async {
     final dio = ref.watch(dioProvider);
     final cache = ref.watch(dataCacheServiceProvider);
+    final viewerId = ref.watch(currentUserProvider.select((u) => u?.id ?? 0));
 
     return cache.fetchWithTimestampCache<PostDetailModel>(
       domain: CacheDomain.community,
-      key: 'post_detail_$postId',
+      key: 'post_detail_u${viewerId}_$postId',
       networkFetch: () async {
         final res = await dio.get('/community/posts/$postId');
         return res.data as Map<String, dynamic>;
@@ -75,11 +78,18 @@ class CommunityActionsNotifier extends StateNotifier<AsyncValue<void>> {
   CommunityActionsNotifier(this._dio, this._ref) : super(const AsyncValue.data(null));
 
   Future<void> _syncAndInvalidate([int? postId]) async {
-    await _ref.read(dataCacheServiceProvider).syncAfterLocalMutation(_dio);
+    final cache = _ref.read(dataCacheServiceProvider);
+    await cache.clearDomain(CacheDomain.community);
+    await cache.syncAfterLocalMutation(_dio);
     _ref.invalidate(feedPostsProvider);
     if (postId != null) {
       _ref.invalidate(postDetailProvider(postId));
     }
+  }
+
+  /// Forces a clean network refresh across Feed and Social lists.
+  Future<void> forceRefreshFeed() async {
+    await _syncAndInvalidate();
   }
 
   Future<PostDetailModel?> createPost(Map<String, dynamic> payload) async {

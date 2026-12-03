@@ -22,6 +22,13 @@ class User(Base, TimestampMixin):
     custom_permissions_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     preferences_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     preferences_updated_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    is_two_factor_enabled: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    two_factor_method: Mapped[str] = mapped_column(String(20), default="totp", nullable=False)  # "totp" | "email" | "sms"
+    totp_secret_encrypted: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    phone_number: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
+    phone_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    country_code: Mapped[Optional[str]] = mapped_column(String(10), nullable=True, index=True)
+    require_2fa_setup_on_login: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     @property
     def permissions(self) -> List[str]:
@@ -49,6 +56,15 @@ class User(Base, TimestampMixin):
     email_otps: Mapped[List["EmailOTP"]] = relationship(
         "EmailOTP", back_populates="user", cascade="all, delete-orphan"
     )
+    recovery_codes: Mapped[List["UserRecoveryCode"]] = relationship(
+        "UserRecoveryCode", back_populates="user", cascade="all, delete-orphan"
+    )
+    sms_otps: Mapped[List["UserSMSOTP"]] = relationship(
+        "UserSMSOTP", back_populates="user", cascade="all, delete-orphan"
+    )
+    trusted_devices: Mapped[List["UserTrustedDevice"]] = relationship(
+        "UserTrustedDevice", back_populates="user", cascade="all, delete-orphan"
+    )
     watchlist: Mapped[List["Watchlist"]] = relationship(
         "Watchlist", back_populates="user", cascade="all, delete-orphan"
     )
@@ -62,10 +78,10 @@ class OAuthAccount(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
-    provider: Mapped[str] = mapped_column(String(50), nullable=False)  # "google", "github"
+    provider: Mapped[str] = mapped_column(String(50), nullable=False)  # "google", "github", "discord", "anilist"
     provider_user_id: Mapped[str] = mapped_column(String(255), nullable=False)
-    access_token: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    refresh_token: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    access_token: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    refresh_token: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
     user: Mapped["User"] = relationship("User", back_populates="oauth_accounts")
@@ -100,3 +116,55 @@ class EmailOTP(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
 
     user: Mapped["User"] = relationship("User", back_populates="email_otps")
+
+
+class UserRecoveryCode(Base):
+    __tablename__ = "user_recovery_codes"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    code_hash: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    user: Mapped["User"] = relationship("User", back_populates="recovery_codes")
+
+
+class UserSMSOTP(Base):
+    __tablename__ = "user_sms_otps"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    phone_number: Mapped[str] = mapped_column(String(32), nullable=False)
+    code_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    consumed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+
+    user: Mapped["User"] = relationship("User", back_populates="sms_otps")
+
+
+class UserTrustedDevice(Base):
+    __tablename__ = "user_trusted_devices"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), index=True, nullable=False
+    )
+    device_name: Mapped[str] = mapped_column(String(120), default="Unknown Device", nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
+    fingerprint_hash: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    ip_address: Mapped[Optional[str]] = mapped_column(String(45), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    last_used_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
+    is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+    user: Mapped["User"] = relationship("User", back_populates="trusted_devices")
+
+

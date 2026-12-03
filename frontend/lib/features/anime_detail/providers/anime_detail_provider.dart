@@ -5,11 +5,11 @@ import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 
 final animeDetailProvider =
-    FutureProvider.family<AnimeDetailModel, int>((ref, animeId) async {
+    FutureProvider.autoDispose.family<AnimeDetailModel, int>((ref, animeId) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
 
-  return cache.fetchWithTimestampCache<AnimeDetailModel>(
+  final detail = await cache.fetchWithTimestampCache<AnimeDetailModel>(
     domain: CacheDomain.catalog,
     key: 'detail_$animeId',
     networkFetch: () async {
@@ -23,6 +23,8 @@ final animeDetailProvider =
       return !AnimeDetailModel.fromJson(raw).needsMetadataHeal;
     },
   );
+  await cache.recordRecentlyViewed(detail.toJson());
+  return detail;
 });
 
 Future<AnimeDetailModel> forceRefreshAnimeDetail(WidgetRef ref, int animeId) async {
@@ -79,7 +81,7 @@ Future<List<dynamic>> _fetchAllEpisodePages(
 }
 
 final animeEpisodesProvider =
-    FutureProvider.family<List<EpisodeItemModel>, int>((ref, animeId) async {
+    FutureProvider.autoDispose.family<List<EpisodeItemModel>, int>((ref, animeId) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
 
@@ -90,13 +92,13 @@ final animeEpisodesProvider =
     parser: (raw) => (raw as List<dynamic>)
         .map((e) => EpisodeItemModel.fromJson(e as Map<String, dynamic>))
         .toList(),
-    isValidCache: (parsed) => parsed.isNotEmpty && !episodesNeedEnrichment(parsed),
+    isValidCache: (parsed) => parsed.isNotEmpty,
     shouldCacheNetworkJson: (raw) {
       if (raw is! List) return false;
       final parsed = raw
           .map((e) => EpisodeItemModel.fromJson(e as Map<String, dynamic>))
           .toList();
-      return parsed.isNotEmpty && !episodesNeedEnrichment(parsed);
+      return parsed.isNotEmpty;
     },
     offlineFallback: () => [],
   );
@@ -113,7 +115,7 @@ Future<List<EpisodeItemModel>> forceRefreshEpisodes(WidgetRef ref, int animeId) 
   final parsed = list
       .map((e) => EpisodeItemModel.fromJson(e as Map<String, dynamic>))
       .toList();
-  if (parsed.isNotEmpty && !episodesNeedEnrichment(parsed)) {
+  if (parsed.isNotEmpty) {
     await cache.writeEnvelope(CacheDomain.catalog, cacheKey, list);
   }
   ref.invalidate(animeEpisodesProvider(animeId));

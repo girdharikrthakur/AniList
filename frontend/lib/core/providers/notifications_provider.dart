@@ -10,16 +10,19 @@ import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/services/platform_notification_service.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/schedule/models/airing_schedule_model.dart';
 import 'package:anitrack/features/schedule/providers/schedule_provider.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
+import 'package:anitrack/shared/models/anime_model.dart';
 
 enum AppNotificationType {
   airing,
   watchlistAiring,
   episodeReminder,
+  episodeDrop,
   interestMatch,
   blogNews,
   verification,
@@ -30,6 +33,7 @@ enum AppNotificationType {
 enum NotificationFilterTab {
   all,
   watchlist,
+  episodeDrops,
   interests,
   news,
 }
@@ -65,14 +69,29 @@ class AppNotification {
       switch (category) {
         'watchlist_airing' => AppNotificationType.watchlistAiring,
         'episode_reminder' => AppNotificationType.episodeReminder,
+        'episode_drop' => AppNotificationType.episodeDrop,
         'interest_match' => AppNotificationType.interestMatch,
         'blog_news' => AppNotificationType.blogNews,
         _ => AppNotificationType.system,
       };
 
+  static int? parseAnimeIdFromRoute(String? route) {
+    if (route == null || route.isEmpty) return null;
+    final match = RegExp(r'^/anime/(\d+)').firstMatch(route.trim());
+    return match != null ? int.tryParse(match.group(1)!) : null;
+  }
+
   factory AppNotification.fromServerJson(Map<String, dynamic> json) {
     final idNum = (json['id'] as num?)?.toInt() ?? 0;
     final createdRaw = json['created_at'] as String?;
+    final rawRoute = (json['route'] as String?)?.trim();
+    final parsedAnimeId =
+        (json['anime_id'] as num?)?.toInt() ?? parseAnimeIdFromRoute(rawRoute);
+    final resolvedRoute = (rawRoute != null && rawRoute.isNotEmpty)
+        ? rawRoute
+        : (parsedAnimeId != null
+            ? AppRoutes.animeDetailRoute(parsedAnimeId)
+            : null);
     return AppNotification(
       id: 'srv_$idNum',
       serverId: idNum,
@@ -82,15 +101,20 @@ class AppNotification {
       createdAt: (createdRaw != null ? DateTime.tryParse(createdRaw) : null)
               ?.toLocal() ??
           DateTime.now(),
-      route: json['route'] as String?,
-      imageUrl: json['image_url'] as String?,
-      animeId: (json['anime_id'] as num?)?.toInt(),
+      route: resolvedRoute,
+      imageUrl: resolveMediaUrl(json['image_url']),
+      animeId: parsedAnimeId,
       postId: (json['post_id'] as num?)?.toInt(),
       isRead: json['is_read'] as bool? ?? false,
     );
   }
 
-  AppNotification copyWith({bool? isRead}) {
+  AppNotification copyWith({
+    bool? isRead,
+    String? imageUrl,
+    int? animeId,
+    String? route,
+  }) {
     return AppNotification(
       id: id,
       serverId: serverId,
@@ -98,9 +122,9 @@ class AppNotification {
       body: body,
       type: type,
       createdAt: createdAt,
-      route: route,
-      imageUrl: imageUrl,
-      animeId: animeId,
+      route: route ?? this.route,
+      imageUrl: imageUrl ?? this.imageUrl,
+      animeId: animeId ?? this.animeId,
       postId: postId,
       isRead: isRead ?? this.isRead,
     );
@@ -132,6 +156,9 @@ class NotificationsState {
                 n.type == AppNotificationType.watchlistAiring ||
                 n.type == AppNotificationType.episodeReminder,
           )
+          .toList(),
+      NotificationFilterTab.episodeDrops => items
+          .where((n) => n.type == AppNotificationType.episodeDrop)
           .toList(),
       NotificationFilterTab.interests => items
           .where((n) => n.type == AppNotificationType.interestMatch)
@@ -229,6 +256,10 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
         flags.isWatchlistNotificationsEnabled && prefs.notifyWatchlistEpisodes,
       AppNotificationType.episodeReminder =>
         flags.isScheduleNotificationsEnabled,
+      AppNotificationType.episodeDrop =>
+        (flags.isWatchlistNotificationsEnabled ||
+                flags.isScheduleNotificationsEnabled) &&
+            prefs.notifyWatchlistEpisodes,
       AppNotificationType.interestMatch =>
         flags.isInterestNotificationsEnabled && prefs.notifyInterests,
       AppNotificationType.blogNews =>
@@ -288,33 +319,43 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
         final isSub = subscribedIds.contains(item.animeId);
         final isWatching = watchingIds.contains(item.animeId);
         if (!isSub && !isWatching) continue;
-        final notifType = isSub
-            ? AppNotificationType.episodeReminder
-            : AppNotificationType.watchlistAiring;
+        final isSoon = item.timeUntilAiring > 0;
+        final notifType = !isSoon
+            ? AppNotificationType.episodeDrop
+            : isSub
+                ? AppNotificationType.episodeReminder
+                : AppNotificationType.watchlistAiring;
         if (!_isTypeAllowed(notifType, flags, prefs)) continue;
 
         final alreadyFromServer = _serverItems.any(
           (s) =>
               s.animeId == item.animeId &&
-              (s.type == AppNotificationType.watchlistAiring ||
-                  s.type == AppNotificationType.episodeReminder),
+              (notifType == AppNotificationType.episodeDrop
+                  ? s.type == AppNotificationType.episodeDrop
+                  : (s.type == AppNotificationType.watchlistAiring ||
+                      s.type == AppNotificationType.episodeReminder)),
         );
         if (alreadyFromServer) continue;
 
-        final isSoon = item.timeUntilAiring > 0;
         final mins = (item.timeUntilAiring.abs() / 60).round();
         final timing = isSoon
             ? (mins >= 60 ? 'airs in ${(mins / 60).round()}h' : 'airs in ${mins}m')
-            : 'aired recently';
+            : 'out now';
         generated.add(
           AppNotification(
-            id: 'airing_${item.animeId}_ep_${item.episode}',
+            id: notifType == AppNotificationType.episodeDrop
+                ? 'drop_${item.animeId}_ep_${item.episode}'
+                : 'airing_${item.animeId}_ep_${item.episode}',
             animeId: item.animeId,
             imageUrl: item.coverImage,
-            title: '${item.displayTitle} - Ep ${item.episode}',
-            body: isSub
-                ? 'Schedule reminder: Episode ${item.episode} $timing.'
-                : 'Episode ${item.episode} on your Watchlist $timing.',
+            title: notifType == AppNotificationType.episodeDrop
+                ? '${item.displayTitle} • Ep ${item.episode} Dropped'
+                : '${item.displayTitle} - Ep ${item.episode}',
+            body: notifType == AppNotificationType.episodeDrop
+                ? 'New episode drop: Episode ${item.episode} is out now.'
+                : isSub
+                    ? 'Schedule reminder: Episode ${item.episode} $timing.'
+                    : 'Episode ${item.episode} on your Watchlist $timing.',
             type: notifType,
             createdAt: item.airingDateTime,
             route: AppRoutes.animeDetailRoute(item.animeId),
@@ -333,19 +374,142 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
       if (!seenIds.add(n.id)) continue;
       if (dismissedIds.contains(n.id)) continue;
       if (!_isTypeAllowed(n.type, flags, prefs)) continue;
+      final normalizedImg = resolveMediaUrl(n.imageUrl);
       merged.add(
         n.serverId != null
-            ? n.copyWith(isRead: n.isRead || readIds.contains(n.id))
-            : n.copyWith(isRead: readIds.contains(n.id)),
+            ? n.copyWith(
+                isRead: n.isRead || readIds.contains(n.id),
+                imageUrl: normalizedImg,
+              )
+            : n.copyWith(
+                isRead: readIds.contains(n.id),
+                imageUrl: normalizedImg,
+              ),
       );
     }
-    merged.sort((a, b) => b.createdAt.compareTo(a.createdAt));
+
+    final enriched = _enrichAnimeMetadata(merged, watchlistState, scheduleAsync);
+    enriched.sort((a, b) => b.createdAt.compareTo(a.createdAt));
 
     state = NotificationsState(
-      items: merged,
+      items: enriched,
       isLoading: false,
       notificationsEnabled: true,
     );
+  }
+
+  static String? _extractCandidateTitle(AppNotification item) {
+    final raw = item.title.trim();
+    if (raw.isEmpty) return null;
+    if (raw.startsWith('Picked for you:')) {
+      return raw.substring('Picked for you:'.length).trim().toLowerCase();
+    }
+    final epIdx = raw.lastIndexOf(' - Ep ');
+    if (epIdx > 0) {
+      return raw.substring(0, epIdx).trim().toLowerCase();
+    }
+    final bulletEpIdx = raw.lastIndexOf(' • Ep ');
+    if (bulletEpIdx > 0) {
+      return raw.substring(0, bulletEpIdx).trim().toLowerCase();
+    }
+    return raw.toLowerCase();
+  }
+
+  List<AppNotification> _enrichAnimeMetadata(
+    List<AppNotification> items,
+    WatchlistState watchlistState,
+    AsyncValue<List<AiringScheduleItem>> scheduleAsync,
+  ) {
+    final needsHydration = items.any(
+      (n) =>
+          n.type != AppNotificationType.verification &&
+          n.type != AppNotificationType.blogNews &&
+          (n.imageUrl == null ||
+              n.imageUrl!.isEmpty ||
+              n.animeId == null ||
+              n.route == null ||
+              n.route!.isEmpty),
+    );
+    if (!needsHydration) return items;
+
+    final coverById = <int, String>{};
+    final idByTitle = <String, int>{};
+
+    void registerAnime({
+      required int id,
+      String? cover,
+      String? titleRomaji,
+      String? titleEnglish,
+    }) {
+      final resolvedCover = resolveMediaUrl(cover);
+      if (resolvedCover != null && resolvedCover.isNotEmpty) {
+        coverById.putIfAbsent(id, () => resolvedCover);
+      }
+      if (titleRomaji != null && titleRomaji.trim().isNotEmpty) {
+        idByTitle.putIfAbsent(titleRomaji.trim().toLowerCase(), () => id);
+      }
+      if (titleEnglish != null && titleEnglish.trim().isNotEmpty) {
+        idByTitle.putIfAbsent(titleEnglish.trim().toLowerCase(), () => id);
+      }
+    }
+
+    if (watchlistState is WatchlistLoaded) {
+      for (final entry in watchlistState.data.items) {
+        registerAnime(
+          id: entry.animeId,
+          cover: entry.anime.coverImageMedium ?? entry.anime.coverImageLarge,
+          titleRomaji: entry.anime.titleRomaji,
+          titleEnglish: entry.anime.titleEnglish,
+        );
+      }
+    }
+    if (scheduleAsync.hasValue) {
+      for (final ep in scheduleAsync.value ?? const <AiringScheduleItem>[]) {
+        registerAnime(
+          id: ep.animeId,
+          cover: ep.coverImage,
+          titleRomaji: ep.titleRomaji,
+          titleEnglish: ep.titleEnglish,
+        );
+      }
+    }
+    try {
+      for (final rawMap in _ref.read(dataCacheServiceProvider).readCachedAnimeMaps()) {
+        final id = (rawMap['id'] as num?)?.toInt();
+        if (id == null) continue;
+        registerAnime(
+          id: id,
+          cover: (rawMap['cover_image_medium'] ?? rawMap['cover_image_large']) as String?,
+          titleRomaji: rawMap['title_romaji'] as String?,
+          titleEnglish: rawMap['title_english'] as String?,
+        );
+      }
+    } catch (_) {}
+
+    return items.map((n) {
+      if (n.type == AppNotificationType.verification ||
+          n.type == AppNotificationType.blogNews) {
+        return n;
+      }
+      var aid = n.animeId ?? AppNotification.parseAnimeIdFromRoute(n.route);
+      if (aid == null) {
+        final candidate = _extractCandidateTitle(n);
+        if (candidate != null) {
+          aid = idByTitle[candidate];
+        }
+      }
+      final cover = (n.imageUrl != null && n.imageUrl!.isNotEmpty)
+          ? n.imageUrl
+          : (aid != null ? coverById[aid] : null);
+      final route = (n.route != null && n.route!.trim().isNotEmpty)
+          ? n.route
+          : (aid != null ? AppRoutes.animeDetailRoute(aid) : null);
+
+      if (aid == n.animeId && cover == n.imageUrl && route == n.route) {
+        return n;
+      }
+      return n.copyWith(animeId: aid, imageUrl: cover, route: route);
+    }).toList();
   }
 
   Future<void> syncFromServer({bool force = false}) async {
@@ -450,6 +614,7 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
       final channelId = switch (item.type) {
         AppNotificationType.watchlistAiring ||
         AppNotificationType.episodeReminder ||
+        AppNotificationType.episodeDrop ||
         AppNotificationType.airing =>
           'anitrack_watchlist',
         AppNotificationType.interestMatch => 'anitrack_interests',

@@ -3,12 +3,16 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive/hive.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
+import 'package:anitrack/core/providers/analytics_provider.dart';
 import 'package:anitrack/core/providers/data_sync_provider.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/anime_detail/providers/anime_detail_provider.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
@@ -113,6 +117,7 @@ class _RecordingAdapter implements HttpClientAdapter {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   late Directory tempDir;
   late Box animeBox;
   late Box communityBox;
@@ -120,6 +125,7 @@ void main() {
   late Box settingsBox;
 
   setUp(() async {
+    FlutterSecureStorage.setMockInitialValues({});
     tempDir = await Directory.systemTemp.createTemp('anitrack_cache_test_');
     Hive.init(tempDir.path);
     animeBox = await Hive.openBox(AppConstants.animeBoxName);
@@ -174,7 +180,8 @@ void main() {
     final f1 = await container.read(feedPostsProvider(feedParams).future);
     expect(f1.items.first.title, equals('Post V1'));
 
-    final rawAnimeEntry = jsonDecode(animeBox.get('trending_anime') as String) as Map;
+    final entryStr = (animeBox.get('trending_anime_f18_true') ?? animeBox.get('trending_anime')) as String;
+    final rawAnimeEntry = jsonDecode(entryStr) as Map;
     expect(rawAnimeEntry['__anitrack_envelope'], isTrue);
     expect(rawAnimeEntry['db_timestamp'], equals(adapter.catalogTs));
     expect(rawAnimeEntry['cached_at'], isNotNull);
@@ -325,5 +332,87 @@ void main() {
 
     // Verify catalog box was cleared of stale entries
     expect(animeBox.containsKey('discover_bundle_FALL_2024'), isFalse);
+  });
+
+  test('DataCacheService coalesces concurrent in-flight network fetches for the same key', () async {
+    final cache = DataCacheService(
+      animeBox: animeBox,
+      communityBox: communityBox,
+      watchlistBox: watchlistBox,
+      settingsBox: settingsBox,
+    );
+
+    var fetchCalls = 0;
+    Future<dynamic> delayedFetch() async {
+      fetchCalls += 1;
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      return {'value': 42};
+    }
+
+    final results = await Future.wait([
+      cache.fetchWithTimestampCache<int>(
+        domain: CacheDomain.catalog,
+        key: 'coalesce_test',
+        networkFetch: delayedFetch,
+        parser: (raw) => (raw as Map)['value'] as int,
+      ),
+      cache.fetchWithTimestampCache<int>(
+        domain: CacheDomain.catalog,
+        key: 'coalesce_test',
+        networkFetch: delayedFetch,
+        parser: (raw) => (raw as Map)['value'] as int,
+      ),
+    ]);
+
+    expect(results, equals([42, 42]));
+    expect(fetchCalls, equals(1));
+  });
+
+  test('FeatureFlagsNotifier hydrateFromBundle populates cache and skips /system/flags fallback', () async {
+    final adapter = _RecordingAdapter();
+    final dio = Dio()..httpClientAdapter = adapter;
+    final cache = DataCacheService(
+      animeBox: animeBox,
+      communityBox: communityBox,
+      watchlistBox: watchlistBox,
+      settingsBox: settingsBox,
+    );
+
+    final notifier = FeatureFlagsNotifier(dio, cache: cache);
+    await notifier.hydrateFromBundle({
+      'maintenance_mode': false,
+      'section_recommendations_enabled': false,
+    });
+    // Wait past the 500ms deep-link fallback window to verify /system/flags was skipped.
+    await Future<void>.delayed(const Duration(milliseconds: 560));
+
+    expect(notifier.state.isSectionEnabled('recommendations'), isFalse);
+    expect(adapter.pathsCalled.where((p) => p == '/system/flags'), isEmpty);
+    expect(cache.readEnvelope(CacheDomain.catalog, 'public_system_flags')?.data, isNotNull);
+    notifier.dispose();
+  });
+
+  test('personalizedRecommendationsProvider skips network request for unauthenticated guests', () async {
+    final adapter = _RecordingAdapter();
+    final dio = Dio()..httpClientAdapter = adapter;
+    final cache = DataCacheService(
+      animeBox: animeBox,
+      communityBox: communityBox,
+      watchlistBox: watchlistBox,
+      settingsBox: settingsBox,
+    );
+
+    final container = ProviderContainer(
+      overrides: [
+        dioProvider.overrideWithValue(dio),
+        dataCacheServiceProvider.overrideWithValue(cache),
+        currentUserProvider.overrideWithValue(null),
+      ],
+    );
+    addTearDown(container.dispose);
+
+    final res = await container.read(personalizedRecommendationsProvider.future);
+    expect(res.items, isEmpty);
+    expect(adapter.pathsCalled.where((p) => p == '/analytics/recommendations'), isEmpty);
   });
 }

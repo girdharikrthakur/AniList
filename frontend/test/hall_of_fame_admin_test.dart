@@ -174,6 +174,7 @@ void main() {
           creatorOpportunitiesProvider.overrideWith(
             (ref) async => const CreatorOpportunitiesResponseModel(),
           ),
+          adminCurationsProvider.overrideWith((ref) async => const []),
           adminHallOfFameProvider.overrideWith((ref, era) async => mockHof2024),
         ],
         child: const MaterialApp(
@@ -183,11 +184,17 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Verify Hall of Fame exists in navigation
+    // Verify Spotlights & Pins exists in navigation and houses Hall of Fame
+    final spotlightsDest = find.text('Spotlights & Pins');
+    expect(spotlightsDest, findsWidgets);
+
+    await tester.tap(spotlightsDest.first);
+    await tester.pumpAndSettle();
+
     final hofDest = find.text('Hall of Fame');
     expect(hofDest, findsWidgets);
 
-    // Tap Hall of Fame tab
+    // Tap Hall of Fame sub-tab
     await tester.tap(hofDest.first);
     await tester.pumpAndSettle();
 

@@ -111,6 +111,8 @@ async def test_search_preserves_anilist_synonym_match_not_in_sql_ilike(monkeypat
             )
         ),
     )
+    monkeypatch.setattr(jikan_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(kitsu_client, "search_anime", AsyncMock(return_value=([], False)))
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         res = await client.get("/api/v1/search", params={"q": "SnK"})
@@ -258,3 +260,79 @@ async def test_search_discovery_returns_live_db_metadata():
             async with async_session_factory() as db:
                 tag_rows = (await db.execute(select(AnimeTag.name).distinct())).scalars().all()
                 assert set(body["popular_tags"]).issubset(set(tag_rows))
+
+
+@pytest.mark.asyncio
+async def test_search_resolves_genre_typos_localized_genres_and_title_typos(monkeypatch):
+    """Search recovers from genre typos ('advanture'), localized genres ('アドベンチャー'), and title typos ('Frieran')."""
+    monkeypatch.setattr(anilist_client, "get_catalog_page", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(jikan_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(kitsu_client, "search_anime", AsyncMock(return_value=([], False)))
+    async with async_session_factory() as db:
+        await AnimeService.upsert_from_anilist(
+            db,
+            {
+                "id": 990401,
+                "title": {"romaji": "Sousou no Frieren", "english": "Frieren: Beyond Journey's End"},
+                "status": "FINISHED",
+                "format": "TV",
+                "averageScore": 91,
+                "popularity": 450000,
+                "genres": ["Adventure", "Fantasy"],
+                "tags": [],
+            },
+        )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # Typo in genre ("advanture" -> "Adventure")
+        res_typo = await client.get("/api/v1/search", params={"q": "advanture"})
+        assert res_typo.status_code == 200
+        assert any(i["title_romaji"] == "Sousou no Frieren" for i in res_typo.json()["items"])
+
+        # Localized Japanese genre ("アドベンチャー" -> "Adventure")
+        res_ja = await client.get("/api/v1/search", params={"q": "アドベンチャー"})
+        assert res_ja.status_code == 200
+        assert any(i["title_romaji"] == "Sousou no Frieren" for i in res_ja.json()["items"])
+
+        # Typo in title ("Frieran" -> "Frieren")
+        res_title = await client.get("/api/v1/search", params={"q": "Frieran"})
+        assert res_title.status_code == 200
+        assert any(i["title_romaji"] == "Sousou no Frieren" for i in res_title.json()["items"])
+
+
+@pytest.mark.asyncio
+async def test_search_accepts_long_titles_up_to_200_and_rejects_excessive_queries(monkeypatch):
+    """Long light-novel anime titles (>60 chars) succeed up to 200 chars; >200 chars fail validation cleanly."""
+    monkeypatch.setattr(anilist_client, "get_catalog_page", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(jikan_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(kitsu_client, "search_anime", AsyncMock(return_value=([], False)))
+
+    long_title = "Full Clearing Another World under a Goddess with Zero Believers"
+    assert len(long_title) == 63
+
+    async with async_session_factory() as db:
+        await AnimeService.upsert_from_anilist(
+            db,
+            {
+                "id": 990499,
+                "title": {"romaji": long_title, "english": long_title},
+                "status": "NOT_YET_RELEASED",
+                "format": "TV",
+                "popularity": 12000,
+                "genres": ["Fantasy"],
+                "tags": [],
+            },
+        )
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get("/api/v1/search", params={"q": long_title})
+        assert res.status_code == 200
+        assert any(i["title_romaji"] == long_title for i in res.json()["items"])
+
+        res_sugg = await client.get("/api/v1/search/suggestions", params={"q": long_title})
+        assert res_sugg.status_code == 200
+        assert any(s["title_romaji"] == long_title for s in res_sugg.json())
+
+        res_too_long = await client.get("/api/v1/search", params={"q": "a" * 201})
+        assert res_too_long.status_code == 422
+

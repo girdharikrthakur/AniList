@@ -5,6 +5,8 @@ from app.db.database import get_db, get_read_db
 from app.dependencies import get_current_user
 from app.models.user import User
 from app.schemas.watchlist import (
+    AniListConflictResolutionRequest,
+    AniListSyncResultResponse,
     WatchlistCreate,
     WatchlistImportRequest,
     WatchlistImportResult,
@@ -13,6 +15,7 @@ from app.schemas.watchlist import (
     WatchlistStatsResponse,
     WatchlistUpdate,
 )
+from app.services.sync.anilist_watchlist_sync import AniListWatchlistSyncService
 from app.services.watchlist_service import WatchlistService
 
 router = APIRouter(prefix="/watchlist", tags=["Watchlist"])
@@ -109,3 +112,38 @@ async def import_watchlist(
         user_id=current_user.id,
         items=data.items,
     )
+
+
+@router.post("/sync/anilist", response_model=AniListSyncResultResponse)
+async def sync_watchlist_with_anilist(
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    policy: str = Query(
+        "detect",
+        pattern="^(detect|prefer_remote|prefer_local|highest_progress)$",
+        description="Conflict policy: detect, prefer_remote, prefer_local, or highest_progress",
+    ),
+):
+    """Run bidirectional synchronization between local watchlist and AniList MediaListCollection."""
+    return await AniListWatchlistSyncService.sync_with_anilist(
+        db=db,
+        user_id=current_user.id,
+        conflict_policy=policy,
+    )
+
+
+@router.post("/{anime_id}/resolve-conflict", response_model=WatchlistResponse)
+async def resolve_watchlist_conflict(
+    anime_id: int,
+    data: AniListConflictResolutionRequest,
+    current_user: Annotated[User, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Resolve a flagged AniList synchronization conflict using local or remote state."""
+    entry = await AniListWatchlistSyncService.resolve_conflict(
+        db=db,
+        user_id=current_user.id,
+        anime_id=anime_id,
+        resolution=data.resolution,
+    )
+    return WatchlistService._to_watchlist_response(entry)

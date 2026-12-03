@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
+import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
 
@@ -10,6 +11,7 @@ class CategoryArgs {
   final IconData icon;
   final String categoryType; // 'trending', 'seasonal', 'genre', 'top_rated'
   final String? genre;
+  final List<String>? tags;
   final String? season;
   final int? year;
 
@@ -18,6 +20,7 @@ class CategoryArgs {
     required this.icon,
     required this.categoryType,
     this.genre,
+    this.tags,
     this.season,
     this.year,
   });
@@ -30,11 +33,12 @@ class CategoryArgs {
           title == other.title &&
           categoryType == other.categoryType &&
           genre == other.genre &&
+          (tags?.join(',') ?? '') == (other.tags?.join(',') ?? '') &&
           season == other.season &&
           year == other.year;
 
   @override
-  int get hashCode => Object.hash(title, categoryType, genre, season, year);
+  int get hashCode => Object.hash(title, categoryType, genre, tags?.join(','), season, year);
 }
 
 class CategoryPagingState {
@@ -168,7 +172,7 @@ class CategoryPagingNotifier extends StateNotifier<CategoryPagingState> {
       if (!mounted || gen != _generation) return;
       state = state.copyWith(
         isLoadingMore: false,
-        error: e.toString(),
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'category titles'),
       );
     }
   }
@@ -176,9 +180,10 @@ class CategoryPagingNotifier extends StateNotifier<CategoryPagingState> {
   Future<(List<AnimeModel>, bool)> _fetchPage(int page, {bool forceRefresh = false}) async {
     final dio = ref.read(dioProvider);
     final cache = ref.read(dataCacheServiceProvider);
+    final filter18Plus = ref.read(userPreferencesProvider).filter18Plus;
     const perPage = 50;
     final cacheKey =
-        'category_${args.categoryType}_${args.genre ?? ""}_${args.season ?? ""}_${args.year ?? ""}_p$page';
+        'category_${args.categoryType}_${args.genre ?? ""}_${args.tags?.join("_") ?? ""}_${args.season ?? ""}_${args.year ?? ""}_f18_${filter18Plus}_p$page';
 
     return cache.fetchWithTimestampCache<(List<AnimeModel>, bool)>(
       domain: CacheDomain.catalog,
@@ -190,30 +195,36 @@ class CategoryPagingNotifier extends StateNotifier<CategoryPagingState> {
             final res = await dio.get('/anime/trending', queryParameters: {
               'page': page,
               'per_page': perPage,
+              'filter_18_plus': filter18Plus,
             });
             final list = res.data as List<dynamic>;
             return {'items': list, 'has_more': list.length >= perPage};
           }
           case 'seasonal': {
             final res = await dio.get('/anime/seasonal', queryParameters: {
-              'season': args.season ?? 'FALL',
-              'year': args.year ?? 2024,
+              if (args.season != null) 'season': args.season,
+              if (args.year != null) 'year': args.year,
               'page': page,
               'per_page': perPage,
+              'filter_18_plus': filter18Plus,
             });
             final list = res.data as List<dynamic>;
             return {'items': list, 'has_more': list.length >= perPage};
           }
           case 'genre': {
             final res = await dio.get('/anime', queryParameters: {
-              'genre': args.genre ?? 'Action',
+              if (args.genre != null && args.genre!.isNotEmpty) 'genre': args.genre,
+              if (args.tags != null && args.tags!.isNotEmpty) 'tags': args.tags!.join(','),
               'page': page,
               'per_page': perPage,
               'sort': 'popularity',
+              'filter_18_plus': filter18Plus,
             });
-            final list = (res.data['items'] as List<dynamic>?) ?? [];
-            final totalPages = (res.data['total_pages'] as int?) ?? 1;
-            final hasNext = (res.data['has_next'] as bool?) ??
+            final data = res.data;
+            if (data is! Map) throw const FormatException('Unexpected response format');
+            final list = (data['items'] as List<dynamic>?) ?? [];
+            final totalPages = (data['total_pages'] as int?) ?? 1;
+            final hasNext = (data['has_next'] as bool?) ??
                 (page < totalPages || list.length >= perPage);
             return {'items': list, 'has_more': hasNext};
           }
@@ -222,10 +233,13 @@ class CategoryPagingNotifier extends StateNotifier<CategoryPagingState> {
               'sort': 'score',
               'page': page,
               'per_page': perPage,
+              'filter_18_plus': filter18Plus,
             });
-            final list = (res.data['items'] as List<dynamic>?) ?? [];
-            final totalPages = (res.data['total_pages'] as int?) ?? 1;
-            final hasNext = (res.data['has_next'] as bool?) ??
+            final data = res.data;
+            if (data is! Map) throw const FormatException('Unexpected response format');
+            final list = (data['items'] as List<dynamic>?) ?? [];
+            final totalPages = (data['total_pages'] as int?) ?? 1;
+            final hasNext = (data['has_next'] as bool?) ??
                 (page < totalPages || list.length >= perPage);
             return {'items': list, 'has_more': hasNext};
           }
@@ -233,6 +247,7 @@ class CategoryPagingNotifier extends StateNotifier<CategoryPagingState> {
             final res = await dio.get('/anime/trending', queryParameters: {
               'page': page,
               'per_page': perPage,
+              'filter_18_plus': filter18Plus,
             });
             final list = res.data as List<dynamic>;
             return {'items': list, 'has_more': list.length >= perPage};
@@ -245,6 +260,7 @@ class CategoryPagingNotifier extends StateNotifier<CategoryPagingState> {
         final hasMore = (map['has_more'] as bool?) ?? false;
         final items = list
             .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
+            .where((a) => !filter18Plus || !a.is18Plus)
             .toList();
         return (items, hasMore);
       },

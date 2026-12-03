@@ -123,6 +123,14 @@ admin-web/dist/
 admin-web/.vite/
 *.tsbuildinfo
 
+# Browser Extension (MV3)
+browser-extension/node_modules/
+browser-extension/dist/
+browser-extension/*.zip
+browser-extension/*.crx
+browser-extension/*.xpi
+coverage/
+
 # Database snapshots & backups
 backups/
 *.bak

@@ -1,12 +1,20 @@
+import 'dart:ui' show ImageFilter;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/tournament_model.dart';
 import 'package:anitrack/features/community/providers/tournament_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/empty_state.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
 
 class SeasonalTournamentsScreen extends ConsumerStatefulWidget {
@@ -18,25 +26,35 @@ class SeasonalTournamentsScreen extends ConsumerStatefulWidget {
 
 class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsScreen> {
   String _selectedRound = 'all';
+  String? _selectedTournamentId;
+  final Set<String> _votingMatchups = <String>{};
 
   @override
   Widget build(BuildContext context) {
-    final tournamentAsync = ref.watch(seasonalTournamentProvider);
+    final allTournamentsAsync = ref.watch(communityTournamentsProvider);
+    final tournamentAsync = _selectedTournamentId == null
+        ? ref.watch(seasonalTournamentProvider)
+        : ref.watch(seasonalTournamentByIdProvider(_selectedTournamentId));
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Anime Bracket Tournaments'),
+        title: Text(context.l10n.communityTournamentsTitle),
         actions: [
           IconButton(
             tooltip: 'Refresh Bracket',
             icon: const Icon(Symbols.refresh),
-            onPressed: () => ref.invalidate(seasonalTournamentProvider),
+            onPressed: () {
+              ref.invalidate(communityTournamentsProvider);
+              ref.invalidate(seasonalTournamentProvider);
+              ref.invalidate(seasonalTournamentByIdProvider);
+            },
           ),
         ],
       ),
-      body: Center(
+      body: Align(
+        alignment: Alignment.topCenter,
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
           child: tournamentAsync.when(
@@ -47,9 +65,38 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
             error: (e, _) => ErrorStateWidget.fromError(
               error: e,
               subject: 'seasonal tournament',
-              onRetry: () => ref.invalidate(seasonalTournamentProvider),
+              onRetry: () {
+                ref.invalidate(communityTournamentsProvider);
+                ref.invalidate(seasonalTournamentProvider);
+                ref.invalidate(seasonalTournamentByIdProvider);
+              },
             ),
             data: (tournament) {
+              if (tournament.status == 'empty' || tournament.matchups.isEmpty) {
+                return EmptyStateWidget(
+                  icon: Symbols.emoji_events,
+                  title: 'No Tournaments Yet',
+                  message:
+                      'Check back soon for the next admin-hosted anime bracket tournament.',
+                  action: AniButton.tonal(
+                    icon: Symbols.refresh,
+                    label: 'Refresh',
+                    onPressed: () {
+                      ref.invalidate(communityTournamentsProvider);
+                      ref.invalidate(seasonalTournamentProvider);
+                    },
+                  ),
+                );
+              }
+
+              final isCompleted = tournament.status != 'active';
+              final allTournaments =
+                  allTournamentsAsync.valueOrNull ?? const <SeasonalTournamentModel>[];
+
+              final hasQuarterfinals =
+                  tournament.matchups.any((m) => m.roundName.toLowerCase().contains('quarter'));
+              final hasSemifinals =
+                  tournament.matchups.any((m) => m.roundName.toLowerCase().contains('semi'));
               final matchups = tournament.matchups.where((m) {
                 if (_selectedRound == 'all') return true;
                 return m.roundName.toLowerCase().contains(_selectedRound);
@@ -60,54 +107,81 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    // Championship Header Banner
-                    Container(
-                      width: double.infinity,
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: [
-                            colorScheme.primary.withValues(alpha: 0.2),
-                            colorScheme.tertiary.withValues(alpha: 0.15),
-                          ],
-                        ),
-                        borderRadius: BorderRadius.circular(16),
-                        border: Border.all(
-                          color: colorScheme.primary.withValues(alpha: 0.35),
-                          width: 1.2,
+                    if (allTournaments.length > 1) ...[
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: allTournaments.map((t) {
+                            final selected = t.id == tournament.id;
+                            return Padding(
+                              padding: const EdgeInsets.only(right: 8, bottom: 12),
+                              child: AniFilterChip(
+                                label: '${t.title} (${t.status.toUpperCase()})',
+                                isSelected: selected,
+                                onTap: () => setState(() {
+                                  _selectedTournamentId = t.id;
+                                  _selectedRound = 'all';
+                                }),
+                              ),
+                            );
+                          }).toList(),
                         ),
                       ),
+                    ],
+                    GlassContainer(
+                      width: double.infinity,
+                      borderRadius: BorderRadius.circular(20),
+                      gradient: AppSurfaces.cardGradient(context, accentColor: colorScheme.primary),
                       padding: const EdgeInsets.all(20),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
+                          Wrap(
+                            spacing: 10,
+                            runSpacing: 8,
+                            crossAxisAlignment: WrapCrossAlignment.center,
                             children: [
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                 decoration: BoxDecoration(
-                                  color: colorScheme.primary,
+                                  color: tournament.status == 'draft'
+                                      ? colorScheme.surfaceContainerHighest
+                                      : (isCompleted ? Colors.amber : colorScheme.primary),
                                   borderRadius: BorderRadius.circular(20),
                                 ),
                                 child: Text(
-                                  '${tournament.season} ${tournament.year} TOURNAMENT',
-                                  style: const TextStyle(
+                                  '${tournament.season} ${tournament.year} · ${tournament.status == 'active' ? 'LIVE' : tournament.status.toUpperCase()}',
+                                  style: TextStyle(
                                     fontSize: 11,
                                     fontWeight: FontWeight.bold,
-                                    color: Colors.white,
+                                    color: tournament.status == 'draft'
+                                        ? colorScheme.onSurface
+                                        : (isCompleted ? Colors.black : colorScheme.onPrimary),
                                     letterSpacing: 0.8,
                                   ),
                                 ),
                               ),
-                              const Spacer(),
-                              Icon(Symbols.how_to_vote, color: colorScheme.primary, size: 20),
-                              const SizedBox(width: 6),
-                              Text(
-                                '${tournament.totalVotes} Votes Cast',
-                                style: theme.textTheme.labelMedium?.copyWith(
-                                  fontWeight: FontWeight.bold,
-                                  color: colorScheme.primary,
-                                ),
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(Symbols.how_to_vote, color: colorScheme.primary, size: 18),
+                                  const SizedBox(width: 5),
+                                  Text(
+                                    '${tournament.totalVotes} Votes Cast',
+                                    style: theme.textTheme.labelMedium?.copyWith(
+                                      fontWeight: FontWeight.bold,
+                                      color: colorScheme.primary,
+                                    ),
+                                  ),
+                                ],
                               ),
+                              if (tournament.hostHandle != null)
+                                Text(
+                                  'Hosted by @${tournament.hostHandle}',
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
                             ],
                           ),
                           const SizedBox(height: 12),
@@ -119,7 +193,7 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                           ),
                           const SizedBox(height: 6),
                           Text(
-                            'Vote in single-elimination faceoffs to crown this season\'s greatest anime masterpiece!',
+                            'Vote in single-elimination faceoffs to crown this bracket\'s champion.',
                             style: theme.textTheme.bodySmall?.copyWith(
                               color: colorScheme.onSurfaceVariant,
                             ),
@@ -129,49 +203,57 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                     ),
                     const SizedBox(height: 16),
 
-                    // Round Filter Chips
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilterChip(
-                          label: const Text('All Rounds'),
-                          selected: _selectedRound == 'all',
-                          onSelected: (_) => setState(() => _selectedRound = 'all'),
-                        ),
-                        FilterChip(
-                          avatar: const Icon(Symbols.grid_view, size: 16),
-                          label: const Text('Quarterfinals'),
-                          selected: _selectedRound == 'quarter',
-                          onSelected: (_) => setState(() => _selectedRound = 'quarter'),
-                        ),
-                        FilterChip(
-                          avatar: const Icon(Symbols.filter_2, size: 16),
-                          label: const Text('Semifinals'),
-                          selected: _selectedRound == 'semi',
-                          onSelected: (_) => setState(() => _selectedRound = 'semi'),
-                        ),
-                        FilterChip(
-                          avatar: const Icon(Symbols.emoji_events, size: 16),
-                          label: const Text('Championship Final'),
-                          selected: _selectedRound == 'champion',
-                          onSelected: (_) => setState(() => _selectedRound = 'champion'),
-                        ),
-                      ],
-                    ),
-                    const SizedBox(height: 16),
+                    // Round Filter Chips (shown only when bracket has multiple rounds)
+                    if (tournament.matchups.length > 1) ...[
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 8,
+                        children: [
+                          AniFilterChip(
+                            label: 'All Rounds',
+                            isSelected: _selectedRound == 'all',
+                            onTap: () => setState(() => _selectedRound = 'all'),
+                          ),
+                          if (hasQuarterfinals)
+                            AniFilterChip(
+                              label: 'Quarterfinals',
+                              isSelected: _selectedRound == 'quarter',
+                              onTap: () => setState(() => _selectedRound = 'quarter'),
+                            ),
+                          if (hasSemifinals)
+                            AniFilterChip(
+                              label: 'Semifinals',
+                              isSelected: _selectedRound == 'semi',
+                              onTap: () => setState(() => _selectedRound = 'semi'),
+                            ),
+                          AniFilterChip(
+                            label: 'Championship Final',
+                            isSelected: _selectedRound == 'champion',
+                            onTap: () => setState(() => _selectedRound = 'champion'),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                    ],
 
                     // Matchups List
-                    ListView.separated(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: matchups.length,
-                      separatorBuilder: (_, _) => const SizedBox(height: 16),
-                      itemBuilder: (context, index) {
-                        final m = matchups[index];
-                        return _buildMatchupCard(context, m);
-                      },
-                    ),
+                    if (matchups.isEmpty)
+                      EmptyStateWidget(
+                        icon: Symbols.emoji_events,
+                        title: 'No Matchups in This Round',
+                        message: 'Select All Rounds to view active tournament matchups.',
+                        action: AniButton.tonal(
+                          label: 'All Rounds',
+                          onPressed: () => setState(() => _selectedRound = 'all'),
+                        ),
+                      )
+                    else
+                      _buildMatchupsGrid(
+                        context,
+                        matchups,
+                        tournamentId: tournament.id,
+                        votingClosed: isCompleted,
+                      ),
                   ],
                 ),
               );
@@ -182,7 +264,83 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
     );
   }
 
-  Widget _buildMatchupCard(BuildContext context, TournamentMatchupModel matchup) {
+  Widget _buildMatchupsGrid(
+    BuildContext context,
+    List<TournamentMatchupModel> matchups, {
+    required String tournamentId,
+    required bool votingClosed,
+  }) {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final useTwoColumns = constraints.maxWidth >= AppBreakpoints.tablet && matchups.length > 1;
+        if (!useTwoColumns) {
+          return Column(
+            children: [
+              for (int i = 0; i < matchups.length; i++) ...[
+                if (i > 0) const SizedBox(height: 16),
+                _buildMatchupCard(
+                  context,
+                  matchups[i],
+                  tournamentId: tournamentId,
+                  votingClosed: votingClosed,
+                ),
+              ],
+            ],
+          );
+        }
+
+        final rows = <Widget>[];
+        for (int i = 0; i < matchups.length; i += 2) {
+          if (i > 0) rows.add(const SizedBox(height: 16));
+          if (i + 1 < matchups.length) {
+            rows.add(
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _buildMatchupCard(
+                        context,
+                        matchups[i],
+                        tournamentId: tournamentId,
+                        votingClosed: votingClosed,
+                      ),
+                    ),
+                    const SizedBox(width: 16),
+                    Expanded(
+                      child: _buildMatchupCard(
+                        context,
+                        matchups[i + 1],
+                        tournamentId: tournamentId,
+                        votingClosed: votingClosed,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          } else {
+            rows.add(
+              _buildMatchupCard(
+                context,
+                matchups[i],
+                tournamentId: tournamentId,
+                votingClosed: votingClosed,
+              ),
+            );
+          }
+        }
+        return Column(children: rows);
+      },
+    );
+  }
+
+  Widget _buildMatchupCard(
+    BuildContext context,
+    TournamentMatchupModel matchup, {
+    required String tournamentId,
+    required bool votingClosed,
+  }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
@@ -194,230 +352,301 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
 
     final userVoted1 = matchup.userVotedId == c1.animeId;
     final userVoted2 = matchup.userVotedId == c2.animeId;
+    final isChamp = matchup.id == 'championship';
 
-    return Card(
-      elevation: 0,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: matchup.id == 'championship'
-              ? Colors.amber.withValues(alpha: 0.6)
-              : colorScheme.outlineVariant.withValues(alpha: 0.4),
-          width: matchup.id == 'championship' ? 1.5 : 1.0,
-        ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            // Round Header Badge
-            Row(
-              children: [
-                Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: matchup.id == 'championship'
-                        ? Colors.amber.withValues(alpha: 0.15)
-                        : colorScheme.surfaceContainerHigh,
-                    borderRadius: BorderRadius.circular(6),
-                    border: Border.all(
-                      color: matchup.id == 'championship'
-                          ? Colors.amber
-                          : colorScheme.outlineVariant.withValues(alpha: 0.5),
+    final c1Leading = total > 0 && c1.votes > c2.votes;
+    final c2Leading = total > 0 && c2.votes > c1.votes;
+
+    return GlassContainer(
+      borderRadius: BorderRadius.circular(18),
+      gradient: isChamp
+          ? AppSurfaces.cardGradient(context, accentColor: Colors.amber)
+          : AppSurfaces.cardGradient(context),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              // Round Header Badge
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                    decoration: BoxDecoration(
+                      color: isChamp
+                          ? Colors.amber.withValues(alpha: 0.16)
+                          : colorScheme.primary.withValues(alpha: 0.12),
+                      borderRadius: BorderRadius.circular(8),
+                    ),
+                    child: Text(
+                      matchup.roundName.toUpperCase(),
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.6,
+                        color: isChamp
+                            ? AppColors.adaptAccent(context, Colors.amber.shade700)
+                            : colorScheme.primary,
+                      ),
                     ),
                   ),
-                  child: Text(
-                    matchup.roundName.toUpperCase(),
-                    style: TextStyle(
-                      fontSize: 10,
-                      fontWeight: FontWeight.bold,
-                      letterSpacing: 0.5,
-                      color: matchup.id == 'championship' ? Colors.amber[800] : colorScheme.onSurfaceVariant,
+                  const Spacer(),
+                  Text(
+                    '$total votes',
+                    style: theme.textTheme.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+
+              // Competitors Faceoff Row
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(
+                      child: _buildCompetitorSide(
+                        context: context,
+                        tournamentId: tournamentId,
+                        matchupId: matchup.id,
+                        competitor: c1,
+                        percentage: pct1,
+                        hasVoted: userVoted1,
+                        isLeading: c1Leading,
+                        votingClosed: votingClosed,
+                      ),
                     ),
-                  ),
-                ),
-                const Spacer(),
-                Text(
-                  '$total votes',
-                  style: theme.textTheme.labelSmall?.copyWith(color: colorScheme.onSurfaceVariant),
-                ),
-              ],
-            ),
-            const SizedBox(height: 14),
-
-            // Competitors Faceoff Row
-            Row(
-              children: [
-                // Competitor 1
-                Expanded(
-                  child: _buildCompetitorSide(
-                    context: context,
-                    matchupId: matchup.id,
-                    competitor: c1,
-                    percentage: pct1,
-                    hasVoted: userVoted1,
-                    isWinner: matchup.winnerAnimeId == c1.animeId,
-                  ),
-                ),
-
-                // VS Badge
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 12),
-                  child: Column(
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(8),
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: colorScheme.surfaceContainerHighest,
-                          border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
-                        ),
-                        child: Text(
-                          'VS',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w900,
-                            color: colorScheme.primary,
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      child: Align(
+                        alignment: Alignment.topCenter,
+                        child: SizedBox(
+                          height: 156,
+                          child: Center(
+                            child: Container(
+                              padding: const EdgeInsets.all(9),
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                gradient: AppSurfaces.panelGradient(context),
+                                boxShadow: AppShadows.elevation1(context),
+                              ),
+                              child: Text(
+                                'VS',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w900,
+                                  color: colorScheme.primary,
+                                ),
+                              ),
+                            ),
                           ),
                         ),
                       ),
-                    ],
-                  ),
-                ),
-
-                // Competitor 2
-                Expanded(
-                  child: _buildCompetitorSide(
-                    context: context,
-                    matchupId: matchup.id,
-                    competitor: c2,
-                    percentage: pct2,
-                    hasVoted: userVoted2,
-                    isWinner: matchup.winnerAnimeId == c2.animeId,
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-
-            // Visual Progress Bar
-            ClipRRect(
-              borderRadius: BorderRadius.circular(6),
-              child: SizedBox(
-                height: 8,
-                child: Row(
-                  children: [
-                    Expanded(
-                      flex: (pct1 * 100).toInt().clamp(1, 99),
-                      child: Container(color: colorScheme.primary),
                     ),
                     Expanded(
-                      flex: (pct2 * 100).toInt().clamp(1, 99),
-                      child: Container(color: colorScheme.tertiary),
+                      child: _buildCompetitorSide(
+                        context: context,
+                        tournamentId: tournamentId,
+                        matchupId: matchup.id,
+                        competitor: c2,
+                        percentage: pct2,
+                        hasVoted: userVoted2,
+                        isLeading: c2Leading,
+                        votingClosed: votingClosed,
+                      ),
                     ),
                   ],
                 ),
               ),
+              const SizedBox(height: 12),
+            ],
+          ),
+
+          // Visual Progress Bar
+          ClipRRect(
+            borderRadius: BorderRadius.circular(6),
+            child: SizedBox(
+              height: 8,
+              child: Row(
+                children: [
+                  Expanded(
+                    flex: (pct1 * 100).round().clamp(1, 99),
+                    child: Container(color: colorScheme.primary),
+                  ),
+                  Expanded(
+                    flex: (pct2 * 100).round().clamp(1, 99),
+                    child: Container(color: colorScheme.tertiary),
+                  ),
+                ],
+              ),
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
 
   Widget _buildCompetitorSide({
     required BuildContext context,
+    required String tournamentId,
     required String matchupId,
     required TournamentCompetitorModel competitor,
     required double percentage,
     required bool hasVoted,
-    required bool isWinner,
+    required bool isLeading,
+    required bool votingClosed,
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final cover = competitor.coverImage;
 
     return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
-        Stack(
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
-            ClipRRect(
-              borderRadius: BorderRadius.circular(10),
-              child: SizedBox(
-                height: 110,
-                width: double.infinity,
-                child: CachedNetworkImage(
-                  imageUrl: competitor.coverImage ?? '',
-                  fit: BoxFit.cover,
-                  errorWidget: (_, _, _) => Container(
+            Stack(
+              children: [
+                ClipRRect(
+                  borderRadius: BorderRadius.circular(14),
+                  child: Container(
+                    height: 156,
+                    width: double.infinity,
                     color: colorScheme.surfaceContainerHigh,
-                    child: const Icon(Symbols.movie),
+                    child: (cover != null && cover.isNotEmpty)
+                        ? Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              ImageFiltered(
+                                imageFilter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
+                                child: Opacity(
+                                  opacity: 0.35,
+                                  child: CachedNetworkImage(
+                                    imageUrl: cover,
+                                    memCacheWidth: 240,
+                                    memCacheHeight: 160,
+                                    fit: BoxFit.cover,
+                                    errorWidget: (_, _, _) => const SizedBox.shrink(),
+                                  ),
+                                ),
+                              ),
+                              Center(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(vertical: 8),
+                                  child: AspectRatio(
+                                    aspectRatio: 2 / 3,
+                                    child: ClipRRect(
+                                      borderRadius: BorderRadius.circular(8),
+                                      child: CachedNetworkImage(
+                                        imageUrl: cover,
+                                        memCacheWidth: 240,
+                                        memCacheHeight: 360,
+                                        fit: BoxFit.cover,
+                                        alignment: const Alignment(0, -0.25),
+                                        errorWidget: (_, _, _) => Container(
+                                          color: colorScheme.surfaceContainerHighest,
+                                          child: const Icon(Symbols.movie),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : const Center(child: Icon(Symbols.movie, size: 32)),
                   ),
                 ),
-              ),
+                if (isLeading)
+                  Positioned(
+                    top: 6,
+                    left: 6,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: Colors.amber,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: const Text(
+                        'LEADER',
+                        style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w900, color: Colors.black),
+                      ),
+                    ),
+                  ),
+                if (hasVoted)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      padding: const EdgeInsets.all(4),
+                      decoration: const BoxDecoration(
+                        color: Color(0xFF15803D),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(Symbols.check, size: 12, color: Colors.white),
+                    ),
+                  ),
+              ],
             ),
-            if (isWinner)
-              Positioned(
-                top: 4,
-                left: 4,
-                child: Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  decoration: BoxDecoration(
-                    color: Colors.amber,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  child: const Text(
-                    'LEADER',
-                    style: TextStyle(fontSize: 8.5, fontWeight: FontWeight.w900, color: Colors.black),
-                  ),
-                ),
-              ),
-            if (hasVoted)
-              Positioned(
-                top: 4,
-                right: 4,
-                child: Container(
-                  padding: const EdgeInsets.all(4),
-                  decoration: const BoxDecoration(
-                    color: Color(0xFF15803D),
-                    shape: BoxShape.circle,
-                  ),
-                  child: const Icon(Symbols.check, size: 12, color: Colors.white),
-                ),
-              ),
+            const SizedBox(height: 8),
+            Text(
+              competitor.title,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 6),
           ],
         ),
-        const SizedBox(height: 6),
-        Text(
-          competitor.title,
-          maxLines: 2,
-          textAlign: TextAlign.center,
-          overflow: TextOverflow.ellipsis,
-          style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          '${(percentage * 100).toStringAsFixed(1)}% (${competitor.votes})',
-          style: TextStyle(
-            fontSize: 11,
-            fontWeight: FontWeight.w700,
-            color: hasVoted ? colorScheme.primary : colorScheme.onSurfaceVariant,
-          ),
-        ),
-        const SizedBox(height: 6),
-        AniButton.tonal(
-          size: AniButtonSize.small,
-          label: hasVoted ? 'Voted' : 'Vote',
-          icon: hasVoted ? Symbols.check : Symbols.thumb_up,
-          onPressed: () async {
-            final ok = await ref.read(tournamentActionsProvider.notifier).castVote(
-                  matchupId: matchupId,
-                  animeId: competitor.animeId,
-                );
-            if (ok && context.mounted) {
-              AniToast.success(context, 'Vote recorded for ${competitor.title}!');
-            }
-          },
+        Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              '${(percentage * 100).toStringAsFixed(1)}% (${competitor.votes})',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: hasVoted ? colorScheme.primary : colorScheme.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 6),
+            AniButton.tonal(
+              size: AniButtonSize.small,
+              isFullWidth: true,
+              label: votingClosed ? (isLeading ? 'Winner' : 'Closed') : (hasVoted ? 'Voted' : 'Vote'),
+              icon: hasVoted ? Symbols.check : (votingClosed ? Symbols.lock : Symbols.thumb_up),
+              isLoading: _votingMatchups.contains(matchupId),
+              onPressed: (votingClosed || _votingMatchups.contains(matchupId))
+                  ? null
+                  : () async {
+                      if (ref.read(currentUserProvider) == null) {
+                        AniToast.info(context, 'Please sign in to vote in tournaments.');
+                        context.push(AppRoutes.login);
+                        return;
+                      }
+                      setState(() => _votingMatchups.add(matchupId));
+                      final ok = await ref.read(tournamentActionsProvider.notifier).castVote(
+                            matchupId: matchupId,
+                            animeId: competitor.animeId,
+                            tournamentId: tournamentId,
+                          );
+                      if (!context.mounted) return;
+                      setState(() => _votingMatchups.remove(matchupId));
+                      if (ok) {
+                        AniToast.success(context, 'Vote recorded for ${competitor.title}!');
+                      } else {
+                        AniToast.error(context, 'Could not submit vote. Please try again.');
+                      }
+                    },
+            ),
+          ],
         ),
       ],
     );

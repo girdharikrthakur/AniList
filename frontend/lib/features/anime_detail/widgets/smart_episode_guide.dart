@@ -42,16 +42,6 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
   _EpisodeFilter _filter = _EpisodeFilter.all;
   bool _isExpanded = false;
   bool _isRefreshingEpisodes = false;
-  final Set<int> _autoHealedEpisodeAnimeIds = <int>{};
-
-  Future<void> _silentAutoHealEpisodes() async {
-    if (_isRefreshingEpisodes) return;
-    try {
-      await forceRefreshEpisodes(ref, widget.anime.id);
-    } catch (_) {
-      // Silent background repair: keep existing episode list usable offline.
-    }
-  }
 
   Future<void> _handleRefreshEpisodes() async {
     if (_isRefreshingEpisodes) return;
@@ -87,17 +77,6 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
       error: (_, _) => widget.anime.episodesList,
     );
 
-    if (episodesAsync.hasValue &&
-        !widget.anime.isCustom &&
-        !_isRefreshingEpisodes &&
-        episodesNeedEnrichment(resolvedEpisodes) &&
-        !_autoHealedEpisodeAnimeIds.contains(widget.anime.id)) {
-      _autoHealedEpisodeAnimeIds.add(widget.anime.id);
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _silentAutoHealEpisodes();
-      });
-    }
-
     if (episodesAsync.isLoading && resolvedEpisodes.isEmpty) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -128,8 +107,27 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
       return const SizedBox.shrink();
     }
 
-    final fillerCount = resolvedEpisodes.where((e) => e.isFiller || e.isRecap).length;
-    final canonCount = resolvedEpisodes.length - fillerCount;
+    final breakdown = widget.anime.canonBreakdown;
+    final mixedCount = breakdown != null && breakdown.totalEpisodes > 0
+        ? breakdown.mixedCanonEpisodes
+        : resolvedEpisodes.where((e) => e.canonType == 'MIXED_CANON').length;
+    final recapCount = breakdown != null && breakdown.totalEpisodes > 0
+        ? breakdown.recapEpisodes
+        : resolvedEpisodes.where((e) => e.isRecap || e.canonType == 'RECAP').length;
+    final pureFillerCount = breakdown != null && breakdown.totalEpisodes > 0
+        ? breakdown.fillerEpisodes
+        : resolvedEpisodes
+            .where((e) => (e.isFiller || e.canonType == 'FILLER') && !e.isRecap && e.canonType != 'RECAP')
+            .length;
+    final fillerCount = resolvedEpisodes
+        .where((e) => e.isFiller || e.isRecap || e.canonType == 'FILLER' || e.canonType == 'RECAP')
+        .length;
+    final canonCount = breakdown != null && breakdown.totalEpisodes > 0
+        ? breakdown.canonEpisodes
+        : (resolvedEpisodes.length - fillerCount - mixedCount).clamp(0, resolvedEpisodes.length);
+    final fillerPct = breakdown != null && breakdown.totalEpisodes > 0
+        ? breakdown.fillerPercentage
+        : (resolvedEpisodes.isNotEmpty ? (fillerCount / resolvedEpisodes.length) * 100.0 : 0.0);
     final unwatchedEpisodes = widget.isInWatchlist && widget.currentProgress > 0
         ? resolvedEpisodes.where((e) => e.number > widget.currentProgress).toList()
         : const <EpisodeItemModel>[];
@@ -214,12 +212,12 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                     decoration: BoxDecoration(
                       color: skipFiller
                           ? colorScheme.primary.withValues(alpha: 0.16)
-                          : colorScheme.surfaceContainerHighest.withValues(alpha: 0.6),
+                          : AppSurfaces.panelFill(context),
                       borderRadius: BorderRadius.circular(8),
                       border: Border.all(
                         color: skipFiller
                             ? colorScheme.primary.withValues(alpha: 0.45)
-                            : colorScheme.outlineVariant.withValues(alpha: 0.25),
+                            : AppSurfaces.borderColor(context),
                       ),
                     ),
                     child: Row(
@@ -260,18 +258,50 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
               selected: effectiveFilter == _EpisodeFilter.all,
               onTap: () => setState(() => _filter = _EpisodeFilter.all),
             ),
-            if (fillerCount > 0) ...[
+            if (fillerCount > 0 || mixedCount > 0) ...[
               _FilterChip(
                 label: 'Manga Canon ($canonCount)',
                 selected: effectiveFilter == _EpisodeFilter.canon,
                 accentColor: AppColors.watching,
                 onTap: () => setState(() => _filter = _EpisodeFilter.canon),
               ),
-              _FilterChip(
-                label: 'Filler / Recap ($fillerCount)',
-                selected: effectiveFilter == _EpisodeFilter.filler,
-                accentColor: AppColors.planToWatch,
-                onTap: () => setState(() => _filter = _EpisodeFilter.filler),
+              if (mixedCount > 0)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.12),
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+                  ),
+                  child: Text(
+                    'Mixed Canon ($mixedCount)',
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.amber.shade700,
+                    ),
+                  ),
+                ),
+              if (fillerCount > 0)
+                _FilterChip(
+                  label: recapCount > 0
+                      ? 'Filler ($pureFillerCount) · Recap ($recapCount)'
+                      : 'Filler ($fillerCount)',
+                  selected: effectiveFilter == _EpisodeFilter.filler,
+                  accentColor: AppColors.planToWatch,
+                  onTap: () => setState(() => _filter = _EpisodeFilter.filler),
+                ),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                decoration: AppSurfaces.panelDecoration(context, radius: 16),
+                child: Text(
+                  '${fillerPct.toStringAsFixed(0)}% Filler',
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
               ),
             ] else
               Container(
@@ -369,12 +399,18 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    final badgeLabel = ep.isRecap
-        ? 'RECAP'
-        : (ep.isFiller ? 'FILLER' : 'MANGA CANON');
-    final badgeColor = ep.isRecap
-        ? AppColors.dropped
-        : (ep.isFiller ? AppColors.planToWatch : AppColors.watching);
+    final badgeLabel = switch (ep.canonType) {
+      'RECAP' => 'RECAP',
+      'FILLER' => 'FILLER',
+      'MIXED_CANON' => 'MIXED CANON',
+      _ => ep.isRecap ? 'RECAP' : (ep.isFiller ? 'FILLER' : 'MANGA CANON'),
+    };
+    final badgeColor = switch (badgeLabel) {
+      'RECAP' => AppColors.dropped,
+      'FILLER' => AppColors.planToWatch,
+      'MIXED CANON' => Colors.amber.shade700,
+      _ => AppColors.watching,
+    };
 
     AniDialog.show(
       context: context,
@@ -427,26 +463,23 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
-                    color: Colors.amber.withValues(alpha: 0.16),
+                    color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.16),
                     borderRadius: BorderRadius.circular(6),
-                    border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+                    border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
                   ),
                   child: Text(
                     '${note!.rating!.toStringAsFixed(1)} / 10',
-                    style: const TextStyle(
+                    style: TextStyle(
                       fontSize: 10.5,
                       fontWeight: FontWeight.w800,
-                      color: Colors.amber,
+                      color: AppColors.adaptAccent(context, Colors.amber),
                     ),
                   ),
                 ),
               if (ep.airDate != null)
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                  decoration: BoxDecoration(
-                    color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
-                    borderRadius: BorderRadius.circular(6),
-                  ),
+                  decoration: AppSurfaces.panelDecoration(context, radius: 6),
                   child: Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
@@ -474,16 +507,16 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
           ),
         ],
       ),
-      actions: [
+      actionsBuilder: (dialogCtx) => [
         AniButton.ghost(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => AniDialog.pop(dialogCtx),
           label: 'Close',
         ),
         AniButton.tonal(
           icon: Symbols.rate_review,
           label: note?.rating != null ? 'Rated ${note!.rating!.toStringAsFixed(1)} / 10' : 'Rate Episode',
           onPressed: () {
-            Navigator.of(context).pop();
+            AniDialog.pop(dialogCtx);
             EpisodeRatingModal.show(
               context,
               animeId: widget.anime.id,
@@ -503,7 +536,7 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                     ref
                         .read(watchlistProvider.notifier)
                         .updateProgress(widget.anime.id, ep.number);
-                    Navigator.of(context).pop();
+                    AniDialog.pop(dialogCtx);
                     InAppNotification.success(context, 'Progress updated to Episode ${ep.number}');
                   },
           ),
@@ -540,12 +573,12 @@ class _FilterChip extends StatelessWidget {
         decoration: BoxDecoration(
           color: selected
               ? activeColor.withValues(alpha: 0.16)
-              : colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
+              : AppSurfaces.panelFill(context),
           borderRadius: BorderRadius.circular(8),
           border: Border.all(
             color: selected
                 ? activeColor.withValues(alpha: 0.55)
-                : colorScheme.outlineVariant.withValues(alpha: 0.25),
+                : AppSurfaces.borderColor(context),
           ),
         ),
         child: AnimatedDefaultTextStyle(
@@ -596,6 +629,7 @@ class _EpisodeRowCard extends StatelessWidget {
       child: GlassContainer(
         padding: EdgeInsets.zero,
         borderRadius: BorderRadius.circular(12),
+        enableBlur: false,
         customBorder: isWatched
             ? Border.all(color: colorScheme.primary.withValues(alpha: 0.35))
             : null,
@@ -674,16 +708,16 @@ class _EpisodeRowCard extends StatelessWidget {
                             Container(
                               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                               decoration: BoxDecoration(
-                                color: Colors.amber.withValues(alpha: 0.16),
+                                color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(4),
-                                border: Border.all(color: Colors.amber.withValues(alpha: 0.45)),
+                                border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
                               ),
                               child: Text(
                                 note!.rating!.toStringAsFixed(1),
-                                style: const TextStyle(
+                                style: TextStyle(
                                   fontSize: 9,
                                   fontWeight: FontWeight.w800,
-                                  color: Colors.amber,
+                                  color: AppColors.adaptAccent(context, Colors.amber),
                                 ),
                               ),
                             ),

@@ -32,7 +32,7 @@ def upgrade() -> None:
         sa.Column("source_name", sa.String(length=120), nullable=True),
         sa.Column("source_url", sa.String(length=1000), nullable=True),
         sa.Column("linked_anime_id", sa.Integer(), nullable=True),
-        sa.Column("is_pinned", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("is_pinned", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column("edited_at", sa.DateTime(timezone=True), nullable=True),
         sa.Column("likes_count", sa.Integer(), nullable=False, server_default="0"),
         sa.Column("bookmarks_count", sa.Integer(), nullable=False, server_default="0"),
@@ -90,7 +90,7 @@ def upgrade() -> None:
         sa.Column("parent_id", sa.Integer(), nullable=True),
         sa.Column("body", sa.Text(), nullable=False),
         sa.Column("likes_count", sa.Integer(), nullable=False, server_default="0"),
-        sa.Column("is_deleted", sa.Boolean(), nullable=False, server_default=sa.text("0")),
+        sa.Column("is_deleted", sa.Boolean(), nullable=False, server_default=sa.false()),
         sa.Column(
             "created_at",
             sa.DateTime(timezone=True),

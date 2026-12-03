@@ -25,7 +25,7 @@ class BehaviorIntelligencePanel extends ConsumerWidget {
                 child: CircularProgressIndicator(strokeWidth: 2),
               ),
               SizedBox(width: 12),
-              Text('Loading user behavior intelligence...'),
+              Expanded(child: Text('Loading user behavior intelligence...')),
             ],
           ),
         ),

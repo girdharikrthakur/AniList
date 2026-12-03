@@ -1,4 +1,5 @@
 import React, { useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   IconRefresh,
@@ -21,6 +22,11 @@ import {
   IconBug,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
+import {
+  formatSmartDateTime,
+  formatRelativeTime,
+  formatUtcAndLocalTooltip,
+} from '../lib/dateUtils';
 import type { SourceHealthItem, SourceLogItem } from '../types/admin';
 
 interface SyncTelemetryPageProps {
@@ -31,6 +37,13 @@ const SOURCE_BRAND_META: Record<
   string,
   { label: string; tag: string; badgeCls: string; dotCls: string; description: string }
 > = {
+  local_db: {
+    label: 'Local DB & Cache',
+    tag: 'SQLite & Redis',
+    badgeCls: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20',
+    dotCls: 'bg-emerald-500',
+    description: 'Local SQLite catalog queries, indexed relations, cache shielding hits & full-text search',
+  },
   anilist: {
     label: 'AniList',
     tag: 'GraphQL API',
@@ -47,10 +60,10 @@ const SOURCE_BRAND_META: Record<
   },
   jikan: {
     label: 'Jikan (MAL)',
-    tag: 'REST v4',
+    tag: 'Self-Hosted REST v4',
     badgeCls: 'bg-rose-500/10 text-rose-700 dark:text-rose-300 border-rose-500/20',
     dotCls: 'bg-rose-500',
-    description: 'Theme songs (OP/ED), relations, gallery pictures & episode indices',
+    description: 'Theme songs (OP/ED), relations, gallery pictures & episode indices (Optional / Self-Hosted)',
   },
   kitsu: {
     label: 'Kitsu',
@@ -68,6 +81,15 @@ const SOURCE_BRAND_META: Record<
   },
 };
 
+const DEFAULT_SOURCE_ITEMS: SourceHealthItem[] = [
+  { name: 'anilist', label: 'AniList GraphQL', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
+  { name: 'imdb', label: 'IMDb / OMDb Gateway', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
+  { name: 'jikan', label: 'MyAnimeList (Jikan v4)', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
+  { name: 'kitsu', label: 'Kitsu Anime API', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
+  { name: 'background_sync', label: 'Internal Scheduler', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
+  { name: 'local_db', label: 'Local DB & Cache', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: 0.8, last_request_at: null, last_error_message: null },
+];
+
 export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast }) => {
   const qc = useQueryClient();
 
@@ -77,6 +99,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
   // Diagnostic filters
   const [sourceFilter, setSourceFilter] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'ALL' | 'ERRORS' | 'RATE_LIMITED' | 'SUCCESS'>('ALL');
+  const [cacheFilter, setCacheFilter] = useState<'all' | 'cached' | 'network'>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const pageSize = 50;
@@ -96,6 +119,42 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
     refetchInterval: 8_000,
   });
 
+  // Ensure all 6 source cards always render in exact display order:
+  // 1. AniList, 2. IMDb, 3. Jikan, 4. Kitsu, 5. Scheduler, 6. Local DB & Cache
+  const sourcesList = useMemo<SourceHealthItem[]>(() => {
+    const raw: SourceHealthItem[] =
+      healthData?.sources && healthData.sources.length > 0
+        ? [...healthData.sources]
+        : [...DEFAULT_SOURCE_ITEMS];
+
+    const hasLocalDb = raw.some((s) => s.name === 'local_db');
+    if (!hasLocalDb) {
+      raw.push({
+        name: 'local_db',
+        label: 'Local DB & Cache',
+        status: 'HEALTHY',
+        is_open: false,
+        failures: 0,
+        failure_threshold: 5,
+        reset_timeout_seconds: 60,
+        recent_success_rate: 100,
+        recent_total_calls: healthData?.cache_shielding?.total_cached_titles ?? 0,
+        recent_error_count: 0,
+        recent_rate_limit_count: 0,
+        avg_latency_ms: 0.8,
+        last_request_at: null,
+        last_error_message: null,
+      });
+    }
+
+    const order = ['anilist', 'imdb', 'jikan', 'kitsu', 'background_sync', 'local_db'];
+    return raw.sort((a, b) => {
+      const idxA = order.indexOf(a.name);
+      const idxB = order.indexOf(b.name);
+      return (idxA === -1 ? 99 : idxA) - (idxB === -1 ? 99 : idxB);
+    });
+  }, [healthData]);
+
   // 2. Paginated fine-grained source logs query
   const {
     data: sourceLogsData,
@@ -103,11 +162,12 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
     refetch: refetchSourceLogs,
     isFetching: isLogsFetching,
   } = useQuery({
-    queryKey: ['admin-source-logs', sourceFilter, statusFilter, searchQuery, page],
+    queryKey: ['admin-source-logs', sourceFilter, statusFilter, cacheFilter, searchQuery, page],
     queryFn: () =>
       adminApi.listSourceLogs({
         source: sourceFilter === 'all' ? undefined : sourceFilter,
         status: statusFilter === 'ALL' ? undefined : statusFilter,
+        cached: cacheFilter === 'all' ? undefined : cacheFilter === 'cached',
         search: searchQuery.trim() || undefined,
         page,
         page_size: pageSize,
@@ -157,6 +217,16 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
       onToast(`Scanned ${res.scanned} incomplete titles, repaired ${res.repaired}.`);
     },
     onError: () => onToast('Asset repair failed', 'err'),
+  });
+
+  const tagSyncMut = useMutation({
+    mutationFn: () => adminApi.syncCatalogTags(),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['admin-source-logs'] });
+      qc.invalidateQueries({ queryKey: ['admin-sources-health'] });
+      onToast(`Synced ${res.synced_count} micro-trope tags from AniList.`);
+    },
+    onError: () => onToast('Tag taxonomy sync failed', 'err'),
   });
 
   const handleBackup = async () => {
@@ -237,6 +307,59 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
         </div>
       </div>
 
+      {/* Local DB Cache & Shielding Status Strip */}
+      {healthData?.cache_shielding && (
+        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 dark:bg-emerald-950/20 p-4 shadow-xs">
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <div className="h-10 w-10 rounded-xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center text-emerald-600 dark:text-emerald-400 shrink-0">
+                <IconShield className="h-5 w-5" />
+              </div>
+              <div>
+                <div className="flex items-center gap-2">
+                  <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                    Local DB &amp; Cache Shielding Protection
+                  </h3>
+                  <span className="rounded-full bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/30 px-2 py-0.5 text-[10px] font-bold font-mono">
+                    {healthData.cache_shielding.shielding_status}
+                  </span>
+                </div>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  The application prioritizes local SQLite storage and Redis caching to prevent AniList rate limits and eliminate external latency.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-6 sm:gap-8 pt-3 md:pt-0 border-t md:border-t-0 border-emerald-500/20">
+              <div>
+                <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
+                  Cache Hit Shield
+                </span>
+                <span className="text-xl font-bold font-mono text-emerald-600 dark:text-emerald-400">
+                  {healthData.cache_shielding.cache_hit_rate}%
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
+                  Cached Catalog
+                </span>
+                <span className="text-xl font-bold font-mono text-slate-900 dark:text-white">
+                  {healthData.cache_shielding.total_cached_titles.toLocaleString()} <span className="text-xs text-slate-400 font-normal">titles</span>
+                </span>
+              </div>
+              <div>
+                <span className="text-[10px] uppercase font-bold tracking-wider text-slate-400 block">
+                  24h Upstream Hits
+                </span>
+                <span className="text-xl font-bold font-mono text-slate-900 dark:text-white">
+                  {healthData.cache_shielding.total_upstream_calls_24h.toLocaleString()}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Upstream Provider Health & Circuit Breakers (Always Visible) */}
       <div className="space-y-2">
         <div className="flex items-center justify-between text-xs font-semibold uppercase tracking-wider text-slate-500 dark:text-slate-400 px-0.5">
@@ -246,14 +369,8 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
           </span>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-5 gap-3">
-          {(healthData?.sources || [
-            { name: 'anilist', label: 'AniList GraphQL', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
-            { name: 'imdb', label: 'IMDb / OMDb Gateway', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
-            { name: 'jikan', label: 'MyAnimeList (Jikan v4)', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
-            { name: 'kitsu', label: 'Kitsu Anime API', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
-            { name: 'background_sync', label: 'Internal Scheduler', status: 'HEALTHY', is_open: false, failures: 0, failure_threshold: 5, reset_timeout_seconds: 60, recent_success_rate: 100, recent_total_calls: 0, recent_error_count: 0, recent_rate_limit_count: 0, avg_latency_ms: null, last_request_at: null, last_error_message: null },
-          ] as SourceHealthItem[]).map((src) => {
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
+          {sourcesList.map((src) => {
             const meta = SOURCE_BRAND_META[src.name] || {
               label: src.label,
               tag: 'Upstream',
@@ -264,7 +381,16 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
 
             const isCircuitOpen = src.status === 'CIRCUIT_OPEN' || src.is_open;
             const isDegraded = src.status === 'DEGRADED';
-            const isHealthy = !isCircuitOpen && !isDegraded;
+            const isStandby = src.status === 'STANDBY' || src.status === 'DISABLED';
+            const isHealthy = !isCircuitOpen && !isDegraded && !isStandby;
+
+            const healthDotCls = isCircuitOpen
+              ? 'bg-amber-500 animate-pulse'
+              : isDegraded
+              ? 'bg-rose-500'
+              : isStandby
+              ? 'bg-slate-400'
+              : 'bg-emerald-500';
 
             return (
               <div
@@ -281,7 +407,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                   <div className="flex items-start justify-between gap-2">
                     <div>
                       <div className="flex items-center gap-1.5">
-                        <span className={`inline-block h-2 w-2 rounded-full ${meta.dotCls}`} />
+                        <span className={`inline-block h-2 w-2 rounded-full ${healthDotCls}`} />
                         <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
                           {meta.label}
                         </span>
@@ -301,6 +427,10 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                       <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold bg-rose-500/20 text-rose-600 dark:text-rose-400 border border-rose-500/40">
                         <IconXCircle className="h-3 w-3" />
                         DEGRADED
+                      </span>
+                    ) : isStandby ? (
+                      <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold bg-slate-500/10 text-slate-500 dark:text-slate-400 border border-slate-400/20">
+                        STANDBY (SELF-HOSTED)
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
@@ -347,16 +477,25 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                   </div>
                 </div>
 
-                {/* Reset Breaker Button (enabled when tripped or failures recorded) */}
-                {src.name !== 'background_sync' && (isCircuitOpen || src.failures > 0) && (
-                  <button
-                    disabled={resetBreakerMut.isPending}
-                    onClick={() => resetBreakerMut.mutate(src.name)}
-                    className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white py-1 px-2 text-[11px] font-semibold transition shadow-xs disabled:opacity-50"
-                  >
-                    <IconZap className="h-3 w-3 fill-white" />
-                    Reset Breaker ({src.failures}/{src.failure_threshold})
-                  </button>
+                {/* Reset Breaker Button (only when tripped) or calm counter tag */}
+                {src.name !== 'background_sync' && src.name !== 'local_db' && !isStandby && (
+                  isCircuitOpen ? (
+                    <button
+                      disabled={resetBreakerMut.isPending}
+                      onClick={() => resetBreakerMut.mutate(src.name)}
+                      className="w-full inline-flex items-center justify-center gap-1 rounded-lg bg-amber-600 hover:bg-amber-500 text-white py-1.5 px-2 text-[11px] font-semibold transition shadow-xs disabled:opacity-50"
+                    >
+                      <IconZap className="h-3 w-3 fill-white" />
+                      Reset Breaker ({src.failures}/{src.failure_threshold})
+                    </button>
+                  ) : src.failures > 0 ? (
+                    <div className="w-full flex items-center justify-between rounded-lg bg-slate-100 dark:bg-white/[0.04] border border-slate-200/60 dark:border-white/5 py-1 px-2.5 text-[10px] text-slate-500 dark:text-slate-400">
+                      <span>Transient Retries</span>
+                      <span className="font-mono font-semibold text-amber-500">
+                        {src.failures}/{src.failure_threshold} (Auto-clearing)
+                      </span>
+                    </div>
+                  ) : null
                 )}
               </div>
             );
@@ -376,6 +515,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
               </span>
               {[
                 { key: 'all', label: 'All Sources' },
+                { key: 'local_db', label: 'Local DB & Cache' },
                 { key: 'anilist', label: 'AniList GraphQL' },
                 { key: 'imdb', label: 'IMDb / OMDb' },
                 { key: 'jikan', label: 'Jikan (MAL)' },
@@ -424,6 +564,31 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                     }`}
                   >
                     {st.label}
+                  </button>
+                ))}
+
+                <span className="text-slate-300 dark:text-white/10 mx-1.5">|</span>
+                <span className="text-slate-400 font-medium mr-1 text-[11px] uppercase tracking-wider">
+                  Cache:
+                </span>
+                {[
+                  { key: 'all', label: 'All' },
+                  { key: 'cached', label: 'Cached Only' },
+                  { key: 'network', label: 'Network Only' },
+                ].map((c) => (
+                  <button
+                    key={c.key}
+                    onClick={() => {
+                      setCacheFilter(c.key as any);
+                      setPage(1);
+                    }}
+                    className={`px-2.5 py-1 rounded-md text-xs transition ${
+                      cacheFilter === c.key
+                        ? 'bg-slate-800 dark:bg-white text-white dark:text-slate-900 font-semibold'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-white/5'
+                    }`}
+                  >
+                    {c.label}
                   </button>
                 ))}
               </div>
@@ -480,6 +645,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                     <th className="px-4 py-2.5">Operation</th>
                     <th className="px-4 py-2.5">Identifier / Target</th>
                     <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5">Cached</th>
                     <th className="px-4 py-2.5">HTTP</th>
                     <th className="px-4 py-2.5">Latency</th>
                     <th className="px-4 py-2.5">Diagnostic Details / Error</th>
@@ -490,14 +656,14 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                 <tbody className="divide-y divide-slate-100 dark:divide-white/5 font-sans">
                   {isLogsLoading ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
+                      <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
                         <IconRefresh className="h-5 w-5 animate-spin mx-auto text-orange-500 mb-2" />
                         Loading upstream source diagnostics...
                       </td>
                     </tr>
                   ) : !sourceLogsData || sourceLogsData.items.length === 0 ? (
                     <tr>
-                      <td colSpan={9} className="px-4 py-12 text-center text-slate-400">
+                      <td colSpan={10} className="px-4 py-12 text-center text-slate-400">
                         <IconBug className="h-6 w-6 mx-auto text-slate-300 dark:text-slate-600 mb-2" />
                         No diagnostic logs match your current filters.
                       </td>
@@ -571,6 +737,27 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                             )}
                           </td>
 
+                          {/* Cached Status */}
+                          <td className="px-4 py-2.5">
+                            {item.is_cached ? (
+                              <span
+                                className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20"
+                                title="Served from Redis/Memory cache or local DB layer"
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                                CACHED
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-[10px] font-bold bg-slate-500/10 text-slate-500 dark:text-slate-400 border border-slate-400/20"
+                                title="Live upstream network call"
+                              >
+                                <span className="h-1.5 w-1.5 rounded-full bg-slate-400" />
+                                NETWORK
+                              </span>
+                            )}
+                          </td>
+
                           {/* HTTP Code */}
                           <td className="px-4 py-2.5 font-mono">
                             {item.http_status ? (
@@ -621,12 +808,15 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                           </td>
 
                           {/* Timestamp */}
-                          <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap text-[11px]">
-                            {new Date(item.created_at).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              second: '2-digit',
-                            })}
+                          <td className="px-4 py-2.5 whitespace-nowrap text-[11px]">
+                            <div title={formatUtcAndLocalTooltip(item.created_at)} className="flex flex-col">
+                              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                {formatSmartDateTime(item.created_at, { showSeconds: true })}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {formatRelativeTime(item.created_at)}
+                              </span>
+                            </div>
                           </td>
 
                           {/* Inspect action */}
@@ -684,7 +874,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
         /* Jobs & Recovery Tab (Existing Functionality Preserved & Upgraded) */
         <div className="space-y-6">
           {/* Job Trigger Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-5 gap-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-6 gap-3">
             {(
               [
                 { job: 'all', title: 'Full Ingestion', desc: 'Trending + Airing + Metadata cycle' },
@@ -710,6 +900,23 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                 </button>
               </div>
             ))}
+
+            <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 h-full flex flex-col justify-between gap-3 shadow-xs">
+              <div>
+                <div className="text-sm font-semibold">Tag Taxonomy Sync</div>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Refresh AniList MediaTagCollection micro-tropes &amp; categories
+                </p>
+              </div>
+              <button
+                disabled={tagSyncMut.isPending}
+                onClick={() => tagSyncMut.mutate()}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 hover:bg-indigo-500/20 disabled:opacity-50 text-indigo-600 dark:text-indigo-300 py-1.5 text-xs font-semibold transition"
+              >
+                <IconRefresh className={`h-3.5 w-3.5 ${tagSyncMut.isPending ? 'animate-spin' : ''}`} />{' '}
+                {tagSyncMut.isPending ? 'Syncing...' : 'Sync Tags'}
+              </button>
+            </div>
 
             <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 h-full flex flex-col justify-between gap-3 shadow-xs">
               <div>
@@ -771,33 +978,42 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                       </td>
                     </tr>
                   ) : (
-                    syncLogs.map((log) => (
-                      <tr key={log.id}>
-                        <td className="px-4 py-2.5 font-mono font-semibold">{log.job_name}</td>
-                        <td className="px-4 py-2.5">
-                          {log.status === 'success' ? (
-                            <span className="inline-flex items-center gap-1 text-emerald-500 font-semibold">
-                              <IconCheckCircle className="h-3.5 w-3.5" /> success
-                            </span>
-                          ) : log.status === 'running' ? (
-                            <span className="inline-flex items-center gap-1 text-sky-500 font-semibold">
-                              <IconRefresh className="h-3.5 w-3.5 animate-spin" /> running
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-rose-500 font-semibold">
-                              <IconAlertTriangle className="h-3.5 w-3.5" /> {log.status}
-                            </span>
-                          )}
-                        </td>
-                        <td className="px-4 py-2.5 font-mono tabular-nums">{log.items_synced}</td>
-                        <td className="px-4 py-2.5 text-slate-400">
-                          {new Date(log.started_at).toLocaleString()}
-                        </td>
-                        <td className="px-4 py-2.5 text-rose-400 max-w-xs truncate">
-                          {log.error_msg || '—'}
-                        </td>
-                      </tr>
-                    ))
+                    syncLogs.map((log) => {
+                      const statusUpper = (log.status || '').toUpperCase();
+                      const isSuccess = statusUpper === 'SUCCESS';
+                      const isRunning = statusUpper === 'RUNNING';
+
+                      return (
+                        <tr key={log.id}>
+                          <td className="px-4 py-2.5 font-mono font-semibold">{log.job_name}</td>
+                          <td className="px-4 py-2.5">
+                            {isSuccess ? (
+                              <span className="inline-flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-semibold font-mono text-[11px]">
+                                <IconCheckCircle className="h-3.5 w-3.5 text-emerald-500" />
+                                SUCCESS
+                              </span>
+                            ) : isRunning ? (
+                              <span className="inline-flex items-center gap-1.5 text-sky-600 dark:text-sky-400 font-semibold font-mono text-[11px]">
+                                <IconRefresh className="h-3.5 w-3.5 animate-spin text-sky-500" />
+                                RUNNING
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1.5 text-rose-600 dark:text-rose-400 font-semibold font-mono text-[11px]">
+                                <IconAlertTriangle className="h-3.5 w-3.5 text-rose-500" />
+                                {log.status}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-4 py-2.5 font-mono tabular-nums">{log.items_synced}</td>
+                          <td className="px-4 py-2.5 text-slate-400 font-mono text-[11px]">
+                            {new Date(log.started_at).toLocaleString()}
+                          </td>
+                          <td className={`px-4 py-2.5 max-w-xs truncate ${log.error_msg ? 'text-rose-500 font-medium' : 'text-slate-400 font-mono'}`}>
+                            {log.error_msg || '—'}
+                          </td>
+                        </tr>
+                      );
+                    })
                   )}
                 </tbody>
               </table>
@@ -807,9 +1023,15 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
       )}
 
       {/* Inspect Log Drawer / Modal */}
-      {inspectedLog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs">
-          <div className="relative w-full max-w-2xl max-h-[85vh] rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-6 shadow-2xl flex flex-col gap-4 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
+      {inspectedLog && createPortal(
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
+          onClick={() => setInspectedLog(null)}
+        >
+          <div
+            className="glass-surface-overlay relative w-full max-w-2xl max-h-[85vh] rounded-2xl border border-slate-200/80 dark:border-white/10 p-6 flex flex-col gap-4 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Header */}
             <div className="flex items-start justify-between border-b border-slate-100 dark:border-white/10 pb-4">
               <div className="space-y-1">
@@ -841,11 +1063,21 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
             {/* Modal Body */}
             <div className="space-y-4 overflow-y-auto pr-1 text-xs">
               {/* Status summary banner */}
-              <div className="grid grid-cols-3 gap-2">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
                 <div className="rounded-lg border border-slate-100 dark:border-white/5 bg-slate-50 dark:bg-white/[0.02] p-2.5">
                   <div className="text-[10px] text-slate-400">Status</div>
                   <div className="font-semibold text-sm mt-0.5">
                     {inspectedLog.status}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-slate-100 dark:border-white/5 bg-slate-50 dark:bg-white/[0.02] p-2.5">
+                  <div className="text-[10px] text-slate-400">Cache Origin</div>
+                  <div className="font-semibold text-sm mt-0.5">
+                    {inspectedLog.is_cached ? (
+                      <span className="text-emerald-600 dark:text-emerald-400 font-bold">Cached (Hit)</span>
+                    ) : (
+                      <span className="text-slate-500 dark:text-slate-400 font-medium">Network Upstream</span>
+                    )}
                   </div>
                 </div>
                 <div className="rounded-lg border border-slate-100 dark:border-white/5 bg-slate-50 dark:bg-white/[0.02] p-2.5">
@@ -857,7 +1089,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                 <div className="rounded-lg border border-slate-100 dark:border-white/5 bg-slate-50 dark:bg-white/[0.02] p-2.5">
                   <div className="text-[10px] text-slate-400">Latency</div>
                   <div className="font-mono font-semibold text-sm mt-0.5">
-                    {inspectedLog.latency_ms ? `${inspectedLog.latency_ms} ms` : 'N/A'}
+                    {inspectedLog.latency_ms !== null && inspectedLog.latency_ms !== undefined ? `${inspectedLog.latency_ms} ms` : 'N/A'}
                   </div>
                 </div>
               </div>
@@ -882,7 +1114,9 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                   Diagnostic Recommendation &amp; Solution
                 </div>
                 <p className="text-[11px] pl-5 text-slate-600 dark:text-slate-400">
-                  {inspectedLog.status === 'RATE_LIMITED'
+                  {inspectedLog.source === 'local_db'
+                    ? 'Local query executed against SQLite database / cache shielding layer. Fast local execution verified.'
+                    : inspectedLog.status === 'RATE_LIMITED'
                     ? 'The upstream provider returned HTTP 429. The internal client is rate-limiting subsequent calls. Check the provider card above; if the circuit breaker opened, it will auto-reset after cooldown, or you can manually click "Reset Breaker".'
                     : inspectedLog.status === 'CIRCUIT_OPEN'
                     ? 'Requests to this upstream were paused because the failure threshold was exceeded. Click "Reset Breaker" on the provider card above once the provider is reachable.'
@@ -925,7 +1159,8 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

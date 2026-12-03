@@ -44,16 +44,37 @@ class UpcomingBundleModel {
     required this.totalUpcoming,
   });
 
-  factory UpcomingBundleModel.fromJson(Map<String, dynamic> json) {
+  factory UpcomingBundleModel.fromJson(
+    Map<String, dynamic> json, {
+    bool filter18Plus = false,
+  }) {
+    final rails = (json['rails'] as List<dynamic>?)
+            ?.map((e) => UpcomingRailModel.fromJson(Map<String, dynamic>.from(e)))
+            .map(
+              (rail) => filter18Plus
+                  ? UpcomingRailModel(
+                      id: rail.id,
+                      title: rail.title,
+                      subtitle: rail.subtitle,
+                      icon: rail.icon,
+                      tag: rail.tag,
+                      items: rail.items.where((a) => !a.is18Plus).toList(),
+                    )
+                  : rail,
+            )
+            .where((rail) => rail.items.isNotEmpty)
+            .toList() ??
+        [];
+
+    final slides = (json['hero_slides'] as List<dynamic>?)
+            ?.map((e) => HeroSlideModel.fromJson(Map<String, dynamic>.from(e)))
+            .where((slide) => !filter18Plus || !slide.is18Plus)
+            .toList() ??
+        [];
+
     return UpcomingBundleModel(
-      heroSlides: (json['hero_slides'] as List<dynamic>?)
-              ?.map((e) => HeroSlideModel.fromJson(Map<String, dynamic>.from(e)))
-              .toList() ??
-          [],
-      rails: (json['rails'] as List<dynamic>?)
-              ?.map((e) => UpcomingRailModel.fromJson(Map<String, dynamic>.from(e)))
-              .toList() ??
-          [],
+      heroSlides: slides,
+      rails: rails,
       totalUpcoming: json['total_upcoming'] as int? ?? 0,
     );
   }

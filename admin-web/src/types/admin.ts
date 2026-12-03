@@ -5,6 +5,8 @@ export interface UserProfile {
   role: string;
   is_active: boolean;
   is_verified: boolean;
+  is_two_factor_enabled?: boolean;
+  permissions?: string[];
 }
 
 export interface AdminDashboardStats {
@@ -255,6 +257,8 @@ export interface AdminAnimeRow {
   popularity: number | null;
   source: string;
   is_custom: boolean;
+  is_deleted?: boolean;
+  deleted_at?: string | null;
   genres: string[];
   updated_at: string | null;
 }
@@ -274,6 +278,7 @@ export interface EpisodeItem {
   air_date: string | null;
   is_filler: boolean;
   is_recap: boolean;
+  canon_type?: string | null;
   synopsis: string | null;
   thumbnail_url: string | null;
 }
@@ -285,6 +290,56 @@ export interface StreamingLinkItem {
   icon_url: string | null;
   color: string | null;
   type: string;
+  region_codes?: string | null;
+  is_free_with_ads?: boolean;
+  audio_languages?: string[];
+}
+
+export interface StreamingLinkUpsertItem {
+  site: string;
+  url: string;
+  icon_url?: string | null;
+  color?: string | null;
+  type?: string;
+  region_codes?: string | null;
+  is_free_with_ads?: boolean | null;
+  audio_languages?: string[];
+}
+
+export interface AnimeAudioTrackItem {
+  id: number;
+  language: string;
+  dub_status: string;
+  platform: string;
+  verified_source: string;
+}
+
+export interface AnimeAudioTrackUpsertItem {
+  language: string;
+  dub_status: 'CONFIRMED' | 'SIMULDUB' | 'SUB' | 'ORIGINAL' | 'PARTIAL';
+  platform: string;
+}
+
+export interface CanonBreakdownSummary {
+  total_episodes: number;
+  canon_count: number;
+  mixed_canon_count: number;
+  anime_canon_count: number;
+  filler_count: number;
+  recap_count: number;
+  filler_percentage: number;
+}
+
+export interface MangaContinuationPayload {
+  manga_source_type?: string | null;
+  manga_start_chapter?: string | null;
+  manga_start_volume?: string | null;
+  manga_adapted_range?: string | null;
+  manga_adaptation_notes?: string | null;
+  manga_skipped_notes?: string | null;
+  manga_read_url?: string | null;
+  manga_source_anilist_id?: number | null;
+  manga_verification_source?: string;
 }
 
 export interface VoiceActorItem {
@@ -342,11 +397,14 @@ export interface AnimeDetail {
   trending?: number | null;
   source: string;
   is_custom: boolean;
+  is_deleted?: boolean;
+  deleted_at?: string | null;
   genres: string[];
   tags: string[];
   studios: { studio: { id: number; name: string }; is_main: boolean }[];
   episodes_list: EpisodeItem[];
   streaming_links: StreamingLinkItem[];
+  audio_tracks?: AnimeAudioTrackItem[];
   screenshots?: string[];
   gallery_images?: AnimeImageItem[];
   characters?: CharacterItem[];
@@ -354,12 +412,29 @@ export interface AnimeDetail {
   manga_source_type?: string | null;
   manga_start_chapter?: string | null;
   manga_start_volume?: string | null;
+  manga_adapted_range?: string | null;
   manga_adaptation_notes?: string | null;
+  manga_skipped_notes?: string | null;
   manga_read_url?: string | null;
+  manga_source_anilist_id?: number | null;
+  manga_verification_source?: string | null;
+  continuation_status?: string | null;
+  canon_breakdown?: CanonBreakdownSummary | null;
   imdb_id?: string | null;
   imdb_rating?: number | null;
   imdb_votes?: string | null;
   trailer_url?: string | null;
+  age_rating?: string | null;
+  age_rating_guide?: string | null;
+  country_of_origin?: string | null;
+  original_source?: string | null;
+  synonyms?: string[];
+  staff?: { id?: number; role: string; name: string; name_native?: string; image?: string }[];
+  broadcast_day?: string | null;
+  broadcast_time?: string | null;
+  fetched_at?: string | null;
+  data_source?: string;
+  is_cache_hit?: boolean;
 }
 
 export interface AnimeImageItem {
@@ -380,11 +455,53 @@ export interface AdminUserItem {
   role: string;
   is_active: boolean;
   is_verified: boolean;
+  is_two_factor_enabled?: boolean;
   permissions: string[];
   has_custom_permissions: boolean;
   watchlist_count: number;
   ratings_count: number;
+  country_code?: string | null;
   created_at: string;
+}
+
+export interface TwoFactorStatus {
+  is_two_factor_enabled: boolean;
+  two_factor_method: string;
+  has_recovery_codes: boolean;
+  recovery_codes_remaining: number;
+  phone_number?: string | null;
+  masked_phone?: string | null;
+  masked_email?: string | null;
+}
+
+export interface TwoFactorSetupData {
+  secret: string;
+  qr_code_data_uri: string;
+  issuer: string;
+  account: string;
+}
+
+export interface TwoFactorChallengeState {
+  requires_2fa: true;
+  mfa_token: string;
+  allowed_methods: string[];
+  primary_method: string;
+  masked_email?: string | null;
+  masked_phone?: string | null;
+}
+
+export interface TrustedDeviceItem {
+  id: number;
+  device_name: string;
+  ip_address?: string | null;
+  created_at: string;
+  last_used_at: string;
+  expires_at: string;
+  is_current?: boolean;
+}
+
+export interface TrustedDeviceListResponse {
+  devices: TrustedDeviceItem[];
 }
 
 export interface AdminPermissionMeta {
@@ -426,6 +543,8 @@ export interface AdminUserPagination {
   page: number;
   per_page: number;
   total_pages: number;
+  staff_count?: number;
+  regular_count?: number;
 }
 
 export interface AdminRatingItem {
@@ -459,6 +578,7 @@ export interface EditorialCurationItem {
   custom_subtitle: string | null;
   custom_banner: string | null;
   is_active: boolean;
+  is_deleted?: boolean;
   updated_at: string;
 }
 
@@ -525,16 +645,9 @@ export interface BulkImportResponse {
 
 export interface CommunityContentBlock {
   id: string;
-  type:
-    | 'paragraph'
-    | 'heading'
-    | 'image'
-    | 'youtube'
-    | 'quote'
-    | 'spoiler'
-    | 'rating_card'
-    | 'divider';
+  type: string;
   text?: string;
+  content?: string;
   level?: number;
   url?: string;
   caption?: string;
@@ -542,12 +655,16 @@ export interface CommunityContentBlock {
   title?: string;
   accent?: string;
   scores?: Record<string, number>;
+  parent_id?: string | null;
+  children?: string[];
+  attributes?: Record<string, any>;
+  responsive?: Record<string, any>;
 }
 
 export interface CommunityPostCard {
   id: number;
   post_type: 'news' | 'social';
-  status: 'published' | 'draft';
+  status: 'published' | 'draft' | 'pending_review' | 'rejected';
   title: string | null;
   excerpt: string;
   content_blocks: CommunityContentBlock[];
@@ -567,6 +684,10 @@ export interface CommunityPostCard {
     username: string;
     role: string;
   };
+  reviewer_id?: number | null;
+  reviewed_at?: string | null;
+  review_notes?: string | null;
+  reviewer_username?: string | null;
   likes_count: number;
   bookmarks_count: number;
   reposts_count: number;
@@ -633,6 +754,7 @@ export interface AdminHallOfFameSlotItem {
   is_pinned: boolean;
   curation_id: number | null;
   custom_title: string | null;
+  default_anime?: AdminHallOfFameAnime | null;
 }
 
 export interface AdminHallOfFameResponse {
@@ -708,9 +830,30 @@ export interface StorageBatchCacheResponse {
   message: string;
 }
 
+export interface StorageBackfillStartRequest {
+  rpm_limit?: number;
+  chunk_size?: number;
+}
+
+export interface StorageBackfillStatusResponse {
+  is_running: boolean;
+  status: 'IDLE' | 'RUNNING' | 'STOPPED' | 'COMPLETED' | 'ERROR' | string;
+  total_initial: number;
+  uncached_remaining: number;
+  cached_count: number;
+  failed_count: number;
+  current_title?: string | null;
+  percent_complete: number;
+  rpm_limit: number;
+  started_at?: string | null;
+  last_error?: string | null;
+  message: string;
+}
+
 export interface EmailAuthConfig {
   otp_enabled: boolean;
   require_verification_to_login: boolean;
+  allow_dev_simulation?: boolean;
   smtp_host?: string | null;
   smtp_port: number;
   smtp_username?: string | null;
@@ -719,6 +862,19 @@ export interface EmailAuthConfig {
   smtp_from_name: string;
   smtp_use_tls: boolean;
   smtp_use_ssl: boolean;
+  otp_expire_minutes: number;
+  otp_resend_cooldown_seconds: number;
+}
+
+export interface SmsAuthConfig {
+  enabled: boolean;
+  provider: 'twilio' | 'webhook' | 'console';
+  twilio_account_sid?: string | null;
+  twilio_auth_token?: string | null;
+  twilio_from_number?: string | null;
+  webhook_url?: string | null;
+  webhook_secret?: string | null;
+  allow_dev_simulation: boolean;
   otp_expire_minutes: number;
   otp_resend_cooldown_seconds: number;
 }
@@ -733,16 +889,107 @@ export interface OAuthConfig {
   discord_enabled: boolean;
   discord_client_id?: string | null;
   discord_client_secret?: string | null;
+  anilist_enabled: boolean;
+  anilist_client_id?: string | null;
+  anilist_client_secret?: string | null;
+  anilist_redirect_uri?: string | null;
 }
 
 export interface AuthSecurityConfig {
   email: EmailAuthConfig;
+  sms?: SmsAuthConfig;
   oauth: OAuthConfig;
+  admin_max_concurrent_sessions?: number;
 }
 
 export interface AuthSecurityTestEmailRequest {
   to_email: string;
   smtp_config?: Partial<EmailAuthConfig>;
+}
+
+export interface AuthSecurityTestSmsRequest {
+  to_phone?: string;
+  sms_config?: Partial<SmsAuthConfig>;
+}
+
+export interface AuthSecurityTestOAuthRequest {
+  provider: 'google' | 'github' | 'discord' | 'anilist';
+  oauth_config?: Partial<OAuthConfig>;
+}
+
+export interface ServiceVerificationProbeResponse {
+  success: boolean;
+  provider: string;
+  latency_ms?: number | null;
+  message: string;
+  error_detail?: string | null;
+  checks: Record<string, boolean>;
+}
+
+export interface ServiceHealthSummaryItem {
+  service_type: string;
+  label: string;
+  category: 'infrastructure' | 'auth' | 'webhooks' | 'external_api' | string;
+  channel: string;
+  provider: string;
+  enabled: boolean;
+  configured: boolean;
+  running: boolean;
+  health_state: string;
+  status_reason: string;
+  missing_config: string[];
+  action_hint?: string | null;
+  total_24h: number;
+  succeeded_24h: number;
+  simulated_24h: number;
+  failed_24h: number;
+  success_rate: number;
+  avg_latency_ms?: number | null;
+  last_status?: string | null;
+  last_checked_at?: string | null;
+  last_error?: string | null;
+}
+
+export interface ServiceVerificationOverviewResponse {
+  window_hours: number;
+  total_events_24h: number;
+  total_failures_24h: number;
+  healthy_services: number;
+  running_services: number;
+  unconfigured_services: number;
+  failing_services: number;
+  disabled_services: number;
+  total_services: number;
+  services: ServiceHealthSummaryItem[];
+}
+
+export interface ServiceHealthCheckAllResponse {
+  checked_at: string;
+  probed_count: number;
+  failed_probes: number;
+  overview: ServiceVerificationOverviewResponse;
+}
+
+export interface ServiceDeliveryLogItem {
+  id: number;
+  service_type: string;
+  operation: string;
+  provider: string;
+  status: string;
+  user_id?: number | null;
+  target_masked?: string | null;
+  latency_ms?: number | null;
+  error_code?: string | null;
+  error_detail?: string | null;
+  created_at: string;
+}
+
+export interface ServiceDeliveryLogPagination {
+  items: ServiceDeliveryLogItem[];
+  total: number;
+  page: number;
+  per_page: number;
+  total_pages: number;
 }
 
 export interface AuthSecurityTestEmailResponse {
@@ -914,6 +1161,13 @@ export interface UserAnalyticsOverview {
   session_duration_buckets: Record<string, number>;
   daily_active_trend: Array<{ label: string; value: number }>;
   daily_signup_trend: Array<{ label: string; value: number }>;
+  country_distribution?: Array<{
+    rank: number;
+    country_code: string;
+    country_name: string;
+    user_count: number;
+    percentage: number;
+  }>;
 }
 
 export interface AnimeDiscoveryAnalytics {
@@ -1143,6 +1397,7 @@ export interface SourceLogItem {
   action: string;
   item_identifier: string | null;
   status: 'SUCCESS' | 'FAILED' | 'RATE_LIMITED' | 'TIMEOUT' | 'CIRCUIT_OPEN' | string;
+  is_cached?: boolean;
   http_status: number | null;
   error_message: string | null;
   latency_ms: number | null;
@@ -1175,10 +1430,536 @@ export interface SourceHealthItem {
   last_error_message: string | null;
 }
 
+export interface CacheShieldingStats {
+  total_cached_titles: number;
+  cache_hit_rate: number;
+  total_upstream_calls_24h: number;
+  shielding_status: string;
+}
+
 export interface SourceHealthResponse {
   sources: SourceHealthItem[];
   timestamp: string;
+  cache_shielding?: CacheShieldingStats;
 }
+
+// ==========================================
+// CONTENT STUDIO (AI Creative & Growth Hub)
+// ==========================================
+
+export type ContentPlatform =
+  | 'youtube'
+  | 'shorts'
+  | 'reels'
+  | 'tiktok'
+  | 'carousel'
+  | 'x_thread'
+  | 'facebook';
+
+export type ContentStatus =
+  | 'idea'
+  | 'draft'
+  | 'in_review'
+  | 'approved'
+  | 'scheduled'
+  | 'published'
+  | 'archived';
+
+export type OpportunityStatus = 'active' | 'in_progress' | 'archived' | 'dismissed';
+
+export type VerificationStatus = 'verified_fact' | 'theory' | 'speculation';
+
+export interface OpportunityRationale {
+  why_selected: string;
+  key_drivers: string[];
+  audience_fit: string;
+  recent_spikes?: string;
+  data_evidence?: Array<{ label: string; value: string | number; detail?: string }>;
+  recommended_angle?: string;
+}
+
+export interface ContentOpportunity {
+  id: number;
+  topic: string;
+  anime_id?: number | null;
+  anime_title?: string | null;
+  character_id?: number | null;
+  character_name?: string | null;
+  score: number; // 0-100
+  internal_interest: number; // 0-100 (25% weight)
+  momentum: number; // 0-100 (20% weight)
+  external_signals: number; // 0-100 (20% weight)
+  content_gap: number; // 0-100 (15% weight)
+  search_interest: number; // 0-100 (10% weight)
+  freshness: number; // 0-100 (10% weight)
+  rationale_json?: string | OpportunityRationale;
+  target_platforms_json?: string | ContentPlatform[];
+  recommended_formats_json?: string | string[];
+  status: OpportunityStatus;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ResearchFindingItem {
+  id?: string;
+  claim: string;
+  context?: string;
+  verification_status: VerificationStatus;
+  source_name?: string;
+  source_quote?: string;
+  confidence?: number;
+}
+
+export interface ContentResearchRecord {
+  id: number;
+  opportunity_id?: number | null;
+  query: string;
+  source_name: string;
+  url: string;
+  findings_json?: string | ResearchFindingItem[] | Record<string, unknown>;
+  reliability_score: number; // 0-100
+  verification_status: VerificationStatus;
+  publication_date?: string | null;
+  created_at: string;
+}
+
+export interface ContentSlideItem {
+  slide_number: number;
+  header: string;
+  body: string;
+  visual_instructions?: string;
+  swipe_cue?: string;
+}
+
+export interface GeneratedContentItem {
+  id: number;
+  opportunity_id?: number | null;
+  title: string;
+  platform: ContentPlatform;
+  format: string; // e.g. 'youtube_video', 'short_video', 'carousel_slides', 'x_thread'
+  topic: string;
+  anime_id?: number | null;
+  anime_title?: string | null;
+  character_id?: number | null;
+  character_name?: string | null;
+  script_body: string;
+  description?: string | null;
+  hook?: string | null;
+  hashtags_json?: string | string[];
+  visual_concept?: string | null;
+  research_context_json?: string | Record<string, unknown>;
+  claims_requiring_verification_json?: string | Array<{ claim: string; verified: boolean }>;
+  slides_breakdown?: ContentSlideItem[];
+  status: ContentStatus;
+  version: number;
+  parent_id?: number | null;
+  generation_mode?: 'llm' | 'fallback';
+  llm_provider?: string | null;
+  created_at: string;
+  updated_at?: string;
+}
+
+export interface ContentScheduleItem {
+  id: number;
+  content_id: number;
+  content?: GeneratedContentItem;
+  title?: string;
+  scheduled_for: string; // ISO datetime
+  platform: ContentPlatform;
+  status: 'scheduled' | 'publishing' | 'published' | 'failed' | 'cancelled';
+  notes?: string | null;
+  created_at: string;
+}
+
+export interface ContentPerformanceMetric {
+  id: number;
+  content_id: number;
+  content_title?: string;
+  platform: ContentPlatform;
+  views: number;
+  watch_time_sec: number;
+  avg_view_duration_sec: number;
+  retention_rate: number; // percentage (e.g. 68.4)
+  likes: number;
+  comments: number;
+  shares: number;
+  saves: number;
+  subscribers_gained: number;
+  impressions: number;
+  ctr: number; // percentage (e.g. 7.5)
+  engagement_rate: number; // percentage (e.g. 12.3)
+  recorded_at: string;
+}
+
+export type TitleStyleType =
+  | 'curiosity'
+  | 'educational'
+  | 'search_intent'
+  | 'comparison'
+  | 'ranking'
+  | 'question'
+  | 'storytelling'
+  | 'news'
+  | 'emotional';
+
+export interface RankedTitleItem {
+  id?: string;
+  title: string;
+  style: TitleStyleType;
+  score: number; // 0-100 overall title score
+  readability_score: number; // 0-100
+  clarity_score: number; // 0-100
+  search_intent_score: number; // 0-100
+  curiosity_score: number; // 0-100
+  clickbait_penalty: number; // 0-100 (lower penalty is better)
+  critique: string;
+}
+
+export interface ContentStudioOverviewStats {
+  active_opportunities_count: number;
+  emerging_topics_count: number;
+  drafts_count: number;
+  scheduled_count: number;
+  published_this_month: number;
+  avg_engagement_rate: number;
+  top_format?: string;
+  top_platform?: ContentPlatform;
+}
+
+export type LlmProviderType =
+  | 'ollama'
+  | 'openai_compatible'
+  | 'gemini'
+  | 'openai'
+  | 'anthropic';
+
+export interface ContentStudioSettings {
+  weights: {
+    internal_interest: number;
+    momentum: number;
+    external_signals: number;
+    content_gap: number;
+    search_interest: number;
+    freshness: number;
+  };
+  llm_provider: LlmProviderType;
+  llm_endpoint?: string | null;
+  llm_model?: string;
+  ollama_endpoint: string;
+  llm_temperature?: number;
+  llm_max_tokens?: number;
+  has_api_key?: boolean;
+  api_key_masked?: string | null;
+  llm_api_key?: string;
+  clear_api_key?: boolean;
+  default_tone: string;
+  default_audience: string;
+  auto_fact_check: boolean;
+  min_opportunity_score: number;
+}
+
+export interface ContentStudioTestLlmRequest {
+  provider: LlmProviderType;
+  endpoint?: string | null;
+  model?: string;
+  api_key?: string;
+  temperature?: number;
+  max_tokens?: number;
+}
+
+export interface ContentStudioTestLlmResponse {
+  success: boolean;
+  provider: string;
+  endpoint?: string | null;
+  model?: string | null;
+  latency_ms: number;
+  models_available: string[];
+  message: string;
+  error_detail?: string | null;
+}
+
+export interface OpportunityListResponse {
+  items: ContentOpportunity[];
+  total: number;
+}
+
+export interface ResearchListResponse {
+  items: ContentResearchRecord[];
+  total: number;
+}
+
+export interface DraftListResponse {
+  items: GeneratedContentItem[];
+  total: number;
+}
+
+export interface ScheduleListResponse {
+  items: ContentScheduleItem[];
+  total: number;
+}
+
+export interface PerformanceMetricsResponse {
+  items: ContentPerformanceMetric[];
+  aggregates: {
+    total_views: number;
+    avg_retention_rate: number;
+    avg_ctr: number;
+    avg_engagement_rate: number;
+    platform_breakdown: Record<string, { views: number; engagement_rate: number; count: number }>;
+    style_performance: Record<string, { avg_ctr: number; count: number }>;
+  };
+}
+
+// ---------------------------------------------------------------------------
+// API Observability, Telemetry & Security Incident Types
+// ---------------------------------------------------------------------------
+
+export interface ApiEndpointMetric {
+  endpoint: string;
+  method: string;
+  domain: string;
+  health_status: 'HEALTHY' | 'DEGRADED' | 'SLOW' | 'CRITICAL';
+  total_calls_24h: number;
+  avg_latency_ms: number;
+  p50_latency_ms: number;
+  p95_latency_ms: number;
+  p99_latency_ms: number;
+  max_latency_ms: number;
+  error_rate: number;
+  cache_hit_rate: number;
+  status_2xx_count: number;
+  status_4xx_count: number;
+  status_5xx_count: number;
+  last_called_at: string | null;
+}
+
+export interface ApiEndpointCatalogResponse {
+  endpoints: ApiEndpointMetric[];
+  total_endpoints: number;
+  healthy_endpoints: number;
+  avg_system_latency_ms: number;
+  total_queries_24h: number;
+  timestamp: string;
+}
+
+export interface BackupSnapshotItem {
+  filename: string;
+  size_bytes: number;
+  size_mb: number;
+  created_at: string;
+  integrity?: string;
+}
+
+export interface BackupIntegrityResponse {
+  integrity: string;
+  anime_count: number;
+  user_count: number;
+  verified_at: string;
+}
+
+export interface ApiQueryLogItem {
+  id: string;
+  request_id: string;
+  timestamp: string;
+  method: string;
+  path: string;
+  endpoint: string;
+  status_code: number;
+  latency_ms: number;
+  client_ip: string;
+  user_agent?: string | null;
+  actor: string;
+  data_source: 'local_db' | 'redis_cache' | 'external_upstream' | string;
+  query_params?: Record<string, any> | null;
+  request_payload_summary?: Record<string, any> | null;
+  response_error?: string | null;
+  is_threat: boolean;
+  threat_type?: string | null;
+  threat_score?: number;
+  infrastructure_type?: string;
+  asn?: string | null;
+  country_code?: string | null;
+  is_spoofed_browser?: boolean;
+  client_platform?: string | null;
+  app_version?: string | null;
+  device_id?: string | null;
+}
+
+export interface ApiQueryLogPagination {
+  items: ApiQueryLogItem[];
+  total: number;
+  page: number;
+  page_size: number;
+  pages: number;
+  threat_count: number;
+}
+
+export interface AttackFlowStage {
+  stage_number: number;
+  title: string;
+  status: 'DETECTED' | 'BLOCKED' | 'CONTAINED' | 'WARNING' | 'MITIGATED' | string;
+  detail: string;
+  timestamp: string;
+  evidence?: Record<string, any> | null;
+}
+
+export interface SecurityIncidentItem {
+  id: string;
+  title: string;
+  severity: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  threat_type: string;
+  source_ip: string;
+  location_hint?: string | null;
+  target_endpoint: string;
+  status: 'CONTAINED' | 'BLOCKED' | 'INVESTIGATING' | 'QUARANTINED';
+  detected_at: string;
+  summary: string;
+  attack_flow: AttackFlowStage[];
+  threat_score?: number;
+  infrastructure_type?: string;
+  asn?: string;
+  organization?: string;
+  country_code?: string;
+  is_spoofed_browser?: boolean;
+  is_quarantined: boolean;
+}
+
+export interface SecurityIncidentPagination {
+  incidents: SecurityIncidentItem[];
+  total: number;
+  critical_count: number;
+  high_count: number;
+  quarantined_ips_count: number;
+}
+
+export interface QuarantineIpResponse {
+  success: boolean;
+  ip: string;
+  is_quarantined: boolean;
+  message: string;
+}
+
+export interface ThreatActorItem {
+  ip: string;
+  asn: string;
+  organization: string;
+  country_code: string;
+  country_name: string;
+  infrastructure_type: 'DATACENTER_VPS' | 'TOR_VPN_PROXY' | 'RESIDENTIAL_ISP' | 'LOCAL_NETWORK' | string;
+  threat_score: number;
+  risk_level: 'CRITICAL' | 'HIGH' | 'MEDIUM' | 'LOW';
+  total_incidents: number;
+  total_queries: number;
+  attack_vectors: string[];
+  targeted_endpoints: string[];
+  first_seen_at: string;
+  last_seen_at: string;
+  is_quarantined: boolean;
+  is_spoofed_browser: boolean;
+}
+
+export interface ThreatActorPagination {
+  actors: ThreatActorItem[];
+  total: number;
+  quarantined_count: number;
+  high_risk_count: number;
+  datacenter_count: number;
+  tor_proxy_count: number;
+}
+
+export interface ThreatIntelOverview {
+  total_threat_actors: number;
+  quarantined_ips_count: number;
+  critical_risk_count: number;
+  datacenter_ips_count: number;
+  tor_proxy_ips_count: number;
+  avg_threat_score: number;
+  auto_quarantine_enabled: boolean;
+  auto_quarantine_threshold: number;
+  timestamp: string;
+}
+
+export interface BackupSnapshotItem {
+  filename: string;
+  size_bytes: number;
+  size_mb: number;
+  created_at: string;
+  integrity?: string;
+}
+
+export interface BackupIntegrityResponse {
+  integrity: string;
+  anime_count: number;
+  user_count: number;
+  verified_at: string;
+}
+
+export type NotificationCategoryType =
+  | 'watchlist_airing'
+  | 'episode_reminder'
+  | 'episode_drop'
+  | 'interest_match'
+  | 'blog_news'
+  | 'verification'
+  | 'system';
+
+export interface AdminNotificationStats {
+  total_notifications: number;
+  unread_notifications: number;
+  by_category: Record<string, number>;
+  active_subscriptions: number;
+  registered_devices_by_platform: Record<string, number>;
+  flags: Record<string, unknown>;
+}
+
+export interface AdminNotificationBroadcastPayload {
+  category: NotificationCategoryType;
+  title: string;
+  body: string;
+  route?: string | null;
+  anime_id?: number | null;
+  target_user_id?: number | null;
+}
+
+export interface AdminNotificationBroadcastResponse {
+  sent_count: number;
+}
+
+export interface AdminNotificationDispatchResult {
+  watchlist_created: number;
+  interest_created: number;
+  cleaned_expired: number;
+}
+
+export interface AdminTournamentCompetitor {
+  anime_id: number;
+  title: string;
+  cover_image?: string | null;
+  seed: number;
+  votes: number;
+}
+
+export interface AdminTournamentItem {
+  id: string;
+  title: string;
+  season: string;
+  year: number;
+  status: 'active' | 'draft' | 'completed';
+  total_votes: number;
+  competitors: AdminTournamentCompetitor[];
+  created_at?: string | null;
+}
+
+export interface AdminTournamentUpsertPayload {
+  title: string;
+  season: string;
+  year: number;
+  status: 'active' | 'draft' | 'completed';
+  anime_ids: number[];
+}
+
+
+
 
 
 

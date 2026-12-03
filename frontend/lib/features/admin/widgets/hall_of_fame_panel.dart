@@ -41,43 +41,47 @@ class _HallOfFamePanelState extends ConsumerState<HallOfFamePanel> {
 
   void _openCustomEraDialog() async {
     final controller = TextEditingController();
-    final custom = await AniDialog.show<String>(
-      context: context,
-      title: 'Select Custom Year / Era',
-      subtitle: 'Enter any 4-digit year (e.g. 2027, 2019) or era keyword.',
-      icon: Symbols.calendar_month,
-      child: TextField(
-        controller: controller,
-        autofocus: true,
-        decoration: const InputDecoration(
-          hintText: 'e.g. 2027',
-          labelText: 'Year or Era',
+    try {
+      final custom = await AniDialog.show<String>(
+        context: context,
+        title: 'Select Custom Year / Era',
+        subtitle: 'Enter any 4-digit year (e.g. 2027, 2019) or era keyword.',
+        icon: Symbols.calendar_month,
+        child: TextField(
+          controller: controller,
+          autofocus: true,
+          decoration: const InputDecoration(
+            hintText: 'e.g. 2027',
+            labelText: 'Year or Era',
+          ),
         ),
-      ),
-      actions: [
-        AniButton.outline(
-          label: 'Cancel',
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        AniButton.primary(
-          label: 'Apply',
-          icon: Symbols.check,
-          onPressed: () {
-            final text = controller.text.trim();
-            if (text.isNotEmpty) {
-              Navigator.of(context).pop(text);
-            }
-          },
-        ),
-      ],
-    );
-    if (custom != null && custom.isNotEmpty && mounted) {
-      setState(() {
-        if (!_erasList.contains(custom)) {
-          _erasList.insert(0, custom);
-        }
-        _selectedEra = custom;
-      });
+        actionsBuilder: (dialogCtx) => [
+          AniButton.outline(
+            label: 'Cancel',
+            onPressed: () => AniDialog.pop<String>(dialogCtx),
+          ),
+          AniButton.primary(
+            label: 'Apply',
+            icon: Symbols.check,
+            onPressed: () {
+              final text = controller.text.trim();
+              if (text.isNotEmpty) {
+                AniDialog.pop<String>(dialogCtx, text);
+              }
+            },
+          ),
+        ],
+      );
+      if (custom != null && custom.isNotEmpty && mounted) {
+        setState(() {
+          if (!_erasList.contains(custom)) {
+            _erasList.insert(0, custom);
+          }
+          _selectedEra = custom;
+        });
+      }
+    } finally {
+      controller.dispose();
     }
   }
 
@@ -93,15 +97,15 @@ class _HallOfFamePanelState extends ConsumerState<HallOfFamePanel> {
       child: const Text(
         'The natural highest-scoring title for this era will automatically occupy the podium.',
       ),
-      actions: [
+      actionsBuilder: (dialogCtx) => [
         AniButton.outline(
           label: 'Cancel',
-          onPressed: () => Navigator.of(context).pop(false),
+          onPressed: () => AniDialog.pop<bool>(dialogCtx, false),
         ),
         AniButton.primary(
           label: 'Revert to Natural',
           icon: Symbols.check,
-          onPressed: () => Navigator.of(context).pop(true),
+          onPressed: () => AniDialog.pop<bool>(dialogCtx, true),
         ),
       ],
     );
@@ -356,7 +360,7 @@ class _HallOfFamePanelState extends ConsumerState<HallOfFamePanel> {
                         ),
                       ],
                     ),
-                  const SizedBox(height: 32),
+                  const SizedBox(height: AppSpacing.xl),
 
                   // Active Overrides Summary
                   _buildOverridesTable(slots, theme, cs),
@@ -389,7 +393,7 @@ class _HallOfFamePanelState extends ConsumerState<HallOfFamePanel> {
       1 => Symbols.crown,
       2 => Symbols.military_tech,
       3 => Symbols.military_tech,
-      _ => Symbols.award_star,
+      _ => Symbols.workspace_premium,
     };
 
     return Card(
@@ -442,6 +446,8 @@ class _HallOfFamePanelState extends ConsumerState<HallOfFamePanel> {
                     ? CachedNetworkImage(
                         imageUrl: (anime?.coverImageLarge ?? anime?.coverImageMedium)!,
                         fit: BoxFit.cover,
+                        memCacheWidth: 400,
+                        memCacheHeight: 400,
                         errorWidget: (context, url, error) => const Center(
                           child: Icon(Symbols.movie, size: 40),
                         ),
@@ -517,11 +523,15 @@ class _HallOfFamePanelState extends ConsumerState<HallOfFamePanel> {
                     color: isPinned ? Colors.amber[800] : cs.primary,
                   ),
                   const SizedBox(width: 4),
-                  Text(
-                    isPinned ? 'Pinned Override' : 'Algorithmic Top Rated',
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: isPinned ? Colors.amber[800] : cs.primary,
-                      fontWeight: FontWeight.w600,
+                  Flexible(
+                    child: Text(
+                      isPinned ? 'Pinned Override' : 'Algorithmic Top Rated',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        color: isPinned ? Colors.amber[800] : cs.primary,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ),
                 ],
@@ -720,7 +730,7 @@ class _AnimeSearchAndAssignDialogState
 
     try {
       final dio = ref.read(dioProvider);
-      final res = await dio.get('/anime', queryParameters: {'q': query, 'per_page': 8});
+      final res = await dio.get('/search', queryParameters: {'q': query, 'per_page': 8});
       final data = res.data as Map<String, dynamic>;
       final items = (data['items'] as List<dynamic>? ?? [])
           .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
@@ -860,6 +870,8 @@ class _AnimeSearchAndAssignDialogState
                             ? CachedNetworkImage(
                                 imageUrl: (anime.coverImageMedium ?? anime.coverImageLarge)!,
                                 fit: BoxFit.cover,
+                                memCacheWidth: 90,
+                                memCacheHeight: 120,
                               )
                             : const Icon(Symbols.movie, size: 20),
                       ),

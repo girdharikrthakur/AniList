@@ -56,14 +56,16 @@ class _AniFilterChipState extends State<AniFilterChip> {
     } else {
       bgColor = isDark
           ? (_isHovered ? Colors.white.withValues(alpha: 0.12) : Colors.white.withValues(alpha: 0.06))
-          : (_isHovered ? const Color(0xFFE2E8F0) : const Color(0xFFF1F5F9));
+          : (_isHovered ? colorScheme.surfaceContainerHighest : colorScheme.surfaceContainerHigh);
       fgColor = isDark
           ? colorScheme.onSurface.withValues(alpha: _isHovered ? 1.0 : 0.85)
-          : (_isHovered ? const Color(0xFF0F172A) : const Color(0xFF334155));
+          : (_isHovered ? colorScheme.onSurface : colorScheme.onSurfaceVariant);
       border = Border.all(
         color: isDark
             ? colorScheme.outlineVariant.withValues(alpha: _isHovered ? 0.45 : 0.22)
-            : (_isHovered ? const Color(0xFFCBD5E1) : const Color(0xFFE2E8F0)),
+            : (_isHovered
+                ? colorScheme.outlineVariant
+                : colorScheme.outlineVariant.withValues(alpha: 0.65)),
         width: 1,
       );
     }
@@ -105,16 +107,22 @@ class _AniFilterChipState extends State<AniFilterChip> {
                 ),
                 const SizedBox(width: 5),
               ],
-              AnimatedDefaultTextStyle(
-                duration: AppMotion.selectionDuration,
-                curve: AppMotion.enterCurve,
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: widget.isSelected ? FontWeight.bold : FontWeight.w500,
-                  color: fgColor,
-                  letterSpacing: 0.1,
+              Flexible(
+                child: AnimatedDefaultTextStyle(
+                  duration: AppMotion.selectionDuration,
+                  curve: AppMotion.enterCurve,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: widget.isSelected ? FontWeight.bold : FontWeight.w500,
+                    color: fgColor,
+                    letterSpacing: 0.1,
+                  ),
+                  child: Text(
+                    widget.label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
                 ),
-                child: Text(widget.label),
               ),
               if (widget.count != null) ...[
                 const SizedBox(width: 6),

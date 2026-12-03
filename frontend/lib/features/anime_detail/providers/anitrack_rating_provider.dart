@@ -50,7 +50,7 @@ class AniTrackRatingNotifier extends StateNotifier<AniTrackRatingState> {
   Future<void> loadRating() async {
     final cache = ref.read(dataCacheServiceProvider);
     final rating = await cache.fetchWithTimestampCache<AniTrackRatingModel>(
-      domain: CacheDomain.catalog,
+      domain: CacheDomain.user,
       key: _cacheKey,
       networkFetch: () async {
         final res = await dio.get('/anime/$animeId/anitrack-rating');
@@ -102,7 +102,7 @@ class AniTrackRatingNotifier extends StateNotifier<AniTrackRatingState> {
         ref.read(analyticsServiceProvider).trackRating(animeId: animeId, score: score);
         final cache = ref.read(dataCacheServiceProvider);
         await cache.syncAfterLocalMutation(dio);
-        await cache.writeEnvelope(CacheDomain.catalog, _cacheKey, updated.toJson());
+        await cache.writeEnvelope(CacheDomain.user, _cacheKey, updated.toJson());
         return true;
       }
     } catch (e) {
@@ -131,7 +131,7 @@ class AniTrackRatingNotifier extends StateNotifier<AniTrackRatingState> {
         state = state.copyWith(rating: updated, isLoading: false);
         final cache = ref.read(dataCacheServiceProvider);
         await cache.syncAfterLocalMutation(dio);
-        await cache.writeEnvelope(CacheDomain.catalog, _cacheKey, updated.toJson());
+        await cache.writeEnvelope(CacheDomain.user, _cacheKey, updated.toJson());
         return true;
       }
     } catch (_) {
@@ -141,7 +141,7 @@ class AniTrackRatingNotifier extends StateNotifier<AniTrackRatingState> {
   }
 }
 
-final anitrackRatingProvider = StateNotifierProvider.family<
+final anitrackRatingProvider = StateNotifierProvider.autoDispose.family<
     AniTrackRatingNotifier, AniTrackRatingState, int>(
   (ref, animeId) {
     final dio = ref.watch(dioProvider);

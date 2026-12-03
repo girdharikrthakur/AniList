@@ -1,0 +1,22 @@
+{
+  "name": "anitrack-scrobbler-extension",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Manifest V3 browser extension for AniTrack auto episode tracking across streaming providers.",
+  "type": "module",
+  "scripts": {
+    "generate:icons": "node scripts/generate_icons.mjs",
+    "build": "node scripts/generate_icons.mjs && node scripts/build.mjs",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/chrome": "^0.3.9",
+    "@types/jsdom": "^30.0.0",
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.25.0",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

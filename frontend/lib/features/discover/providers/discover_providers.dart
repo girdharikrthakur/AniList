@@ -1,19 +1,34 @@
-import 'dart:isolate';
+import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
+import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/features/discover/models/hero_slide_model.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
 
+/// Compute the current anime season ('WINTER', 'SPRING', 'SUMMER', 'FALL') and year.
+({String season, int year}) currentAnimeSeasonAndYear([DateTime? now]) {
+  final dt = now ?? DateTime.now();
+  final season = switch (dt.month) {
+    <= 3 => 'WINTER',
+    <= 6 => 'SPRING',
+    <= 9 => 'SUMMER',
+    _ => 'FALL',
+  };
+  return (season: season, year: dt.year);
+}
+
 final featuredAnimeProvider = FutureProvider<List<HeroSlideModel>>((ref) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
 
   return cache.fetchWithTimestampCache<List<HeroSlideModel>>(
     domain: CacheDomain.catalog,
-    key: 'featured_anime',
+    key: 'featured_anime_f18_$filter18Plus',
     networkFetch: () async {
-      final res = await dio.get('/anime/featured');
+      final res = await dio.get('/anime/featured', queryParameters: {'filter_18_plus': filter18Plus});
       return res.data;
     },
     parser: (raw) => (raw as List<dynamic>)
@@ -26,16 +41,21 @@ final featuredAnimeProvider = FutureProvider<List<HeroSlideModel>>((ref) async {
 final trendingAnimeProvider = FutureProvider<List<AnimeModel>>((ref) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
 
   return cache.fetchWithTimestampCache<List<AnimeModel>>(
     domain: CacheDomain.catalog,
-    key: 'trending_anime',
+    key: 'trending_anime_f18_$filter18Plus',
     networkFetch: () async {
-      final res = await dio.get('/anime/trending', queryParameters: {'per_page': 15});
+      final res = await dio.get('/anime/trending', queryParameters: {
+        'per_page': 15,
+        'filter_18_plus': filter18Plus,
+      });
       return res.data;
     },
     parser: (raw) => (raw as List<dynamic>)
         .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
+        .where((a) => !filter18Plus || !a.is18Plus)
         .toList(),
     isValidCache: (items) => items.isNotEmpty,
   );
@@ -63,10 +83,11 @@ final seasonalAnimeProvider =
     FutureProvider.family<List<AnimeModel>, SeasonalParam>((ref, param) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
 
   return cache.fetchWithTimestampCache<List<AnimeModel>>(
     domain: CacheDomain.catalog,
-    key: 'seasonal_${param.season}_${param.year}',
+    key: 'seasonal_${param.season}_${param.year}_f18_$filter18Plus',
     networkFetch: () async {
       final res = await dio.get(
         '/anime/seasonal',
@@ -74,12 +95,14 @@ final seasonalAnimeProvider =
           'season': param.season,
           'year': param.year,
           'per_page': 15,
+          'filter_18_plus': filter18Plus,
         },
       );
       return res.data;
     },
     parser: (raw) => (raw as List<dynamic>)
         .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
+        .where((a) => !filter18Plus || !a.is18Plus)
         .toList(),
     isValidCache: (items) => items.isNotEmpty,
   );
@@ -88,20 +111,25 @@ final seasonalAnimeProvider =
 final genreAnimeProvider = FutureProvider.family<List<AnimeModel>, String>((ref, genre) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
 
   return cache.fetchWithTimestampCache<List<AnimeModel>>(
     domain: CacheDomain.catalog,
-    key: 'genre_${genre.toLowerCase()}',
+    key: 'genre_${genre.toLowerCase()}_f18_$filter18Plus',
     networkFetch: () async {
       final res = await dio.get('/anime', queryParameters: {
         'genre': genre,
         'per_page': 14,
         'sort': 'popularity',
+        'filter_18_plus': filter18Plus,
       });
-      return (res.data['items'] as List<dynamic>?) ?? [];
+      final data = res.data;
+      if (data is! Map) throw const FormatException('Unexpected response format');
+      return (data['items'] as List<dynamic>?) ?? [];
     },
     parser: (raw) => (raw as List<dynamic>)
         .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
+        .where((a) => !filter18Plus || !a.is18Plus)
         .toList(),
     isValidCache: (items) => items.isNotEmpty,
   );
@@ -112,26 +140,42 @@ class DiscoverRailConfigItem {
   final String title;
   final String type;
   final String? genre;
+  final List<String>? tags;
   final bool enabled;
   final int limit;
+  final bool unlimited;
+  final String? icon;
 
   const DiscoverRailConfigItem({
     required this.id,
     required this.title,
     required this.type,
     this.genre,
+    this.tags,
     this.enabled = true,
     this.limit = 20,
+    this.unlimited = false,
+    this.icon,
   });
 
   factory DiscoverRailConfigItem.fromJson(Map<String, dynamic> json) {
+    final limitVal = (json['limit'] as num?)?.toInt() ?? 20;
+    final rawTags = json['tags'];
+    List<String>? parsedTags;
+    if (rawTags is List) {
+      final list = rawTags.map((e) => e.toString().trim()).where((e) => e.isNotEmpty).toList();
+      if (list.isNotEmpty) parsedTags = list;
+    }
     return DiscoverRailConfigItem(
       id: json['id'] as String? ?? '',
       title: json['title'] as String? ?? '',
       type: json['type'] as String? ?? 'genre',
       genre: json['genre'] as String?,
+      tags: parsedTags,
       enabled: json['enabled'] as bool? ?? true,
-      limit: (json['limit'] as num?)?.toInt() ?? 20,
+      limit: limitVal,
+      unlimited: (json['unlimited'] as bool?) ?? (limitVal <= 0),
+      icon: json['icon'] as String?,
     );
   }
 }
@@ -148,6 +192,10 @@ class DiscoverBundleData {
   final List<AnimeModel> topRated;
   final List<DiscoverRailConfigItem> railsConfig;
   final Map<String, List<AnimeModel>> dynamicRails;
+  final List<AnimeModel> podium2026;
+  final List<AnimeModel> upcomingPreview;
+  final Map<String, dynamic>? publicFlags;
+  final DateTime? publicFlagsUpdatedAt;
 
   const DiscoverBundleData({
     required this.featured,
@@ -161,6 +209,10 @@ class DiscoverBundleData {
     required this.topRated,
     this.railsConfig = const [],
     this.dynamicRails = const {},
+    this.podium2026 = const [],
+    this.upcomingPreview = const [],
+    this.publicFlags,
+    this.publicFlagsUpdatedAt,
   });
 
   List<AnimeModel> getRailAnime(String railId) {
@@ -186,11 +238,12 @@ class DiscoverBundleData {
     }
   }
 
-  factory DiscoverBundleData.fromJson(Map<String, dynamic> json) {
+  factory DiscoverBundleData.fromJson(Map<String, dynamic> json, {bool filter18Plus = false}) {
     List<AnimeModel> parseAnimeList(String key) =>
         ((json[key] as List<dynamic>?) ?? const [])
             .whereType<Map>()
             .map((e) => AnimeModel.fromJson(Map<String, dynamic>.from(e)))
+            .where((a) => !filter18Plus || !a.is18Plus)
             .toList();
 
     final featuredList = ((json['featured'] as List<dynamic>?) ?? const [])
@@ -212,6 +265,7 @@ class DiscoverBundleData {
           dynamicRailsMap[entry.key.toString()] = (entry.value as List)
               .whereType<Map>()
               .map((e) => AnimeModel.fromJson(Map<String, dynamic>.from(e)))
+              .where((a) => !filter18Plus || !a.is18Plus)
               .toList();
         }
       }
@@ -221,9 +275,18 @@ class DiscoverBundleData {
         dynamicRailsMap[rail.id] = (json[rail.id] as List)
             .whereType<Map>()
             .map((e) => AnimeModel.fromJson(Map<String, dynamic>.from(e)))
+            .where((a) => !filter18Plus || !a.is18Plus)
             .toList();
       }
     }
+
+    final rawPublicFlags = json['public_flags'];
+    final publicFlagsMap = rawPublicFlags is Map
+        ? Map<String, dynamic>.from(rawPublicFlags)
+        : null;
+    final publicFlagsUpdated = json['public_flags_updated_at'] != null
+        ? DateTime.tryParse(json['public_flags_updated_at'].toString())
+        : null;
 
     return DiscoverBundleData(
       featured: featuredList,
@@ -237,6 +300,10 @@ class DiscoverBundleData {
       topRated: parseAnimeList('top_rated'),
       railsConfig: railsConfigList,
       dynamicRails: dynamicRailsMap,
+      podium2026: parseAnimeList('podium_2026'),
+      upcomingPreview: parseAnimeList('upcoming_preview'),
+      publicFlags: publicFlagsMap,
+      publicFlagsUpdatedAt: publicFlagsUpdated,
     );
   }
 }
@@ -244,43 +311,70 @@ class DiscoverBundleData {
 final discoverBundleProvider = FutureProvider<DiscoverBundleData>((ref) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
+  final current = currentAnimeSeasonAndYear();
 
-  return cache.fetchWithTimestampCache<DiscoverBundleData>(
+  final bundle = await cache.fetchWithTimestampCache<DiscoverBundleData>(
     domain: CacheDomain.catalog,
-    key: 'discover_bundle_FALL_2024',
+    key: 'discover_bundle_${current.season}_${current.year}_f18_$filter18Plus',
     networkFetch: () async {
       final res = await dio.get(
         '/anime/discover-bundle',
-        queryParameters: const {'season': 'FALL', 'year': 2024},
+        queryParameters: {
+          'season': current.season,
+          'year': current.year,
+          'filter_18_plus': filter18Plus,
+        },
       );
       return res.data;
     },
-    parser: (raw) async {
-      final rawMap = Map<String, dynamic>.from(raw as Map);
-      return await Isolate.run(() => DiscoverBundleData.fromJson(rawMap));
-    },
+    parser: (raw) => DiscoverBundleData.fromJson(
+      Map<String, dynamic>.from(raw as Map),
+      filter18Plus: filter18Plus,
+    ),
     isValidCache: (bundle) =>
         bundle.railsConfig.isNotEmpty &&
         (bundle.trending.isNotEmpty || bundle.featured.isNotEmpty || bundle.topRated.isNotEmpty),
+    staleWhileRevalidate: true,
+    onBackgroundUpdated: () => ref.invalidateSelf(),
   );
+
+  final flags = bundle.publicFlags;
+  if (flags != null && flags.isNotEmpty) {
+    Future.microtask(() {
+      unawaited(
+        ref.read(featureFlagsProvider.notifier).hydrateFromBundle(
+              flags,
+              updatedAt: bundle.publicFlagsUpdatedAt,
+            ),
+      );
+    });
+  }
+
+  return bundle;
 });
 
 final topRatedAnimeProvider = FutureProvider<List<AnimeModel>>((ref) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
 
   return cache.fetchWithTimestampCache<List<AnimeModel>>(
     domain: CacheDomain.catalog,
-    key: 'top_rated_anime',
+    key: 'top_rated_anime_f18_$filter18Plus',
     networkFetch: () async {
       final res = await dio.get('/anime', queryParameters: {
         'sort': 'score',
         'per_page': 14,
+        'filter_18_plus': filter18Plus,
       });
-      return (res.data['items'] as List<dynamic>?) ?? [];
+      final data = res.data;
+      if (data is! Map) throw const FormatException('Unexpected response format');
+      return (data['items'] as List<dynamic>?) ?? [];
     },
     parser: (raw) => (raw as List<dynamic>)
         .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
+        .where((a) => !filter18Plus || !a.is18Plus)
         .toList(),
     isValidCache: (items) => items.isNotEmpty,
   );

@@ -1,8 +1,23 @@
 import { useState, useEffect } from 'react';
+import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Loader2, Plus, Upload, X, XCircle } from 'lucide-react';
 import { adminApi } from '@/lib/api';
+import {
+  CONTINUATION_VERIFICATION_SOURCES,
+  isValidHttpUrl,
+  splitCsvList,
+} from '@/lib/catalogParity';
+import { extractErrorMessage } from '@/lib/errorUtils';
 import { CustomSelect } from './CustomDropdown';
+import {
+  IconCheckCircle,
+  IconLoader,
+  IconPlus,
+  IconUpload,
+  IconX,
+  IconXCircle,
+} from './MinimalistIcons';
+import { AppButton } from './ui';
 import type { BulkImportResponse } from '@/types/admin';
 
 interface DraftRelation {
@@ -38,14 +53,13 @@ const INITIAL_CREATE_FORM = {
   manga_source_type: '',
   manga_start_chapter: '',
   manga_start_volume: '',
+  manga_adapted_range: '',
+  manga_adaptation_notes: '',
+  manga_skipped_notes: '',
   manga_read_url: '',
+  manga_source_anilist_id: '',
+  manga_verification_source: 'admin_verified',
 };
-
-const splitCsv = (raw: string) =>
-  raw
-    .split(',')
-    .map((item) => item.trim())
-    .filter(Boolean);
 
 export function CreateAnimeModal({
   open,
@@ -87,8 +101,19 @@ export function CreateAnimeModal({
   };
 
   const mutation = useMutation({
-    mutationFn: () =>
-      adminApi.createCustomAnime({
+    mutationFn: () => {
+      if (!isValidHttpUrl(form.manga_read_url, false)) {
+        throw new Error('Official Read / Source URL must use http:// or https://');
+      }
+      if (!isValidHttpUrl(form.cover_image_large, true) || !isValidHttpUrl(form.banner_image, true)) {
+        throw new Error('Artwork URLs must use http://, https://, or /media/');
+      }
+      const sourceAnilistRaw = form.manga_source_anilist_id.trim();
+      const sourceAnilistId = sourceAnilistRaw ? Number(sourceAnilistRaw) : null;
+      if (sourceAnilistRaw && (!Number.isInteger(sourceAnilistId) || (sourceAnilistId ?? 0) < 1)) {
+        throw new Error('Manga Source AniList ID must be a positive integer');
+      }
+      return adminApi.createCustomAnime({
         title_romaji: form.title_romaji.trim(),
         title_english: form.title_english.trim() || null,
         title_native: form.title_native.trim() || null,
@@ -106,13 +131,18 @@ export function CreateAnimeModal({
         cover_image_large: form.cover_image_large.trim() || null,
         banner_image: form.banner_image.trim() || null,
         description: form.description.trim() || null,
-        genres: splitCsv(form.genres),
-        tags: splitCsv(form.tags),
-        studios: splitCsv(form.studios),
+        genres: splitCsvList(form.genres),
+        tags: splitCsvList(form.tags),
+        studios: splitCsvList(form.studios),
         manga_source_type: form.manga_source_type.trim() || null,
         manga_start_chapter: form.manga_start_chapter.trim() || null,
         manga_start_volume: form.manga_start_volume.trim() || null,
+        manga_adapted_range: form.manga_adapted_range.trim() || null,
+        manga_adaptation_notes: form.manga_adaptation_notes.trim() || null,
+        manga_skipped_notes: form.manga_skipped_notes.trim() || null,
         manga_read_url: form.manga_read_url.trim() || null,
+        manga_source_anilist_id: sourceAnilistId,
+        manga_verification_source: form.manga_verification_source || 'admin_verified',
         relations: relations.map((r) => ({
           relation: r.relation,
           title: r.title,
@@ -121,17 +151,19 @@ export function CreateAnimeModal({
           story_order_weight: r.story_order_weight,
           is_canon: r.is_canon,
         })),
-      }),
+      });
+    },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['admin-anime'] });
-      qc.invalidateQueries({ queryKey: ['admin-analytics'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
+      qc.invalidateQueries({ queryKey: ['admin-analytics-overview'] });
       setForm(INITIAL_CREATE_FORM);
       setRelations([]);
       onToast('Custom anime created!', 'success');
       onClose();
     },
     onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Failed to create anime.', 'error');
+      onToast(extractErrorMessage(err, 'Failed to create anime.'), 'error');
     },
   });
 
@@ -154,23 +186,23 @@ export function CreateAnimeModal({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-modal-backdrop gpu-layer"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-modal-backdrop"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="create-anime-modal-title"
-        className="w-full max-w-xl rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d111a] shadow-2xl animate-modal-dialog gpu-layer"
+        className="glass-surface-overlay w-full max-w-xl rounded-2xl border border-slate-200 dark:border-white/10 animate-modal-dialog gpu-layer"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 sm:py-4">
+        <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-4 sm:px-6 py-3.5 sm:py-4">
           <h3 id="create-anime-modal-title" className="text-base font-bold">Create Custom Anime</h3>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
-            <X className="h-4 w-4" />
-          </button>
+          <AppButton type="button" variant="icon" size="sm" onClick={onClose} aria-label="Close create anime dialog">
+            <IconX className="h-4 w-4" />
+          </AppButton>
         </div>
 
         <div className="max-h-[75vh] overflow-y-auto p-4 sm:p-6 space-y-4">
@@ -418,12 +450,66 @@ export function CreateAnimeModal({
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
                 />
               </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Adapted Range</label>
+                <input
+                  placeholder="e.g. Ch. 1–101"
+                  value={form.manga_adapted_range}
+                  onChange={(e) => setForm({ ...form, manga_adapted_range: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Source AniList ID</label>
+                <input
+                  type="number"
+                  min={1}
+                  placeholder="e.g. 30011"
+                  value={form.manga_source_anilist_id}
+                  onChange={(e) => setForm({ ...form, manga_source_anilist_id: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">Continuation Verification</label>
+                <CustomSelect
+                  value={form.manga_verification_source}
+                  onChange={(val) => setForm({ ...form, manga_verification_source: val })}
+                  options={CONTINUATION_VERIFICATION_SOURCES.map((s) => ({
+                    value: s,
+                    label: s.replace('_', ' '),
+                  }))}
+                  placement="auto"
+                  size="md"
+                  className="w-full"
+                />
+              </div>
               <div className="sm:col-span-3">
                 <label className="mb-1 block text-xs font-semibold">Official Read / Source URL</label>
                 <input
                   placeholder="https://viz.com/shonenjump/..."
                   value={form.manga_read_url}
                   onChange={(e) => setForm({ ...form, manga_read_url: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-semibold">Adaptation Notes</label>
+                <textarea
+                  rows={2}
+                  placeholder="e.g. Covers Prologue through Shibuya Incident..."
+                  value={form.manga_adaptation_notes}
+                  onChange={(e) => setForm({ ...form, manga_adaptation_notes: e.target.value })}
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <label className="mb-1 block text-xs font-semibold">Skipped / Divergence Notes</label>
+                <textarea
+                  rows={2}
+                  placeholder="Chapters, light novel volumes, or side stories skipped by the anime"
+                  value={form.manga_skipped_notes}
+                  onChange={(e) => setForm({ ...form, manga_skipped_notes: e.target.value })}
                   className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
                 />
               </div>
@@ -522,15 +608,15 @@ export function CreateAnimeModal({
                   </div>
                 </div>
 
-                <button
+                <AppButton
                   type="button"
+                  size="sm"
                   onClick={handleAddRelation}
                   disabled={!relTitle.trim()}
-                  className="inline-flex items-center gap-1 px-3 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 disabled:opacity-40 text-white text-xs font-semibold cursor-pointer transition shadow-xs"
+                  leftIcon={<IconPlus className="h-3 w-3" />}
                 >
-                  <Plus className="h-3 w-3" />
-                  <span>Attach Relation</span>
-                </button>
+                  Attach Relation
+                </AppButton>
               </div>
             </div>
 
@@ -572,7 +658,7 @@ export function CreateAnimeModal({
                       onClick={() => handleRemoveRelation(idx)}
                       className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition shrink-0"
                     >
-                      <X className="h-3.5 w-3.5" />
+                      <IconX className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 ))}
@@ -581,24 +667,25 @@ export function CreateAnimeModal({
           </div>
         </div>
 
-        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3">
-          <button
-            onClick={onClose}
-            className="w-full sm:w-auto rounded-lg px-4 py-2 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 text-center"
-          >
+        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-200/80 dark:border-white/10 px-4 sm:px-6 py-3">
+          <AppButton type="button" variant="ghost" size="sm" onClick={onClose} className="w-full sm:w-auto">
             Cancel
-          </button>
-          <button
+          </AppButton>
+          <AppButton
+            type="button"
+            size="sm"
             disabled={!form.title_romaji.trim() || mutation.isPending}
             onClick={() => mutation.mutate()}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50 transition shadow-xs"
+            isLoading={mutation.isPending}
+            leftIcon={!mutation.isPending ? <IconPlus className="h-3.5 w-3.5" /> : undefined}
+            className="w-full sm:w-auto"
           >
-            {mutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Plus className="h-4 w-4" />}
             Create Anime
-          </button>
+          </AppButton>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 
@@ -625,12 +712,13 @@ export function BulkImportModal({
     },
     onSuccess: (res) => {
       setReport(res);
-      qc.invalidateQueries({ queryKey: ['admin-anime'] });
-      qc.invalidateQueries({ queryKey: ['admin-analytics'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
+      qc.invalidateQueries({ queryKey: ['admin-analytics-overview'] });
       onToast(`Imported ${res.imported_count}/${res.total_requested} items.`, 'success');
     },
     onError: (err: any) => {
-      onToast(err?.response?.data?.detail || 'Bulk import failed.', 'error');
+      onToast(extractErrorMessage(err, 'Bulk import failed.'), 'error');
     },
   });
 
@@ -653,23 +741,23 @@ export function BulkImportModal({
 
   if (!open) return null;
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-modal-backdrop gpu-layer"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-modal-backdrop"
       onClick={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-labelledby="bulk-import-modal-title"
-        className="w-full max-w-lg rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0d111a] shadow-2xl animate-modal-dialog gpu-layer"
+        className="glass-surface-overlay w-full max-w-lg rounded-2xl border border-slate-200 dark:border-white/10 animate-modal-dialog gpu-layer"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3.5 sm:py-4">
+        <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-4 sm:px-6 py-3.5 sm:py-4">
           <h3 id="bulk-import-modal-title" className="text-base font-bold">Bulk Import from AniList</h3>
-          <button onClick={onClose} className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800">
-            <X className="h-4 w-4" />
-          </button>
+          <AppButton type="button" variant="icon" size="sm" onClick={onClose} aria-label="Close bulk import dialog">
+            <IconX className="h-4 w-4" />
+          </AppButton>
         </div>
 
         <div className="p-4 sm:p-6 space-y-4">
@@ -695,10 +783,10 @@ export function BulkImportModal({
                 <div key={r.anilist_id} className="flex items-center justify-between text-xs">
                   <span className="font-mono">AL#{r.anilist_id} {r.title ? `— ${r.title}` : ''}</span>
                   {r.status === 'imported' ? (
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    <IconCheckCircle className="h-3.5 w-3.5 text-emerald-500" />
                   ) : (
                     <span className="flex items-center gap-1 text-rose-500">
-                      <XCircle className="h-3.5 w-3.5" /> {r.error}
+                      <IconXCircle className="h-3.5 w-3.5" /> {r.error}
                     </span>
                   )}
                 </div>
@@ -707,20 +795,24 @@ export function BulkImportModal({
           )}
         </div>
 
-        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-200 dark:border-slate-800 px-4 sm:px-6 py-3">
-          <button onClick={onClose} className="w-full sm:w-auto rounded-lg px-4 py-2 text-xs font-semibold text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800 text-center">
+        <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 border-t border-slate-200/80 dark:border-white/10 px-4 sm:px-6 py-3">
+          <AppButton type="button" variant="ghost" size="sm" onClick={onClose} className="w-full sm:w-auto">
             Close
-          </button>
-          <button
+          </AppButton>
+          <AppButton
+            type="button"
+            size="sm"
             disabled={!rawIds.trim() || mutation.isPending}
             onClick={() => mutation.mutate()}
-            className="w-full sm:w-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-600 px-4 py-2 text-xs font-semibold text-white hover:bg-orange-500 disabled:opacity-50 transition shadow-xs"
+            isLoading={mutation.isPending}
+            leftIcon={mutation.isPending ? <IconLoader className="h-3.5 w-3.5 animate-spin" /> : <IconUpload className="h-3.5 w-3.5" />}
+            className="w-full sm:w-auto"
           >
-            {mutation.isPending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Upload className="h-4 w-4" />}
             Start Import
-          </button>
+          </AppButton>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }

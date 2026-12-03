@@ -115,8 +115,8 @@ class AnalyticsService {
   }
 
   static const String _queueStorageKey = 'analytics_event_queue_v1';
-  static const String _deviceIdStorageKey = 'analytics_device_id_v1';
-  static const String _anonIdStorageKey = 'analytics_anon_id_v1';
+  static const String _deviceIdStorageKey = 'analytics_device_id_v2';
+  static const String _anonIdStorageKey = 'analytics_anon_id_v2';
   static const String _enabledStorageKey = 'analytics_enabled';
   static const int maxQueueSize = 150;
 
@@ -135,7 +135,9 @@ class AnalyticsService {
   final int _flushThreshold;
   final List<BehaviorEventRecord> _queue = [];
   bool _analyticsEnabled;
+  bool _lowPowerMode = false;
   bool _isFlushing = false;
+  bool _queueDirty = false;
   late String _deviceId;
   late String _anonymousId;
   late final String _sessionId;
@@ -145,8 +147,10 @@ class AnalyticsService {
   String? _referrerRoute;
   DateTime? _screenEnteredAt;
   Timer? _periodicTimer;
+  Timer? _persistTimer;
 
   bool get isEnabled => _analyticsEnabled;
+  bool get isLowPowerMode => _lowPowerMode;
   int get queuedCount => _queue.length;
   String get sessionId => _sessionId;
   String get deviceId => _deviceId;
@@ -159,8 +163,19 @@ class AnalyticsService {
   void setAnalyticsEnabled(bool enabled) {
     _analyticsEnabled = enabled;
     if (!enabled) {
+      _persistTimer?.cancel();
+      _persistTimer = null;
       _queue.clear();
+      _queueDirty = false;
       _persistQueue();
+    }
+  }
+
+  void setLowPowerMode(bool enabled) {
+    _lowPowerMode = enabled;
+    if (enabled) {
+      stopPeriodicFlush();
+      flushPendingPersistence();
     }
   }
 
@@ -177,6 +192,10 @@ class AnalyticsService {
 
   void startPeriodicFlush({Duration interval = const Duration(seconds: 25)}) {
     _periodicTimer?.cancel();
+    if (_lowPowerMode) {
+      _periodicTimer = null;
+      return;
+    }
     _periodicTimer = Timer.periodic(interval, (_) {
       if (_queue.isNotEmpty) {
         unawaited(flush());
@@ -296,7 +315,27 @@ class AnalyticsService {
     } catch (_) {}
   }
 
+  void _schedulePersistQueue() {
+    _queueDirty = true;
+    _persistTimer ??= Timer(const Duration(seconds: 2), () {
+      _persistTimer = null;
+      if (_queueDirty) {
+        _persistQueue();
+      }
+    });
+  }
+
+  /// Synchronously writes any debounced analytics events to Hive before backgrounding/disposal.
+  void flushPendingPersistence() {
+    _persistTimer?.cancel();
+    _persistTimer = null;
+    if (_queueDirty) {
+      _persistQueue();
+    }
+  }
+
   void _persistQueue() {
+    _queueDirty = false;
     final box = _settingsBox();
     if (box == null) return;
     try {
@@ -340,6 +379,22 @@ class AnalyticsService {
       if (!enrichedProps.containsKey('dpr') && _hardwareSnapshot!['device_pixel_ratio'] != null) {
         enrichedProps['dpr'] = _hardwareSnapshot!['device_pixel_ratio'];
       }
+      if (!enrichedProps.containsKey('country_code') && _hardwareSnapshot!['country_code'] != null) {
+        enrichedProps['country_code'] = _hardwareSnapshot!['country_code'];
+      }
+      if (!enrichedProps.containsKey('locale') && _hardwareSnapshot!['locale'] != null) {
+        enrichedProps['locale'] = _hardwareSnapshot!['locale'];
+      }
+    }
+
+    if (!enrichedProps.containsKey('country_code')) {
+      try {
+        final loc = WidgetsBinding.instance.platformDispatcher.locale;
+        if (loc.countryCode != null && loc.countryCode!.isNotEmpty) {
+          enrichedProps['country_code'] = loc.countryCode;
+        }
+        enrichedProps['locale'] ??= loc.toLanguageTag();
+      } catch (_) {}
     }
 
     final record = BehaviorEventRecord(
@@ -366,9 +421,10 @@ class AnalyticsService {
       _queue.removeAt(0);
     }
     _queue.add(record);
-    _persistQueue();
+    _schedulePersistQueue();
 
-    if (_queue.length >= _flushThreshold) {
+    final effectiveThreshold = _lowPowerMode ? _flushThreshold * 2 : _flushThreshold;
+    if (_queue.length >= effectiveThreshold) {
       unawaited(flush());
     }
   }
@@ -697,6 +753,8 @@ class AnalyticsService {
       if (res.statusCode == 202 || res.statusCode == 200) {
         final removeCount = min(batch.length, _queue.length);
         _queue.removeRange(0, removeCount);
+        _persistTimer?.cancel();
+        _persistTimer = null;
         _persistQueue();
         return true;
       }
@@ -711,5 +769,6 @@ class AnalyticsService {
 
   void dispose() {
     stopPeriodicFlush();
+    flushPendingPersistence();
   }
 }

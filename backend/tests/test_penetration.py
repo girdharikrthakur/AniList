@@ -1,17 +1,24 @@
 import base64
 import json
 import uuid
+from unittest.mock import AsyncMock
 import pytest
 from httpx import AsyncClient, ASGITransport
 from app.main import app
 from app.auth.jwt import create_access_token
 from app.db.database import async_session_factory
 from app.models.user import User
+from app.services.sync.anilist_client import anilist_client
+from app.services.sync.jikan_client import jikan_client
+from app.services.sync.kitsu_client import kitsu_client
 
 
 @pytest.mark.asyncio
-async def test_pentest_sql_injection_search():
+async def test_pentest_sql_injection_search(monkeypatch):
     """Verify that SQL injection patterns in search parameters do not leak database structure or error 500."""
+    monkeypatch.setattr(anilist_client, "get_catalog_page", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(jikan_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(kitsu_client, "search_anime", AsyncMock(return_value=([], False)))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         sqli_payloads = [
             "' OR '1'='1",
@@ -66,8 +73,11 @@ async def test_pentest_malformed_jwt_token():
 
 
 @pytest.mark.asyncio
-async def test_pentest_xss_payload_in_query():
+async def test_pentest_xss_payload_in_query(monkeypatch):
     """Verify XSS payloads in query strings return safe sanitized structures without reflection vulnerability."""
+    monkeypatch.setattr(anilist_client, "get_catalog_page", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(jikan_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(kitsu_client, "search_anime", AsyncMock(return_value=([], False)))
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         res = await client.get("/api/v1/search", params={"q": "<script>alert('xss')</script>"})
         assert res.status_code in (200, 422)

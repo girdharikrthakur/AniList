@@ -1,46 +1,6 @@
-import 'dart:ffi';
-import 'dart:io';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:device_info_plus/device_info_plus.dart';
-import 'package:ffi/ffi.dart';
-
-final class _MEMORYSTATUSEX extends Struct {
-  @Uint32()
-  external int dwLength;
-  @Uint32()
-  external int dwMemoryLoad;
-  @Uint64()
-  external int ullTotalPhys;
-  @Uint64()
-  external int ullAvailPhys;
-  @Uint64()
-  external int ullTotalPageFile;
-  @Uint64()
-  external int ullAvailPageFile;
-  @Uint64()
-  external int ullTotalVirtual;
-  @Uint64()
-  external int ullAvailVirtual;
-  @Uint64()
-  external int ullAvailExtendedVirtual;
-}
-
-typedef _GlobalMemoryStatusExNative = Int32 Function(Pointer<_MEMORYSTATUSEX> lpBuffer);
-typedef _GlobalMemoryStatusExDart = int Function(Pointer<_MEMORYSTATUSEX> lpBuffer);
-
-typedef _GetDiskFreeSpaceExWNative = Int32 Function(
-  Pointer<Utf16> lpDirectoryName,
-  Pointer<Uint64> lpFreeBytesAvailableToCaller,
-  Pointer<Uint64> lpTotalNumberOfBytes,
-  Pointer<Uint64> lpTotalNumberOfFreeBytes,
-);
-typedef _GetDiskFreeSpaceExWDart = int Function(
-  Pointer<Utf16> lpDirectoryName,
-  Pointer<Uint64> lpFreeBytesAvailableToCaller,
-  Pointer<Uint64> lpTotalNumberOfBytes,
-  Pointer<Uint64> lpTotalNumberOfFreeBytes,
-);
+import 'system_hardware_native.dart';
 
 /// Comprehensive, privacy-preserving client hardware and environment telemetry snapshot.
 class SystemHardwareMetrics {
@@ -64,6 +24,8 @@ class SystemHardwareMetrics {
   final double textScaleFactor;
   final double? imageCacheCurrentMB;
   final double? imageCacheMaxMB;
+  final String? countryCode;
+  final String? localeTag;
 
   const SystemHardwareMetrics({
     required this.deviceModel,
@@ -86,6 +48,8 @@ class SystemHardwareMetrics {
     required this.textScaleFactor,
     this.imageCacheCurrentMB,
     this.imageCacheMaxMB,
+    this.countryCode,
+    this.localeTag,
   });
 
   Map<String, dynamic> toMap() {
@@ -110,6 +74,8 @@ class SystemHardwareMetrics {
       'text_scale_factor': textScaleFactor,
       if (imageCacheCurrentMB != null) 'image_cache_current_mb': imageCacheCurrentMB,
       if (imageCacheMaxMB != null) 'image_cache_max_mb': imageCacheMaxMB,
+      if (countryCode != null) 'country_code': countryCode,
+      if (localeTag != null) 'locale': localeTag,
     };
   }
 
@@ -127,6 +93,21 @@ class SystemHardwareMetrics {
       refreshHz = View.of(context).display.refreshRate;
     } catch (_) {}
 
+    // Zero-permission country and locale resolution (synchronous before async gaps)
+    String? country;
+    String? localeTag;
+    try {
+      final loc = View.of(context).platformDispatcher.locale;
+      country = loc.countryCode;
+      localeTag = loc.toLanguageTag();
+    } catch (_) {
+      try {
+        final loc = WidgetsBinding.instance.platformDispatcher.locale;
+        country = loc.countryCode;
+        localeTag = loc.toLanguageTag();
+      } catch (_) {}
+    }
+
     // Image cache footprint
     double? imgCacheMB;
     double? imgCacheMaxMB;
@@ -136,88 +117,26 @@ class SystemHardwareMetrics {
       imgCacheMaxMB = double.parse((cache.maximumSizeBytes / (1024 * 1024)).toStringAsFixed(2));
     } catch (_) {}
 
-    // CPU info
-    int cores = 1;
-    String arch = 'Unknown';
-    try {
-      if (!kIsWeb) {
-        cores = Platform.numberOfProcessors;
-        arch = Platform.environment['PROCESSOR_ARCHITECTURE'] ?? Abi.current().toString();
-      }
-    } catch (_) {}
+    // CPU info via platform helper
+    final (cores, arch) = SystemHardwarePlatform.getCpuInfo();
 
-    // Device Model & Manufacturer via device_info_plus
-    String devModel = 'Unknown Device';
-    String? manufacturer;
-    String? brand;
-    int? sdkInt;
-    bool? isPhysical;
-
-    try {
-      final devInfo = DeviceInfoPlugin();
-      if (!kIsWeb && Platform.isAndroid) {
-        final a = await devInfo.androidInfo;
-        manufacturer = a.manufacturer;
-        brand = a.brand;
-        sdkInt = a.version.sdkInt;
-        isPhysical = a.isPhysicalDevice;
-        devModel = '${a.manufacturer} ${a.model}'.trim();
-        if (devModel.isEmpty) devModel = 'Android Device';
-      } else if (!kIsWeb && Platform.isWindows) {
-        final w = await devInfo.windowsInfo;
-        devModel = 'Windows PC (${w.majorVersion}.${w.buildNumber})';
-      } else if (!kIsWeb && Platform.isIOS) {
-        final i = await devInfo.iosInfo;
-        devModel = '${i.utsname.machine} (iOS ${i.systemVersion})';
-        isPhysical = i.isPhysicalDevice;
-      } else if (!kIsWeb && Platform.isLinux) {
-        final l = await devInfo.linuxInfo;
-        devModel = '${l.name} ${l.versionId ?? ''}'.trim();
-      } else if (kIsWeb) {
-        final b = await devInfo.webBrowserInfo;
-        devModel = 'Web Browser (${b.browserName.name})';
-      }
-    } catch (_) {
-      if (!kIsWeb) {
-        devModel = '${Platform.operatingSystem} Device';
-      }
-    }
-
-    // Memory (RAM) collection
-    String? totalRam;
-    String? freeRam;
-    String? totalStorage;
-    String? freeStorage;
-
-    if (!kIsWeb) {
-      if (Platform.isWindows) {
-        final winMem = _getWindowsMemory();
-        totalRam = winMem?.$1;
-        freeRam = winMem?.$2;
-
-        final winDisk = _getWindowsDiskStorage();
-        totalStorage = winDisk?.$1;
-        freeStorage = winDisk?.$2;
-      } else if (Platform.isLinux || Platform.isAndroid) {
-        final linuxMem = _getLinuxProcMemInfo();
-        totalRam = linuxMem?.$1;
-        freeRam = linuxMem?.$2;
-      }
-    }
+    // Hardware details via platform helper
+    final devInfo = DeviceInfoPlugin();
+    final hw = await SystemHardwarePlatform.getPlatformHardwareDetails(devInfo);
 
     final physW = (size.width * dpr).toInt();
     final physH = (size.height * dpr).toInt();
 
     return SystemHardwareMetrics(
-      deviceModel: devModel,
-      manufacturer: manufacturer,
-      brand: brand,
-      sdkInt: sdkInt,
-      isPhysicalDevice: isPhysical,
-      totalRamGB: totalRam,
-      freeRamGB: freeRam,
-      totalStorageGB: totalStorage,
-      freeStorageGB: freeStorage,
+      deviceModel: hw.devModel,
+      manufacturer: hw.manufacturer,
+      brand: hw.brand,
+      sdkInt: hw.sdkInt,
+      isPhysicalDevice: hw.isPhysical,
+      totalRamGB: hw.totalRam,
+      freeRamGB: hw.freeRam,
+      totalStorageGB: hw.totalStorage,
+      freeStorageGB: hw.freeStorage,
       cpuCores: cores,
       cpuArchitecture: arch,
       physicalResolution: '${physW}x$physH',
@@ -229,92 +148,8 @@ class SystemHardwareMetrics {
       textScaleFactor: double.parse(textScale.toStringAsFixed(2)),
       imageCacheCurrentMB: imgCacheMB,
       imageCacheMaxMB: imgCacheMaxMB,
+      countryCode: country,
+      localeTag: localeTag,
     );
-  }
-
-  static (String, String)? _getWindowsMemory() {
-    try {
-      final kernel32 = DynamicLibrary.open('kernel32.dll');
-      final globalMem = kernel32.lookupFunction<_GlobalMemoryStatusExNative, _GlobalMemoryStatusExDart>(
-        'GlobalMemoryStatusEx',
-      );
-      final pMem = calloc<_MEMORYSTATUSEX>();
-      try {
-        pMem.ref.dwLength = sizeOf<_MEMORYSTATUSEX>();
-        final res = globalMem(pMem);
-        if (res != 0) {
-          final totalBytes = pMem.ref.ullTotalPhys;
-          final freeBytes = pMem.ref.ullAvailPhys;
-          final totalGb = '${(totalBytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
-          final freeGb = '${(freeBytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
-          return (totalGb, freeGb);
-        }
-      } finally {
-        calloc.free(pMem);
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  static (String, String)? _getWindowsDiskStorage() {
-    try {
-      final kernel32 = DynamicLibrary.open('kernel32.dll');
-      final getDiskSpace = kernel32.lookupFunction<_GetDiskFreeSpaceExWNative, _GetDiskFreeSpaceExWDart>(
-        'GetDiskFreeSpaceExW',
-      );
-      final pFreeCaller = calloc<Uint64>();
-      final pTotal = calloc<Uint64>();
-      final pFreeTotal = calloc<Uint64>();
-      try {
-        final res = getDiskSpace(nullptr, pFreeCaller, pTotal, pFreeTotal);
-        if (res != 0) {
-          final totalBytes = pTotal.value;
-          final freeBytes = pFreeCaller.value;
-          final totalGb = '${(totalBytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
-          final freeGb = '${(freeBytes / (1024 * 1024 * 1024)).toStringAsFixed(1)} GB';
-          return (totalGb, freeGb);
-        }
-      } finally {
-        calloc.free(pFreeCaller);
-        calloc.free(pTotal);
-        calloc.free(pFreeTotal);
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  static (String, String)? _getLinuxProcMemInfo() {
-    try {
-      final memFile = File('/proc/meminfo');
-      if (memFile.existsSync()) {
-        final lines = memFile.readAsLinesSync();
-        int? memTotalKb;
-        int? memAvailKb;
-        for (final line in lines) {
-          if (line.startsWith('MemTotal:')) {
-            memTotalKb = _extractKb(line);
-          } else if (line.startsWith('MemAvailable:')) {
-            memAvailKb = _extractKb(line);
-          }
-          if (memTotalKb != null && memAvailKb != null) break;
-        }
-        if (memTotalKb != null) {
-          final totalGb = '${(memTotalKb / (1024 * 1024)).toStringAsFixed(1)} GB';
-          final freeGb = (memAvailKb != null)
-              ? '${(memAvailKb / (1024 * 1024)).toStringAsFixed(1)} GB'
-              : 'Unknown';
-          return (totalGb, freeGb);
-        }
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  static int? _extractKb(String line) {
-    final parts = line.split(RegExp(r'\s+'));
-    if (parts.length >= 2) {
-      return int.tryParse(parts[1]);
-    }
-    return null;
   }
 }

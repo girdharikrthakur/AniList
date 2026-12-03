@@ -93,3 +93,33 @@ async def test_admin_settings_bulk_update_and_categories():
             json=revert_payload,
         )
         assert revert_resp.status_code == 200
+
+        # 5. Verify sensitive infra/credential keys never leak via public /system/flags
+        #    while runtime operations keys appear in /admin/settings.
+        admin_keys = {item["key"] for item in items}
+        for op_key in (
+            "rate_limit_enabled",
+            "jikan_enabled",
+            "sync_airing_hours",
+            "sync_finished_days",
+            "max_daily_llm_tokens",
+            "max_daily_email_dispatches",
+        ):
+            assert op_key in admin_keys
+
+        pub_after = await client.get("/api/v1/system/flags")
+        assert pub_after.status_code == 200
+        pub_flags = pub_after.json()["flags"]
+        for private_key in (
+            "storage_config",
+            "auth_email_config",
+            "auth_oauth_config",
+            "redis_config",
+            "content_studio_settings",
+            "discord_webhook_url",
+            "telegram_bot_token",
+            "telegram_channel_id",
+            "admin_max_concurrent_sessions",
+            "rate_limit_enabled",
+        ):
+            assert private_key not in pub_flags

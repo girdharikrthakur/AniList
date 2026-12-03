@@ -1,5 +1,5 @@
 import React from 'react';
-import { Check, RotateCcw } from 'lucide-react';
+import { IconCheck, IconRotateCcw } from './MinimalistIcons';
 import type { AdminPermissionMeta } from '../types/admin';
 
 interface PermissionMatrixProps {
@@ -43,7 +43,7 @@ export const PermissionMatrix: React.FC<PermissionMatrixProps> = ({
             onClick={onResetToDefaults}
             className="inline-flex items-center gap-1 rounded-md border border-slate-200 dark:border-white/10 px-2 py-0.5 text-[11px] font-medium text-orange-500 hover:bg-orange-500/10 transition"
           >
-            <RotateCcw className="h-3 w-3" /> Reset to role defaults
+            <IconRotateCcw className="h-3 w-3" /> Reset to role defaults
           </button>
         )}
       </div>
@@ -71,7 +71,7 @@ export const PermissionMatrix: React.FC<PermissionMatrixProps> = ({
                     : 'border-slate-300 dark:border-white/20 bg-white dark:bg-[#0d111a]'
                 }`}
               >
-                {checked && <Check className="h-3 w-3 stroke-[3]" />}
+                {checked && <IconCheck className="h-3 w-3 stroke-[3]" />}
               </span>
               <span className="min-w-0 flex-1">
                 <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-800 dark:text-slate-100">

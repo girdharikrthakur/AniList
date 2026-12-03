@@ -1,7 +1,16 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+
+
+def _format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
+    """Serialize datetime as standard UTC ISO-8601 string with trailing 'Z'."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
 from app.auth.permissions import normalize_permissions
 from app.schemas.anime import AnimeListItem, AnimeRelationItem, normalize_media_url
 from app.schemas.user import AppEmailStr, _validate_password_strength, _validate_username
@@ -101,11 +110,15 @@ class CustomAnimeCreate(BaseModel):
     avg_score: Optional[float] = Field(None, ge=0.0, le=10.0)
     imdb_id: Optional[str] = None
     imdb_rating: Optional[float] = Field(None, ge=0.0, le=10.0)
-    manga_source_type: Optional[str] = None
-    manga_start_chapter: Optional[str] = None
-    manga_start_volume: Optional[str] = None
-    manga_adaptation_notes: Optional[str] = None
-    manga_read_url: Optional[str] = None
+    manga_source_type: Optional[str] = Field(None, max_length=50)
+    manga_start_chapter: Optional[str] = Field(None, max_length=50)
+    manga_start_volume: Optional[str] = Field(None, max_length=50)
+    manga_adapted_range: Optional[str] = Field(None, max_length=80)
+    manga_adaptation_notes: Optional[str] = Field(None, max_length=2000)
+    manga_skipped_notes: Optional[str] = Field(None, max_length=2000)
+    manga_read_url: Optional[str] = Field(None, max_length=500)
+    manga_source_anilist_id: Optional[int] = Field(None, ge=1)
+    manga_verification_source: Optional[str] = Field(None, max_length=50)
     genres: List[str] = []
     tags: List[str] = []
     studios: List[str] = []
@@ -115,6 +128,11 @@ class CustomAnimeCreate(BaseModel):
     @classmethod
     def check_image_urls(cls, v: Optional[str]) -> Optional[str]:
         return _validate_safe_url(v, allow_media=True)
+
+    @field_validator("manga_read_url")
+    @classmethod
+    def check_manga_read_url(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_safe_url(v, allow_media=False)
 
 
 class CustomAnimeUpdate(BaseModel):
@@ -137,11 +155,15 @@ class CustomAnimeUpdate(BaseModel):
     popularity: Optional[int] = Field(None, ge=0)
     imdb_id: Optional[str] = None
     imdb_rating: Optional[float] = Field(None, ge=0.0, le=10.0)
-    manga_source_type: Optional[str] = None
-    manga_start_chapter: Optional[str] = None
-    manga_start_volume: Optional[str] = None
-    manga_adaptation_notes: Optional[str] = None
-    manga_read_url: Optional[str] = None
+    manga_source_type: Optional[str] = Field(None, max_length=50)
+    manga_start_chapter: Optional[str] = Field(None, max_length=50)
+    manga_start_volume: Optional[str] = Field(None, max_length=50)
+    manga_adapted_range: Optional[str] = Field(None, max_length=80)
+    manga_adaptation_notes: Optional[str] = Field(None, max_length=2000)
+    manga_skipped_notes: Optional[str] = Field(None, max_length=2000)
+    manga_read_url: Optional[str] = Field(None, max_length=500)
+    manga_source_anilist_id: Optional[int] = Field(None, ge=1)
+    manga_verification_source: Optional[str] = Field(None, max_length=50)
     genres: Optional[List[str]] = None
     tags: Optional[List[str]] = None
     studios: Optional[List[str]] = None
@@ -151,6 +173,11 @@ class CustomAnimeUpdate(BaseModel):
     @classmethod
     def check_image_urls(cls, v: Optional[str]) -> Optional[str]:
         return _validate_safe_url(v, allow_media=True)
+
+    @field_validator("manga_read_url")
+    @classmethod
+    def check_update_manga_read_url(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_safe_url(v, allow_media=False)
 
 
 class AdminAnimeRow(BaseModel):
@@ -169,6 +196,8 @@ class AdminAnimeRow(BaseModel):
     popularity: Optional[int] = None
     source: str = "anilist"
     is_custom: bool = False
+    is_deleted: bool = False
+    deleted_at: Optional[datetime] = None
     genres: List[str] = []
     updated_at: Optional[datetime] = None
 
@@ -217,6 +246,10 @@ class AdminEpisodeUpsert(BaseModel):
     air_date: Optional[date] = None
     is_filler: bool = False
     is_recap: bool = False
+    canon_type: Optional[str] = Field(
+        None,
+        pattern="^(canon|mixed_canon|anime_canon|filler|recap|CANON|MIXED_CANON|ANIME_CANON|FILLER|RECAP)$",
+    )
     synopsis: Optional[str] = None
     thumbnail_url: Optional[str] = Field(None, max_length=500)
 
@@ -231,6 +264,9 @@ class AdminStreamingLinkCreate(BaseModel):
     url: str = Field(..., min_length=1, max_length=1000)
     color: Optional[str] = Field(None, max_length=20)
     type: str = Field("streaming", max_length=50)
+    region_codes: Optional[str] = Field(None, max_length=120)
+    is_free_with_ads: Optional[bool] = None
+    audio_languages: List[str] = Field(default_factory=list, max_length=20)
 
     @field_validator("url")
     @classmethod
@@ -252,6 +288,8 @@ class AdminUserItem(BaseModel):
     has_custom_permissions: bool = False
     watchlist_count: int = 0
     ratings_count: int = 0
+    is_two_factor_enabled: bool = False
+    country_code: Optional[str] = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -263,6 +301,8 @@ class AdminUserPagination(BaseModel):
     page: int
     per_page: int
     total_pages: int
+    staff_count: Optional[int] = None
+    regular_count: Optional[int] = None
 
 
 class AdminPermissionMeta(BaseModel):
@@ -355,6 +395,10 @@ class AdminRatingItem(BaseModel):
     rating: int
     created_at: datetime
 
+    @field_serializer("created_at", check_fields=False)
+    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
 
 class AdminRatingPagination(BaseModel):
     items: List[AdminRatingItem]
@@ -406,6 +450,7 @@ class EditorialCurationItem(BaseModel):
     custom_subtitle: Optional[str] = None
     custom_banner: Optional[str] = None
     is_active: bool
+    is_deleted: bool = False
     updated_at: datetime
 
 
@@ -420,6 +465,10 @@ class AdminAuditLogItem(BaseModel):
     changes_json: Optional[str] = None
     ip_address: Optional[str] = None
     created_at: datetime
+
+    @field_serializer("created_at", check_fields=False)
+    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -477,6 +526,7 @@ class AdminHallOfFameSlotItem(BaseModel):
     is_pinned: bool = False
     curation_id: Optional[int] = None
     custom_title: Optional[str] = None
+    default_anime: Optional[AnimeListItem] = None
 
 
 class AdminHallOfFameResponse(BaseModel):
@@ -589,9 +639,30 @@ class StorageBatchCacheResponse(BaseModel):
     message: str
 
 
+class StorageBackfillStartRequest(BaseModel):
+    rpm_limit: int = Field(120, ge=30, le=600, description="Max external image requests per minute")
+    chunk_size: int = Field(20, ge=5, le=100, description="Processing batch size per DB query")
+
+
+class StorageBackfillStatusResponse(BaseModel):
+    is_running: bool
+    status: str  # IDLE, RUNNING, STOPPED, COMPLETED, ERROR
+    total_initial: int = 0
+    uncached_remaining: int = 0
+    cached_count: int = 0
+    failed_count: int = 0
+    current_title: Optional[str] = None
+    percent_complete: float = 0.0
+    rpm_limit: int = 120
+    started_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+    message: str = ""
+
+
 class EmailAuthConfig(BaseModel):
     otp_enabled: bool = True
     require_verification_to_login: bool = False
+    allow_dev_simulation: bool = True
     smtp_host: Optional[str] = None
     smtp_port: int = 587
     smtp_username: Optional[str] = None
@@ -601,6 +672,19 @@ class EmailAuthConfig(BaseModel):
     smtp_use_tls: bool = True
     smtp_use_ssl: bool = False
     otp_expire_minutes: int = Field(10, ge=1, le=120)
+    otp_resend_cooldown_seconds: int = Field(60, ge=10, le=600)
+
+
+class SmsAuthConfig(BaseModel):
+    enabled: bool = False
+    provider: str = Field("console", pattern="^(twilio|webhook|console)$")
+    twilio_account_sid: Optional[str] = None
+    twilio_auth_token: Optional[str] = None
+    twilio_from_number: Optional[str] = None
+    webhook_url: Optional[str] = None
+    webhook_secret: Optional[str] = None
+    allow_dev_simulation: bool = True
+    otp_expire_minutes: int = Field(5, ge=1, le=60)
     otp_resend_cooldown_seconds: int = Field(60, ge=10, le=600)
 
 
@@ -614,11 +698,22 @@ class OAuthConfig(BaseModel):
     discord_enabled: bool = False
     discord_client_id: Optional[str] = None
     discord_client_secret: Optional[str] = None
+    anilist_enabled: bool = False
+    anilist_client_id: Optional[str] = None
+    anilist_client_secret: Optional[str] = None
+    anilist_redirect_uri: Optional[str] = None
 
 
 class AuthSecurityConfigPayload(BaseModel):
     email: EmailAuthConfig = Field(default_factory=EmailAuthConfig)
+    sms: SmsAuthConfig = Field(default_factory=SmsAuthConfig)
     oauth: OAuthConfig = Field(default_factory=OAuthConfig)
+    admin_max_concurrent_sessions: int = Field(
+        1,
+        ge=1,
+        le=5,
+        description="Maximum concurrent active sessions for admin/staff accounts (1 = single login lock, up to 5)",
+    )
 
 
 class AuthSecurityTestEmailRequest(BaseModel):
@@ -632,6 +727,91 @@ class AuthSecurityTestEmailResponse(BaseModel):
     message: str
     error_detail: Optional[str] = None
     checks: Dict[str, bool] = Field(default_factory=dict)
+
+
+class AuthSecurityTestSmsRequest(BaseModel):
+    to_phone: Optional[str] = None
+    sms_config: Optional[SmsAuthConfig] = None
+
+
+class AuthSecurityTestOAuthRequest(BaseModel):
+    provider: str = Field(..., pattern="^(google|github|discord)$")
+    oauth_config: Optional[OAuthConfig] = None
+
+
+class ServiceVerificationProbeResponse(BaseModel):
+    success: bool
+    provider: str
+    latency_ms: Optional[int] = None
+    message: str
+    error_detail: Optional[str] = None
+    checks: Dict[str, bool] = Field(default_factory=dict)
+
+
+class ServiceHealthSummaryItem(BaseModel):
+    service_type: str
+    label: str
+    category: str = "auth"
+    channel: str
+    provider: str
+    enabled: bool
+    configured: bool
+    running: bool = False
+    health_state: str
+    status_reason: str = ""
+    missing_config: List[str] = Field(default_factory=list)
+    action_hint: Optional[str] = None
+    total_24h: int
+    succeeded_24h: int
+    simulated_24h: int
+    failed_24h: int
+    success_rate: float
+    avg_latency_ms: Optional[int] = None
+    last_status: Optional[str] = None
+    last_checked_at: Optional[datetime] = None
+    last_error: Optional[str] = None
+
+
+class ServiceVerificationOverviewResponse(BaseModel):
+    window_hours: int
+    total_events_24h: int
+    total_failures_24h: int
+    healthy_services: int
+    running_services: int = 0
+    unconfigured_services: int = 0
+    failing_services: int = 0
+    disabled_services: int = 0
+    total_services: int
+    services: List[ServiceHealthSummaryItem]
+
+
+class ServiceHealthCheckAllResponse(BaseModel):
+    checked_at: datetime
+    probed_count: int
+    failed_probes: int
+    overview: ServiceVerificationOverviewResponse
+
+
+class ServiceDeliveryLogItem(BaseModel):
+    id: int
+    service_type: str
+    operation: str
+    provider: str
+    status: str
+    user_id: Optional[int] = None
+    target_masked: Optional[str] = None
+    latency_ms: Optional[int] = None
+    error_code: Optional[str] = None
+    error_detail: Optional[str] = None
+    created_at: datetime
+
+
+class ServiceDeliveryLogPagination(BaseModel):
+    items: List[ServiceDeliveryLogItem]
+    total: int
+    page: int
+    per_page: int
+    total_pages: int
 
 
 class AuthSecurityStatsResponse(BaseModel):
@@ -706,6 +886,33 @@ class RedisConfigResponse(BaseModel):
     is_connected: bool = False
 
 
+class CatalogReverifyStartRequest(BaseModel):
+    mode: str = Field(default="full", description="full, banners_only, or integrity_only")
+    max_rpm: int = Field(default=60, ge=15, le=120, description="Paced requests per minute")
+    target_ids: Optional[List[int]] = Field(default=None, description="Optional targeted list of anime IDs to heal")
+
+
+class CatalogReverifyStatusResponse(BaseModel):
+    is_running: bool = False
+    mode: str = "full"
+    rpm: int = 60
+    total_candidates: int = 0
+    scanned_count: int = 0
+    healed_count: int = 0
+    banners_recovered: int = 0
+    episodes_healed: int = 0
+    stills_healed: int = 0
+    cast_healed: int = 0
+    relations_healed: int = 0
+    trailers_healed: int = 0
+    corrupted_files_fixed: int = 0
+    current_anime_id: Optional[int] = None
+    current_anime_title: Optional[str] = None
+    elapsed_seconds: float = 0.0
+    percent_complete: float = 0.0
+    last_error: Optional[str] = None
+
+
 class RedisTestRequest(BaseModel):
     redis_url: Optional[str] = Field(None, max_length=500)
 
@@ -739,11 +946,16 @@ class SourceLogItem(BaseModel):
     action: str
     item_identifier: Optional[str] = None
     status: str
+    is_cached: bool = False
     http_status: Optional[int] = None
     error_message: Optional[str] = None
     latency_ms: Optional[float] = None
     request_meta: Optional[str] = None
     created_at: datetime
+
+    @field_serializer("created_at", check_fields=False)
+    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -772,10 +984,224 @@ class SourceHealthItem(BaseModel):
     last_request_at: Optional[datetime] = None
     last_error_message: Optional[str] = None
 
+    @field_serializer("last_request_at", check_fields=False)
+    def serialize_last_req(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class CacheShieldingStats(BaseModel):
+    total_cached_titles: int = 0
+    cache_hit_rate: float = 100.0
+    total_upstream_calls_24h: int = 0
+    shielding_status: str = "ACTIVE_SHIELDING"
+
 
 class SourceHealthResponse(BaseModel):
     sources: List[SourceHealthItem]
     timestamp: datetime
+    cache_shielding: Optional[CacheShieldingStats] = None
+
+    @field_serializer("timestamp", check_fields=False)
+    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+# ---------------------------------------------------------------------------
+# API Observability, Telemetry & Security Incident Flow Schemas
+# ---------------------------------------------------------------------------
+
+class ApiEndpointMetric(BaseModel):
+    endpoint: str
+    method: str = "GET"
+    domain: str = "General API"
+    health_status: str = "HEALTHY"  # HEALTHY, DEGRADED, SLOW, CRITICAL
+    total_calls_24h: int = 0
+    avg_latency_ms: float = 0.0
+    p50_latency_ms: float = 0.0
+    p95_latency_ms: float = 0.0
+    p99_latency_ms: float = 0.0
+    max_latency_ms: float = 0.0
+    error_rate: float = 0.0
+    cache_hit_rate: float = 100.0
+    status_2xx_count: int = 0
+    status_4xx_count: int = 0
+    status_5xx_count: int = 0
+    last_called_at: Optional[datetime] = None
+
+    @field_serializer("last_called_at", check_fields=False)
+    def serialize_last_called(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class ApiEndpointCatalogResponse(BaseModel):
+    endpoints: List[ApiEndpointMetric]
+    total_endpoints: int
+    healthy_endpoints: int
+    avg_system_latency_ms: float
+    total_queries_24h: int
+    timestamp: datetime
+
+    @field_serializer("timestamp", check_fields=False)
+    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class ApiQueryLogItem(BaseModel):
+    id: str
+    request_id: str
+    timestamp: datetime
+    method: str
+    path: str
+    endpoint: str
+    status_code: int
+    latency_ms: float
+    client_ip: str
+    user_agent: Optional[str] = None
+    actor: str = "Anonymous"
+    data_source: str = "local_db"  # local_db, redis_cache, external_upstream
+    query_params: Optional[Dict[str, Any]] = None
+    request_payload_summary: Optional[Dict[str, Any]] = None
+    response_error: Optional[str] = None
+    is_threat: bool = False
+    threat_type: Optional[str] = None
+    threat_score: int = 0
+    infrastructure_type: str = "LOCAL_NETWORK"
+    asn: Optional[str] = None
+    country_code: Optional[str] = None
+    is_spoofed_browser: bool = False
+    client_platform: Optional[str] = None
+    app_version: Optional[str] = None
+    device_id: Optional[str] = None
+
+    @field_serializer("timestamp", check_fields=False)
+    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class ApiQueryLogPagination(BaseModel):
+    items: List[ApiQueryLogItem]
+    total: int
+    page: int
+    page_size: int
+    pages: int
+    threat_count: int = 0
+
+
+class AttackFlowStage(BaseModel):
+    stage_number: int  # 1 to 5
+    title: str
+    status: str  # DETECTED, BLOCKED, CONTAINED, WARNING, MITIGATED
+    detail: str
+    timestamp: datetime
+    evidence: Optional[Dict[str, Any]] = None
+
+    @field_serializer("timestamp", check_fields=False)
+    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class SecurityIncidentItem(BaseModel):
+    id: str
+    title: str
+    severity: str  # CRITICAL, HIGH, MEDIUM, LOW
+    threat_type: str  # SQL_INJECTION, IDOR_ENUMERATION, AUTH_BRUTE_FORCE, PATH_TRAVERSAL, SCRAPING_SURGE
+    source_ip: str
+    location_hint: Optional[str] = None
+    target_endpoint: str
+    status: str  # CONTAINED, BLOCKED, INVESTIGATING, QUARANTINED
+    detected_at: datetime
+    summary: str
+    attack_flow: List[AttackFlowStage]
+    threat_score: int = 85
+    infrastructure_type: str = "DATACENTER_VPS"
+    asn: str = "AS63949"
+    organization: str = "Linode / Akamai Cloud"
+    country_code: str = "US"
+    is_spoofed_browser: bool = False
+    is_quarantined: bool = False
+
+    @field_serializer("detected_at", check_fields=False)
+    def serialize_detected_at(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class SecurityIncidentPagination(BaseModel):
+    incidents: List[SecurityIncidentItem]
+    total: int
+    critical_count: int
+    high_count: int
+    quarantined_ips_count: int
+
+
+class QuarantineIpRequest(BaseModel):
+    ip: str
+    reason: Optional[str] = "Admin manual quarantine via Incident Flow Center"
+
+
+class QuarantineIpResponse(BaseModel):
+    success: bool
+    ip: str
+    is_quarantined: bool
+    message: str
+
+
+# ---------------------------------------------------------------------------
+# Threat Intelligence & Actor Profiling Schemas
+# ---------------------------------------------------------------------------
+
+class ThreatActorItem(BaseModel):
+    ip: str
+    asn: str
+    organization: str
+    country_code: str
+    country_name: str
+    infrastructure_type: str  # DATACENTER_VPS, TOR_VPN_PROXY, RESIDENTIAL_ISP, LOCAL_NETWORK
+    threat_score: int  # 0 to 100
+    risk_level: str  # CRITICAL, HIGH, MEDIUM, LOW
+    total_incidents: int = 0
+    total_queries: int = 0
+    attack_vectors: List[str] = []
+    targeted_endpoints: List[str] = []
+    first_seen_at: datetime
+    last_seen_at: datetime
+    is_quarantined: bool = False
+    is_spoofed_browser: bool = False
+
+    @field_serializer("first_seen_at", "last_seen_at", check_fields=False)
+    def serialize_dates(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class ThreatActorPagination(BaseModel):
+    actors: List[ThreatActorItem]
+    total: int
+    quarantined_count: int
+    high_risk_count: int
+    datacenter_count: int
+    tor_proxy_count: int
+
+
+class ThreatIntelOverview(BaseModel):
+    total_threat_actors: int
+    quarantined_ips_count: int
+    critical_risk_count: int
+    datacenter_ips_count: int
+    tor_proxy_ips_count: int
+    avg_threat_score: float
+    auto_quarantine_enabled: bool = True
+    auto_quarantine_threshold: int = 80
+    timestamp: datetime
+
+    @field_serializer("timestamp", check_fields=False)
+    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
+
+class AutoQuarantineRulesPayload(BaseModel):
+    enabled: bool
+    threshold: int = 80
+
+
 
 
 

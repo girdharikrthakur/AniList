@@ -1,11 +1,14 @@
+import asyncio
 import base64
 from datetime import datetime, timezone
+import io
 import json
 import logging
 from pathlib import Path
 import secrets
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
+from PIL import Image
 from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.uploads import MEDIA_ROOT, _matches_image_magic
@@ -25,21 +28,26 @@ def _generate_ticket_id() -> str:
     return f"REP-{year}-{suffix}"
 
 
-def _save_screenshot_base64(raw_b64: str) -> str:
-    """Validate and write a base64 encoded screenshot to reports media storage."""
+def _save_screenshot_base64_sync(raw_b64: str) -> str:
+    """Validate, re-encode via Pillow (strip EXIF/polyglot payloads), and write screenshot."""
     REPORTS_DIR.mkdir(parents=True, exist_ok=True)
 
-    # Strip data URL prefix if present
-    clean_b64 = raw_b64
-    if "," in clean_b64:
-        clean_b64 = clean_b64.split(",", 1)[1]
-
-    try:
-        data = base64.b64decode(clean_b64)
-    except Exception as e:
+    clean_b64 = raw_b64.strip()
+    if len(clean_b64) > 8_500_000:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Malformed base64 screenshot data: {e}",
+            detail="Screenshot payload exceeds maximum allowed size.",
+        )
+    if "," in clean_b64:
+        clean_b64 = clean_b64.split(",", 1)[1].strip()
+
+    try:
+        data = base64.b64decode(clean_b64, validate=True)
+    except Exception as e:
+        logger.warning(f"Malformed base64 screenshot upload: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Malformed or invalid base64 screenshot data.",
         )
 
     if len(data) > 6 * 1024 * 1024:  # 6 MB cap
@@ -48,22 +56,36 @@ def _save_screenshot_base64(raw_b64: str) -> str:
             detail="Screenshot file size exceeds 6MB limit",
         )
 
-    ext = ".png"
     if _matches_image_magic(data, ".png"):
-        ext = ".png"
+        ext, pil_format = ".png", "PNG"
     elif _matches_image_magic(data, ".jpg"):
-        ext = ".jpg"
+        ext, pil_format = ".jpg", "JPEG"
     elif _matches_image_magic(data, ".webp"):
-        ext = ".webp"
+        ext, pil_format = ".webp", "WEBP"
     else:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid image format. Must be PNG, JPEG, or WEBP.",
         )
 
+    try:
+        with Image.open(io.BytesIO(data)) as img:
+            img.verify()
+        with Image.open(io.BytesIO(data)) as img:
+            if pil_format == "JPEG" and img.mode in ("RGBA", "P", "LA"):
+                img = img.convert("RGB")
+            out = io.BytesIO()
+            img.save(out, format=pil_format)
+            sanitized_bytes = out.getvalue()
+    except Exception:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Corrupted or unsupported screenshot image data.",
+        )
+
     filename = f"screenshot_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}_{secrets.token_hex(4)}{ext}"
     target_path = REPORTS_DIR / filename
-    target_path.write_bytes(data)
+    target_path.write_bytes(sanitized_bytes)
     return f"/media/reports/{filename}"
 
 
@@ -95,7 +117,7 @@ async def create_user_report(
 
     screenshot_url: Optional[str] = None
     if payload.screenshot_base64:
-        screenshot_url = _save_screenshot_base64(payload.screenshot_base64)
+        screenshot_url = await asyncio.to_thread(_save_screenshot_base64_sync, payload.screenshot_base64)
 
     ticket_id = _generate_ticket_id()
     # Ensure ticket uniqueness
@@ -180,11 +202,12 @@ async def list_reports_admin(
     if target_type:
         query = query.where(UserReport.target_type == target_type.lower().strip())
     if search:
-        s = f"%{search.strip().lower()}%"
+        clean_search = search.strip().lower().replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        s = f"%{clean_search}%"
         query = query.where(
-            func.lower(UserReport.title).like(s)
-            | func.lower(UserReport.ticket_id).like(s)
-            | func.lower(UserReport.description).like(s)
+            func.lower(UserReport.title).like(s, escape="\\")
+            | func.lower(UserReport.ticket_id).like(s, escape="\\")
+            | func.lower(UserReport.description).like(s, escape="\\")
         )
 
     # Count matching items
@@ -228,7 +251,7 @@ async def update_report_admin(
     if payload.status:
         report.status = payload.status
         if payload.status in {"resolved", "rejected"}:
-            report.resolved_at = datetime.now(timezone.utc)
+            report.resolved_at = datetime.utcnow()
         elif payload.status in {"open", "investigating", "in_review"}:
             report.resolved_at = None
 
@@ -236,7 +259,16 @@ async def update_report_admin(
         report.severity = payload.severity
 
     if payload.assigned_admin_id is not None:
-        report.assigned_admin_id = payload.assigned_admin_id if payload.assigned_admin_id > 0 else None
+        if payload.assigned_admin_id > 0:
+            assignee = await db.get(User, payload.assigned_admin_id)
+            if not assignee:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Assigned admin user not found",
+                )
+            report.assigned_admin_id = payload.assigned_admin_id
+        else:
+            report.assigned_admin_id = None
 
     if payload.admin_notes is not None:
         report.admin_notes = payload.admin_notes.strip()

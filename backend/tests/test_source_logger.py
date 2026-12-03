@@ -75,10 +75,22 @@ async def test_source_logger_service_and_endpoints():
             error_message="Kitsu API 500 Internal Server Error",
         )
 
+        SourceLogger.log_local_query(
+            action="db_anime_detail",
+            item_identifier="anime:167152",
+            latency_ms=1.5,
+            request_meta={"title": "Frieren", "source": "local_sqlite"},
+        )
+        import asyncio
+        await asyncio.sleep(0.05)
+
         # 3. Test AdminService.get_source_logs
         async with async_session_factory() as db:
             all_logs = await AdminService.get_source_logs(db, page=1, page_size=20)
-            assert all_logs.total >= 4
+            assert all_logs.total >= 5
+
+            local_logs = await AdminService.get_source_logs(db, source="local_db")
+            assert any(item.source == "local_db" and item.item_identifier == "anime:167152" for item in local_logs.items)
 
             anilist_logs = await AdminService.get_source_logs(db, source="anilist")
             assert any(item.source == "anilist" and item.item_identifier == "anilist:167152" for item in anilist_logs.items)
@@ -94,8 +106,9 @@ async def test_source_logger_service_and_endpoints():
 
             # 4. Test AdminService.get_sources_health
             health = await AdminService.get_sources_health(db)
-            assert len(health.sources) == 5
+            assert len(health.sources) == 6
             source_names = [s.name for s in health.sources]
+            assert "local_db" in source_names
             assert "anilist" in source_names
             assert "imdb" in source_names
             assert "jikan" in source_names
@@ -131,7 +144,7 @@ async def test_source_logger_service_and_endpoints():
         assert resp.status_code == 200
         health_data = resp.json()
         assert "sources" in health_data
-        assert len(health_data["sources"]) == 5
+        assert len(health_data["sources"]) == 6
 
         resp = await client.post("/api/v1/admin/sources/anilist/reset-breaker", headers=headers)
         assert resp.status_code == 200

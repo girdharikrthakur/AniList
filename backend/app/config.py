@@ -31,6 +31,19 @@ class Settings(BaseSettings):
     RUN_SCHEMA_CHECK_ON_STARTUP: bool = True
     ANALYTICS_ASYNC_BUFFER: bool = False
     MEDIA_CDN_BASE_URL: Optional[str] = None
+    RAILWAY_PUBLIC_DOMAIN: Optional[str] = None
+
+    @property
+    def resolved_media_base_url(self) -> str:
+        """Return configured CDN base URL, Railway public HTTPS origin, or empty string."""
+        if self.MEDIA_CDN_BASE_URL and self.MEDIA_CDN_BASE_URL.strip():
+            return self.MEDIA_CDN_BASE_URL.strip().rstrip("/")
+        if self.RAILWAY_PUBLIC_DOMAIN and self.RAILWAY_PUBLIC_DOMAIN.strip():
+            dom = self.RAILWAY_PUBLIC_DOMAIN.strip()
+            if dom.startswith(("http://", "https://")):
+                return dom.rstrip("/")
+            return f"https://{dom.rstrip('/')}"
+        return ""
 
     @staticmethod
     def _normalize_db_url(url: str) -> str:
@@ -87,10 +100,35 @@ class Settings(BaseSettings):
                 try:
                     parsed = json.loads(clean_str)
                     if isinstance(parsed, list):
+                        return [str(item).strip().rstrip("/") for item in parsed if str(item).strip()]
+                except Exception:
+                    pass
+            return [origin.strip().rstrip("/") for origin in clean_str.split(",") if origin.strip()]
+        if isinstance(v, (list, tuple, set)):
+            return [str(item).strip().rstrip("/") for item in v if str(item).strip()]
+        return v
+
+    # Reverse Proxy & Trusted Proxy IPs
+    TRUSTED_PROXIES: List[str] = ["127.0.0.1", "::1"]
+    ENFORCE_TRUSTED_PROXIES: bool = True
+    TRUST_PRIVATE_PROXIES: bool = False
+    TRUST_CDN_HEADERS: bool = True
+    METRICS_TOKEN: Optional[str] = None
+
+    @field_validator("TRUSTED_PROXIES", mode="before")
+    @classmethod
+    def parse_trusted_proxies(cls, v: Any) -> List[str]:
+        if isinstance(v, str):
+            clean_str = v.strip()
+            if clean_str.startswith("["):
+                import json
+                try:
+                    parsed = json.loads(clean_str)
+                    if isinstance(parsed, list):
                         return [str(item).strip() for item in parsed if item]
                 except Exception:
                     pass
-            return [origin.strip() for origin in clean_str.split(",") if origin.strip()]
+            return [ip.strip() for ip in clean_str.split(",") if ip.strip()]
         if isinstance(v, (list, tuple, set)):
             return [str(item).strip() for item in v if item]
         return v
@@ -98,10 +136,17 @@ class Settings(BaseSettings):
     # OAuth
     GOOGLE_CLIENT_ID: str = ""
     GITHUB_CLIENT_ID: str = ""
+    ANILIST_CLIENT_ID: str = ""
+    ANILIST_CLIENT_SECRET: str = ""
+    ANILIST_REDIRECT_URI: str = "anitrack://oauth/anilist/callback"
+    ANILIST_OAUTH_AUTHORIZE_URL: str = "https://anilist.co/api/v2/oauth/authorize"
+    ANILIST_OAUTH_TOKEN_URL: str = "https://anilist.co/api/v2/oauth/token"
 
-    # External APIs
+    # External APIs / Self-Hosted Proxies
     ANILIST_GRAPHQL_URL: str = "https://graphql.anilist.co"
-    JIKAN_REST_URL: str = "https://api.jikan.moe/v4"
+    JIKAN_ENABLED: bool = False
+    JIKAN_REST_URL: str = "http://localhost:8080/v4"
+    JIKAN_TIMEOUT_SECONDS: float = 4.0
 
     # Scheduler
     AIRING_SYNC_HOURS: int = 6
@@ -119,6 +164,11 @@ class Settings(BaseSettings):
     OTP_RESEND_COOLDOWN_SECONDS: int = 60
     OTP_MAX_ATTEMPTS: int = 5
 
+    # Financial Budget Guardrails & Cost-Abuse Caps
+    MAX_DAILY_LLM_TOKENS: int = 500_000
+    MAX_DAILY_SMS_DISPATCHES: int = 100
+    MAX_DAILY_EMAIL_DISPATCHES: int = 1_000
+
     # Server Logging & Crash Telemetry
     LOG_DIR: Path = BACKEND_DIR / "logs"
     LOG_LEVEL: str = "INFO"
@@ -127,13 +177,20 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":
-        """Reject insecure default secrets when running in production."""
-        if self.APP_ENV.lower() in {"production", "prod"}:
+        """Reject insecure default secrets in staging/production environments."""
+        if self.APP_ENV.lower() not in {"development", "dev", "test", "local"}:
+            insecure_defaults = {
+                "development-secret-key-change-in-production-min-32-chars-long",
+                "anitrack-change-me-in-production-32chars-min",
+                "change-this-to-a-super-secret-random-key-min-32-chars-in-prod",
+            }
             if (
-                self.SECRET_KEY == "development-secret-key-change-in-production-min-32-chars-long"
+                self.SECRET_KEY in insecure_defaults
+                or "change-me" in self.SECRET_KEY.lower()
+                or "change-this" in self.SECRET_KEY.lower()
                 or len(self.SECRET_KEY) < 32
             ):
-                raise ValueError("Production SECRET_KEY must be overridden with a 32+ character secret.")
+                raise ValueError("Non-development SECRET_KEY must be overridden with a 32+ character secret.")
         return self
 
     model_config = SettingsConfigDict(

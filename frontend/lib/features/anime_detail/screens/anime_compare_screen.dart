@@ -4,11 +4,16 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/features/anime_detail/models/anime_compare_model.dart';
 import 'package:anitrack/features/anime_detail/providers/anime_compare_provider.dart';
+import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/anime_catalog_picker_dialog.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
 
 class AnimeCompareScreen extends ConsumerStatefulWidget {
@@ -26,43 +31,136 @@ class AnimeCompareScreen extends ConsumerStatefulWidget {
 }
 
 class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
-  late int _id1;
-  late int _id2;
+  int? _id1;
+  int? _id2;
+  AnimeModel? _selectedAnime1;
+  AnimeModel? _selectedAnime2;
+  late bool _hasStarted;
 
   @override
   void initState() {
     super.initState();
-    _id1 = widget.initialId1 ?? 1;
-    _id2 = widget.initialId2 ?? 2;
-    if (_id1 == _id2) _id2 = _id1 + 1;
+    _id1 = widget.initialId1;
+    _id2 = widget.initialId2;
+    _hasStarted = _id1 != null && _id2 != null && _id1 != _id2;
   }
 
   void _swap() {
     setState(() {
-      final tmp = _id1;
+      final tmpId = _id1;
       _id1 = _id2;
-      _id2 = tmp;
+      _id2 = tmpId;
+      final tmpAnime = _selectedAnime1;
+      _selectedAnime1 = _selectedAnime2;
+      _selectedAnime2 = tmpAnime;
     });
+  }
+
+  Future<void> _pickAnime({required bool isPrimarySide}) async {
+    final trending = ref.read(discoverBundleProvider).valueOrNull?.trending ?? const <AnimeModel>[];
+    final picked = await AnimeCatalogPickerDialog.show(
+      context,
+      ref,
+      title: isPrimarySide ? 'Select Left Contender' : 'Select Right Contender',
+      initialSuggestions: trending.take(10).toList(),
+    );
+    if (picked == null || !mounted) return;
+    final otherId = isPrimarySide ? _id2 : _id1;
+    if (picked.id == otherId) {
+      AniToast.info(context, 'Choose two different anime titles to compare.');
+      return;
+    }
+    setState(() {
+      if (isPrimarySide) {
+        _id1 = picked.id;
+        _selectedAnime1 = picked;
+      } else {
+        _id2 = picked.id;
+        _selectedAnime2 = picked;
+      }
+    });
+  }
+
+  void _startComparison([AnimeModel? a1, AnimeModel? a2]) {
+    if (a1 != null && a2 != null) {
+      if (a1.id == a2.id) {
+        AniToast.info(context, 'Choose two different anime titles to compare.');
+        return;
+      }
+      setState(() {
+        _selectedAnime1 = a1;
+        _selectedAnime2 = a2;
+        _id1 = a1.id;
+        _id2 = a2.id;
+        _hasStarted = true;
+      });
+      return;
+    }
+
+    if (_id1 == null || _id2 == null) {
+      AniToast.warning(context, 'Pick both contenders before starting the comparison.');
+      return;
+    }
+    if (_id1 == _id2) {
+      AniToast.info(context, 'Choose two different anime titles to compare.');
+      return;
+    }
+    setState(() => _hasStarted = true);
+  }
+
+  double _safeRatio(num? a, num? b, {double fallback = 0.5}) {
+    final v1 = (a ?? 0).toDouble();
+    final v2 = (b ?? 0).toDouble();
+    final sum = v1 + v2;
+    if (sum <= 0 || !sum.isFinite) return fallback;
+    return (v1 / sum).clamp(0.01, 0.99);
   }
 
   @override
   Widget build(BuildContext context) {
-    final pair = (_id1, _id2);
-    final compAsync = ref.watch(animeCompareProvider(pair));
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
+    if (!_hasStarted || _id1 == null || _id2 == null) {
+      return Scaffold(
+        appBar: AppBar(
+          title: Text(context.l10n.compareMatrixTitle),
+          actions: [
+            if (_id1 != null || _id2 != null)
+              IconButton(
+                tooltip: context.l10n.compareSwapSides,
+                icon: const Icon(Symbols.swap_horiz),
+                onPressed: _swap,
+              ),
+          ],
+        ),
+        body: _buildStartSetupView(context),
+      );
+    }
+
+    final pair = (_id1!, _id2!);
+    final compAsync = ref.watch(animeCompareProvider(pair));
+
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Anime Versus Matrix'),
+        title: Text(context.l10n.compareMatrixTitle),
         actions: [
+          Padding(
+            padding: const EdgeInsets.only(right: 4),
+            child: AniButton.ghost(
+              size: AniButtonSize.small,
+              icon: Symbols.tune,
+              label: 'New Matchup',
+              onPressed: () => setState(() => _hasStarted = false),
+            ),
+          ),
           IconButton(
-            tooltip: 'Swap Sides',
+            tooltip: context.l10n.compareSwapSides,
             icon: const Icon(Symbols.swap_horiz),
             onPressed: _swap,
           ),
           IconButton(
-            tooltip: 'Refresh Comparison',
+            tooltip: context.l10n.compareRefresh,
             icon: const Icon(Symbols.refresh),
             onPressed: () => ref.invalidate(animeCompareProvider(pair)),
           ),
@@ -80,25 +178,32 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
               error: e,
               subject: 'anime comparison',
               onRetry: () => ref.invalidate(animeCompareProvider(pair)),
+              secondaryLabel: 'Pick Anime',
+              onSecondaryAction: () => _pickAnime(isPrimarySide: true),
             ),
             data: (data) => SingleChildScrollView(
               padding: const EdgeInsets.all(16),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  // Head-to-Head Cards Row
+                  // Head-to-Head Anime Headers (UI-DEF-09: Min-width constraint)
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Expanded(child: _buildAnimeHeader(context, data.anime1, isPrimarySide: true)),
+                      Expanded(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 120),
+                          child: _buildAnimeHeader(context, data.anime1, isPrimarySide: true),
+                        ),
+                      ),
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 40),
                         child: Container(
-                          padding: const EdgeInsets.all(8),
+                          padding: const EdgeInsets.all(9),
                           decoration: BoxDecoration(
                             shape: BoxShape.circle,
-                            color: colorScheme.surfaceContainerHighest,
-                            border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
+                            gradient: AppSurfaces.panelGradient(context),
+                            boxShadow: AppShadows.elevation1(context),
                           ),
                           child: Text(
                             'VS',
@@ -110,36 +215,30 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
                           ),
                         ),
                       ),
-                      Expanded(child: _buildAnimeHeader(context, data.anime2, isPrimarySide: false)),
+                      Expanded(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(minWidth: 120),
+                          child: _buildAnimeHeader(context, data.anime2, isPrimarySide: false),
+                        ),
+                      ),
                     ],
                   ),
                   const SizedBox(height: 16),
 
                   // Verdict Banner
-                  Container(
+                  GlassContainer(
+                    borderRadius: BorderRadius.circular(18),
+                    gradient: AppSurfaces.cardGradient(context, accentColor: colorScheme.primary),
                     padding: const EdgeInsets.all(16),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        colors: [
-                          colorScheme.primaryContainer.withValues(alpha: 0.25),
-                          colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-                        ],
-                      ),
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(
-                        color: colorScheme.primary.withValues(alpha: 0.35),
-                        width: 1.2,
-                      ),
-                    ),
                     child: Row(
                       children: [
                         Container(
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
-                            color: colorScheme.primary.withValues(alpha: 0.15),
+                            color: colorScheme.primary.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(10),
                           ),
-                          child: Icon(Symbols.award_star, color: colorScheme.primary, size: 24),
+                          child: Icon(Symbols.military_tech, color: colorScheme.primary, size: 24),
                         ),
                         const SizedBox(width: 14),
                         Expanded(
@@ -166,113 +265,109 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
                   const SizedBox(height: 20),
 
                   // Side-by-Side Comparison Metrics
-                  Card(
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
-                    ),
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Head-to-Head Metric Matrix',
-                            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 16),
+                  GlassContainer(
+                    borderRadius: BorderRadius.circular(18),
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Head-to-Head Metric Matrix',
+                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                        ),
+                        const SizedBox(height: 16),
 
-                          _buildMetricRow(
-                            label: 'Community Score',
-                            val1: data.anime1.score != null ? '${data.anime1.score}%' : 'N/A',
-                            val2: data.anime2.score != null ? '${data.anime2.score}%' : 'N/A',
-                            ratio1: (data.anime1.score ?? 50) / 100,
-                            ratio2: (data.anime2.score ?? 50) / 100,
-                            winnerId: data.scoreWinnerId,
-                            id1: data.anime1.id,
-                            id2: data.anime2.id,
-                            colorScheme: colorScheme,
-                          ),
-                          const Divider(height: 24),
+                        _buildMetricRow(
+                          label: 'Community Score',
+                          val1: data.anime1.score != null ? '${data.anime1.score!.round()}%' : 'N/A',
+                          val2: data.anime2.score != null ? '${data.anime2.score!.round()}%' : 'N/A',
+                          ratio1: _safeRatio(data.anime1.score ?? 50, data.anime2.score ?? 50),
+                          ratio2: _safeRatio(data.anime2.score ?? 50, data.anime1.score ?? 50),
+                          winnerId: data.scoreWinnerId,
+                          id1: data.anime1.id,
+                          id2: data.anime2.id,
+                          colorScheme: colorScheme,
+                        ),
+                        const Divider(height: 24),
 
-                          _buildMetricRow(
-                            label: 'Community Popularity',
-                            val1: data.anime1.popularity != null ? '${data.anime1.popularity}' : 'N/A',
-                            val2: data.anime2.popularity != null ? '${data.anime2.popularity}' : 'N/A',
-                            ratio1: (data.anime1.popularity ?? 1) /
-                                ((data.anime1.popularity ?? 1) + (data.anime2.popularity ?? 1)),
-                            ratio2: (data.anime2.popularity ?? 1) /
-                                ((data.anime1.popularity ?? 1) + (data.anime2.popularity ?? 1)),
-                            winnerId: data.popularityWinnerId,
-                            id1: data.anime1.id,
-                            id2: data.anime2.id,
-                            colorScheme: colorScheme,
-                          ),
-                          const Divider(height: 24),
+                        _buildMetricRow(
+                          label: 'Community Popularity',
+                          val1: data.anime1.popularity != null ? '${data.anime1.popularity}' : 'N/A',
+                          val2: data.anime2.popularity != null ? '${data.anime2.popularity}' : 'N/A',
+                          ratio1: _safeRatio(data.anime1.popularity ?? 1, data.anime2.popularity ?? 1),
+                          ratio2: _safeRatio(data.anime2.popularity ?? 1, data.anime1.popularity ?? 1),
+                          winnerId: data.popularityWinnerId,
+                          id1: data.anime1.id,
+                          id2: data.anime2.id,
+                          colorScheme: colorScheme,
+                        ),
+                        const Divider(height: 24),
 
-                          _buildMetricRow(
-                            label: 'Episode Count',
-                            val1: '${data.anime1.episodes ?? "?"} eps',
-                            val2: '${data.anime2.episodes ?? "?"} eps',
-                            ratio1: (data.anime1.episodes ?? 12) /
-                                ((data.anime1.episodes ?? 12) + (data.anime2.episodes ?? 12)),
-                            ratio2: (data.anime2.episodes ?? 12) /
-                                ((data.anime1.episodes ?? 12) + (data.anime2.episodes ?? 12)),
-                            winnerId: data.episodesWinnerId,
-                            id1: data.anime1.id,
-                            id2: data.anime2.id,
-                            colorScheme: colorScheme,
-                          ),
-                          const Divider(height: 24),
+                        _buildMetricRow(
+                          label: 'Episode Count',
+                          val1: '${data.anime1.episodes ?? "?"} eps',
+                          val2: '${data.anime2.episodes ?? "?"} eps',
+                          ratio1: _safeRatio(data.anime1.episodes ?? 12, data.anime2.episodes ?? 12),
+                          ratio2: _safeRatio(data.anime2.episodes ?? 12, data.anime1.episodes ?? 12),
+                          winnerId: data.episodesWinnerId,
+                          id1: data.anime1.id,
+                          id2: data.anime2.id,
+                          colorScheme: colorScheme,
+                        ),
+                        const Divider(height: 24),
 
-                          _buildMetricRow(
-                            label: 'Estimated Watch Time',
-                            val1: '${data.anime1.totalHours} hrs',
-                            val2: '${data.anime2.totalHours} hrs',
-                            ratio1: data.anime1.totalHours /
-                                (data.anime1.totalHours + data.anime2.totalHours + 0.1),
-                            ratio2: data.anime2.totalHours /
-                                (data.anime1.totalHours + data.anime2.totalHours + 0.1),
-                            winnerId: null,
-                            id1: data.anime1.id,
-                            id2: data.anime2.id,
-                            colorScheme: colorScheme,
-                          ),
-                        ],
-                      ),
+                        _buildMetricRow(
+                          label: 'Estimated Watch Time',
+                          val1: data.anime1.totalHours > 0 ? '${data.anime1.totalHours} hrs' : 'N/A',
+                          val2: data.anime2.totalHours > 0 ? '${data.anime2.totalHours} hrs' : 'N/A',
+                          ratio1: _safeRatio(data.anime1.totalHours, data.anime2.totalHours),
+                          ratio2: _safeRatio(data.anime2.totalHours, data.anime1.totalHours),
+                          winnerId: null,
+                          id1: data.anime1.id,
+                          id2: data.anime2.id,
+                          colorScheme: colorScheme,
+                        ),
+                      ],
                     ),
                   ),
                   const SizedBox(height: 20),
 
                   // Comparative Studios & Metadata
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Expanded(
-                        child: _buildMetaCard(
-                          title: 'Studios & Format',
-                          lines: [
-                            'Format: ${data.anime1.format ?? "TV"}',
-                            'Year: ${data.anime1.seasonYear ?? "Unknown"}',
-                            'Studios: ${data.anime1.studios.join(", ").ifEmpty("Unknown")}',
-                          ],
-                          colorScheme: colorScheme,
-                        ),
-                      ),
-                      const SizedBox(width: 12),
-                      Expanded(
-                        child: _buildMetaCard(
-                          title: 'Studios & Format',
-                          lines: [
-                            'Format: ${data.anime2.format ?? "TV"}',
-                            'Year: ${data.anime2.seasonYear ?? "Unknown"}',
-                            'Studios: ${data.anime2.studios.join(", ").ifEmpty("Unknown")}',
-                          ],
-                          colorScheme: colorScheme,
-                        ),
-                      ),
-                    ],
+                  LayoutBuilder(
+                    builder: (ctx, constraints) {
+                      final card1 = _buildMetaCard(
+                        ctx,
+                        title: '${data.anime1.title} · Info',
+                        lines: [
+                          'Format: ${data.anime1.format ?? "TV"}',
+                          'Year: ${data.anime1.seasonYear ?? "Unknown"}',
+                          'Studios: ${data.anime1.studios.join(", ").ifEmpty("Unknown")}',
+                        ],
+                      );
+                      final card2 = _buildMetaCard(
+                        ctx,
+                        title: '${data.anime2.title} · Info',
+                        lines: [
+                          'Format: ${data.anime2.format ?? "TV"}',
+                          'Year: ${data.anime2.seasonYear ?? "Unknown"}',
+                          'Studios: ${data.anime2.studios.join(", ").ifEmpty("Unknown")}',
+                        ],
+                      );
+                      if (constraints.maxWidth < 460) {
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [card1, const SizedBox(height: 12), card2],
+                        );
+                      }
+                      return Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Expanded(child: card1),
+                          const SizedBox(width: 12),
+                          Expanded(child: card2),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -287,27 +382,33 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final color = isPrimarySide ? colorScheme.primary : colorScheme.tertiary;
+    final cover = resolveMediaUrl(anime.coverImage);
 
     return Column(
       children: [
         InkWell(
           onTap: () => context.push(AppRoutes.animeDetailRoute(anime.id)),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: BorderRadius.circular(14),
           child: Stack(
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: BorderRadius.circular(14),
                 child: SizedBox(
                   height: 170,
                   width: double.infinity,
-                  child: CachedNetworkImage(
-                    imageUrl: anime.coverImage ?? '',
-                    fit: BoxFit.cover,
-                    errorWidget: (_, _, _) => Container(
-                      color: colorScheme.surfaceContainerHigh,
-                      child: const Icon(Symbols.movie, size: 36),
-                    ),
-                  ),
+                  child: cover != null && cover.isNotEmpty
+                      ? CachedNetworkImage(
+                          imageUrl: cover,
+                          fit: BoxFit.cover,
+                          errorWidget: (_, _, _) => Container(
+                            color: colorScheme.surfaceContainerHigh,
+                            child: const Icon(Symbols.movie, size: 36),
+                          ),
+                        )
+                      : Container(
+                          color: colorScheme.surfaceContainerHigh,
+                          child: const Icon(Symbols.movie, size: 36),
+                        ),
                 ),
               ),
               Positioned(
@@ -317,10 +418,10 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
                     color: Colors.black87,
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: BorderRadius.circular(6),
                   ),
                   child: Text(
-                    anime.score != null ? anime.score!.toStringAsFixed(0) : '-',
+                    anime.score != null ? '${anime.score!.round()}%' : 'NR',
                     style: const TextStyle(fontSize: 10, color: Colors.white, fontWeight: FontWeight.bold),
                   ),
                 ),
@@ -336,13 +437,26 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
           overflow: TextOverflow.ellipsis,
           style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
         ),
-        const SizedBox(height: 4),
-        AniButton.tonal(
-          size: AniButtonSize.small,
-          label: 'View Detail',
-          icon: Symbols.open_in_new,
-          customColor: color,
-          onPressed: () => context.push(AppRoutes.animeDetailRoute(anime.id)),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          alignment: WrapAlignment.center,
+          children: [
+            AniButton.tonal(
+              size: AniButtonSize.small,
+              label: 'Change',
+              icon: Symbols.search,
+              customColor: color,
+              onPressed: () => _pickAnime(isPrimarySide: isPrimarySide),
+            ),
+            AniButton.ghost(
+              size: AniButtonSize.small,
+              label: 'Details',
+              icon: Symbols.open_in_new,
+              onPressed: () => context.push(AppRoutes.animeDetailRoute(anime.id)),
+            ),
+          ],
         ),
       ],
     );
@@ -407,12 +521,12 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
             child: Row(
               children: [
                 Expanded(
-                  flex: (ratio1 * 100).toInt().clamp(1, 99),
+                  flex: (ratio1.isFinite ? ratio1 * 100 : 50).round().clamp(1, 99),
                   child: Container(color: colorScheme.primary),
                 ),
                 const SizedBox(width: 2),
                 Expanded(
-                  flex: (ratio2 * 100).toInt().clamp(1, 99),
+                  flex: (ratio2.isFinite ? ratio2 * 100 : 50).round().clamp(1, 99),
                   child: Container(color: colorScheme.tertiary),
                 ),
               ],
@@ -423,25 +537,297 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
     );
   }
 
-  Widget _buildMetaCard({
+  Widget _buildMetaCard(
+    BuildContext context, {
     required String title,
     required List<String> lines,
-    required ColorScheme colorScheme,
   }) {
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
-        borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.3)),
-      ),
+    final theme = Theme.of(context);
+    return GlassContainer(
+      borderRadius: BorderRadius.circular(14),
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12)),
+          Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
+          ),
           const SizedBox(height: 6),
-          ...lines.map((l) => Text(l, style: const TextStyle(fontSize: 11, height: 1.4))),
+          ...lines.map(
+            (l) => Text(
+              l,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.bodySmall?.copyWith(height: 1.4),
+            ),
+          ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildStartSetupView(BuildContext context) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final trending = ref.watch(discoverBundleProvider).valueOrNull?.trending ?? const <AnimeModel>[];
+    final canStart = _id1 != null && _id2 != null && _id1 != _id2;
+
+    final quickPairs = <(AnimeModel, AnimeModel)>[];
+    for (int i = 0; i + 1 < trending.length && quickPairs.length < 3; i += 2) {
+      if (trending[i].id != trending[i + 1].id) {
+        quickPairs.add((trending[i], trending[i + 1]));
+      }
+    }
+
+    return Center(
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 880),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              GlassContainer(
+                borderRadius: BorderRadius.circular(18),
+                gradient: AppSurfaces.cardGradient(context, accentColor: colorScheme.primary),
+                padding: const EdgeInsets.all(20),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: colorScheme.primary.withValues(alpha: 0.14),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: Icon(Symbols.swords, color: colorScheme.primary, size: 22),
+                        ),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Start Versus Comparison',
+                                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Select two anime contenders below to launch a side-by-side stats, score, and studio showdown.',
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 18),
+
+              LayoutBuilder(
+                builder: (ctx, constraints) {
+                  final stacked = constraints.maxWidth < 540;
+                  final card1 = _buildSetupContenderCard(
+                    ctx,
+                    slotLabel: 'Contender 1',
+                    selected: _selectedAnime1,
+                    accent: colorScheme.primary,
+                    onPick: () => _pickAnime(isPrimarySide: true),
+                  );
+                  final card2 = _buildSetupContenderCard(
+                    ctx,
+                    slotLabel: 'Contender 2',
+                    selected: _selectedAnime2,
+                    accent: colorScheme.tertiary,
+                    onPick: () => _pickAnime(isPrimarySide: false),
+                  );
+                  final vsOrb = Center(
+                    child: InkWell(
+                      onTap: _swap,
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          gradient: AppSurfaces.panelGradient(ctx),
+                          boxShadow: AppShadows.elevation1(ctx),
+                        ),
+                        child: Text(
+                          'VS',
+                          style: TextStyle(
+                            fontSize: 13,
+                            fontWeight: FontWeight.w900,
+                            color: colorScheme.primary,
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+
+                  if (stacked) {
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        card1,
+                        Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: vsOrb),
+                        card2,
+                      ],
+                    );
+                  }
+                  return Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(child: card1),
+                      Padding(padding: const EdgeInsets.symmetric(horizontal: 14), child: vsOrb),
+                      Expanded(child: card2),
+                    ],
+                  );
+                },
+              ),
+              const SizedBox(height: 18),
+
+              Center(
+                child: AniButton.primary(
+                  icon: Symbols.swords,
+                  label: 'Start Comparison',
+                  onPressed: canStart ? () => _startComparison() : null,
+                ),
+              ),
+
+              if (quickPairs.isNotEmpty) ...[
+                const SizedBox(height: 28),
+                Text(
+                  'Quick Trending Matchups',
+                  style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 10),
+                ...quickPairs.map((pair) {
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 8),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () => _startComparison(pair.$1, pair.$2),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                        decoration: AppSurfaces.panelDecoration(context, radius: 14),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                '${pair.$1.displayTitle}  vs  ${pair.$2.displayTitle}',
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
+                              ),
+                            ),
+                            const SizedBox(width: 10),
+                            Icon(Symbols.arrow_forward, size: 18, color: colorScheme.primary),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSetupContenderCard(
+    BuildContext context, {
+    required String slotLabel,
+    required AnimeModel? selected,
+    required Color accent,
+    required VoidCallback onPick,
+  }) {
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    final cover = selected?.coverImageLarge ?? selected?.coverImageMedium;
+
+    return InkWell(
+      onTap: onPick,
+      borderRadius: BorderRadius.circular(18),
+      child: GlassContainer(
+        borderRadius: BorderRadius.circular(18),
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          children: [
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(999),
+              ),
+              child: Text(
+                slotLabel.toUpperCase(),
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 0.7,
+                  color: accent,
+                ),
+              ),
+            ),
+            const SizedBox(height: 12),
+            ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: SizedBox(
+                width: 110,
+                height: 152,
+                child: cover != null && cover.isNotEmpty
+                    ? CachedNetworkImage(
+                        imageUrl: cover,
+                        fit: BoxFit.cover,
+                        errorWidget: (_, _, _) => Container(
+                          color: colorScheme.surfaceContainerHigh,
+                          child: const Icon(Symbols.movie, size: 32),
+                        ),
+                      )
+                    : Container(
+                        color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+                        child: Column(
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Icon(Symbols.add_circle_outline, size: 32, color: accent),
+                            const SizedBox(height: 6),
+                            Text(
+                              'Pick Anime',
+                              style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: accent),
+                            ),
+                          ],
+                        ),
+                      ),
+              ),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              selected?.displayTitle ?? 'Tap to choose contender',
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              overflow: TextOverflow.ellipsis,
+              style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              selected != null
+                  ? '${selected.format ?? 'TV'} · ${selected.seasonYear ?? 'TBA'}'
+                  : 'Search catalog by title',
+              style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+            ),
+          ],
+        ),
       ),
     );
   }

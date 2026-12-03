@@ -18,6 +18,13 @@ import {
   IconMoon,
   IconSettings,
   IconTarget,
+  IconFlag,
+  IconContentStudio,
+  IconActivity,
+  IconShield,
+  IconPalette,
+  IconServer,
+  IconTrophy,
 } from './MinimalistIcons';
 
 export type NavSection =
@@ -26,11 +33,16 @@ export type NavSection =
   | 'catalog'
   | 'discover'
   | 'curations'
+  | 'tournaments'
   | 'posts'
+  | 'content-studio'
   | 'users'
   | 'user-analytics'
   | 'reports'
   | 'sync'
+  | 'services'
+  | 'api-telemetry'
+  | 'security-incidents'
   | 'audit'
   | 'settings';
 
@@ -40,6 +52,7 @@ interface CommandPaletteProps {
   onNavigate: (section: NavSection) => void;
   onToggleTheme: () => void;
   isDark: boolean;
+  onOpenCustomizer?: () => void;
   onCreateAnime: () => void;
   onBulkImport: () => void;
   onTriggerSync: () => void;
@@ -52,6 +65,7 @@ export function CommandPalette({
   onNavigate,
   onToggleTheme,
   isDark,
+  onOpenCustomizer,
   onCreateAnime,
   onBulkImport,
   onTriggerSync,
@@ -59,10 +73,7 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   useEffect(() => {
     const down = (e: KeyboardEvent) => {
-      if (e.key === 'k' && (e.metaKey || e.ctrlKey)) {
-        e.preventDefault();
-        onOpenChange(!open);
-      } else if (e.key === 'Escape' && open) {
+      if (e.key === 'Escape' && open) {
         onOpenChange(false);
       }
     };
@@ -83,7 +94,7 @@ export function CommandPalette({
       onClick={() => onOpenChange(false)}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141b29] shadow-2xl animate-modal-dialog gpu-layer"
+        className="glass-surface-overlay w-full max-w-xl overflow-hidden rounded-xl border border-slate-200/80 dark:border-white/[0.08] animate-modal-dialog gpu-layer"
         onClick={(e) => e.stopPropagation()}
       >
         <Command label="Command Palette" className="flex flex-col">
@@ -132,9 +143,19 @@ export function CommandPalette({
                 onSelect={() => run(() => onNavigate('curations'))}
               />
               <Item
+                icon={<IconTrophy className="h-4 w-4 text-orange-500" />}
+                label="Community Tournaments (Admin Only)"
+                onSelect={() => run(() => onNavigate('tournaments'))}
+              />
+              <Item
                 icon={<IconPosts className="h-4 w-4 text-orange-500" />}
                 label="News Feed & Rich Post Studio"
                 onSelect={() => run(() => onNavigate('posts'))}
+              />
+              <Item
+                icon={<IconContentStudio className="h-4 w-4 text-orange-500" />}
+                label="Content Studio (AI Growth & Production)"
+                onSelect={() => run(() => onNavigate('content-studio'))}
               />
               <Item
                 icon={<IconUsers className="h-4 w-4 text-orange-500" />}
@@ -147,9 +168,29 @@ export function CommandPalette({
                 onSelect={() => run(() => onNavigate('user-analytics'))}
               />
               <Item
+                icon={<IconFlag className="h-4 w-4 text-rose-500" />}
+                label="Issue & Feedback Reports"
+                onSelect={() => run(() => onNavigate('reports'))}
+              />
+              <Item
                 icon={<IconSync className="h-4 w-4 text-orange-500" />}
                 label="Sync Pipeline & Backups"
                 onSelect={() => run(() => onNavigate('sync'))}
+              />
+              <Item
+                icon={<IconServer className="h-4 w-4 text-emerald-500" />}
+                label="Services & Runtime Status"
+                onSelect={() => run(() => onNavigate('services'))}
+              />
+              <Item
+                icon={<IconActivity className="h-4 w-4 text-indigo-500" />}
+                label="API Gateway Telemetry & Performance"
+                onSelect={() => run(() => onNavigate('api-telemetry'))}
+              />
+              <Item
+                icon={<IconShield className="h-4 w-4 text-rose-500" />}
+                label="Security Incident Flow & Threat Intelligence"
+                onSelect={() => run(() => onNavigate('security-incidents'))}
               />
               <Item
                 icon={<IconAudit className="h-4 w-4 text-orange-500" />}
@@ -194,6 +235,13 @@ export function CommandPalette({
                 label={`Switch to ${isDark ? 'Light' : 'Dark'} Theme`}
                 onSelect={() => run(onToggleTheme)}
               />
+              {onOpenCustomizer && (
+                <Item
+                  icon={<IconPalette className="h-4 w-4 text-orange-500" />}
+                  label="Customize Workspace, Colors & Density..."
+                  onSelect={() => run(onOpenCustomizer)}
+                />
+              )}
             </Command.Group>
           </Command.List>
         </Command>

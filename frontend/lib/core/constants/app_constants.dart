@@ -5,11 +5,11 @@ class AppConstants {
   // Base API URLs (override via --dart-define=ANITRACK_API_BASE_URL=... / ANITRACK_WS_BASE_URL=...)
   static const String apiBaseUrl = String.fromEnvironment(
     'ANITRACK_API_BASE_URL',
-    defaultValue: 'http://localhost:8000/api/v1',
+    defaultValue: 'http://127.0.0.1:8000/api/v1',
   );
   static const String wsBaseUrl = String.fromEnvironment(
     'ANITRACK_WS_BASE_URL',
-    defaultValue: 'ws://localhost:8000',
+    defaultValue: 'ws://127.0.0.1:8000',
   );
 
   // Local storage / Hive box names
@@ -18,6 +18,7 @@ class AppConstants {
   static const String watchlistBoxName = 'watchlist_cache_box';
   static const String settingsBoxName = 'settings_cache_box';
   static const String authBoxName = 'auth_cache_box';
+  static const String offlineQueueBoxName = 'offline_mutation_queue_box';
 
   // Secure storage keys
   static const String tokenKey = 'anitrack_jwt_token';

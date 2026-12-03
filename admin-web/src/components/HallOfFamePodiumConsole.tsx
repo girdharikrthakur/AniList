@@ -11,6 +11,7 @@ import {
   IconLayers,
 } from './MinimalistIcons';
 import { adminApi } from '../lib/api';
+import { extractErrorMessage } from '../lib/errorUtils';
 import type { AdminHallOfFameSlotItem } from '../types/admin';
 
 interface HallOfFamePodiumConsoleProps {
@@ -78,9 +79,7 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
       onToast(`Pinned #${variables.rank} podium champion for ${variables.era}!`);
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Failed to set podium slot';
+      const msg = extractErrorMessage(err, 'Failed to set podium slot');
       onToast(msg, 'err');
     },
   });
@@ -94,9 +93,7 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
       onToast(`Reverted slot in ${selectedEra} to natural algorithmic ranking.`);
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Failed to revert podium slot';
+      const msg = extractErrorMessage(err, 'Failed to revert podium slot');
       onToast(msg, 'err');
     },
   });
@@ -230,6 +227,23 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
         ) : (
           <div className="py-6 text-center text-xs text-slate-500 dark:text-slate-400">
             No anime assigned to this podium slot.
+          </div>
+        )}
+
+        {/* Default Title Preview when Overridden */}
+        {isPinned && slot?.default_anime && (
+          <div className="mt-2.5 rounded-lg bg-slate-50 dark:bg-white/5 border border-slate-200 dark:border-white/10 px-2.5 py-1.5 text-[11px] flex items-center justify-between gap-2">
+            <div className="min-w-0 flex-1 truncate">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">Default: </span>
+              <span className="font-medium text-slate-700 dark:text-slate-300">
+                {slot.default_anime.title_english || slot.default_anime.title_romaji}
+              </span>
+            </div>
+            {slot.default_anime.avg_score != null && (
+              <span className="text-[10px] font-mono font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                {slot.default_anime.avg_score.toFixed(1)}
+              </span>
+            )}
           </div>
         )}
 

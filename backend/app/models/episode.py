@@ -16,6 +16,8 @@ class Episode(Base):
     air_date: Mapped[Optional[date]] = mapped_column(Date, nullable=True)
     is_filler: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     is_recap: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    canon_type: Mapped[Optional[str]] = mapped_column(String(30), nullable=True)
+    # manga_canon, mixed_canon, anime_canon, filler, recap
     synopsis: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     thumbnail_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 

@@ -1,0 +1,26 @@
+# Python virtualenvs & bytecode
+.venv/
+venv/
+env/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local databases, backups, logs, media & secrets
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+app/db/*.db
+backups/
+*.bak
+*.dump
+logs/
+*.log
+media/
+uploads/
+tests/

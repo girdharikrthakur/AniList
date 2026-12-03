@@ -30,7 +30,13 @@ class SourceMaterialBridgeCard extends StatelessWidget {
     final sourceType = anime.mangaSourceType ?? 'Manga';
     final startChapter = anime.mangaStartChapter;
     final startVol = anime.mangaStartVolume;
+    final adaptedRange = anime.mangaAdaptedRange;
+    final skippedNotes = anime.mangaSkippedNotes;
     final notes = anime.mangaAdaptationNotes;
+    final isVerified = anime.isContinuationVerified;
+    final hasChapterInfo =
+        (startChapter != null && startChapter.isNotEmpty) ||
+        (adaptedRange != null && adaptedRange.isNotEmpty);
 
     return GlassContainer(
       width: double.infinity,
@@ -70,7 +76,9 @@ class SourceMaterialBridgeCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                         Text(
-                          'Canonical source reading guide',
+                          isVerified
+                              ? 'Verified continuation point'
+                              : 'Source material reference',
                           style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -83,15 +91,18 @@ class SourceMaterialBridgeCard extends StatelessWidget {
                     decoration: AppSurfaces.panelDecoration(
                       context,
                       radius: 8,
-                      borderColor: colorScheme.primary.withValues(alpha: 0.3),
+                      borderColor: (isVerified ? Colors.green : colorScheme.primary)
+                          .withValues(alpha: 0.35),
                     ),
                     child: Text(
-                      sourceType.toUpperCase(),
+                      isVerified
+                          ? '${sourceType.toUpperCase()} · VERIFIED'
+                          : sourceType.toUpperCase(),
                       style: TextStyle(
                         fontSize: 10.5,
                         fontWeight: FontWeight.w700,
                         letterSpacing: 0.4,
-                        color: colorScheme.primary,
+                        color: isVerified ? Colors.green.shade600 : colorScheme.primary,
                       ),
                     ),
                   ),
@@ -141,6 +152,91 @@ class SourceMaterialBridgeCard extends StatelessWidget {
                               ),
                             ),
                           ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // Adapted Range
+              if (adaptedRange != null && adaptedRange.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                  decoration: AppSurfaces.panelDecoration(context, radius: 10),
+                  child: Row(
+                    children: [
+                      Icon(Symbols.menu_book, size: 15, color: colorScheme.onSurfaceVariant),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Adapted Range: $adaptedRange',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w600,
+                            color: colorScheme.onSurface,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // Honest Unverified State (no fabricated chapter estimates)
+              if (!hasChapterInfo) ...[
+                const SizedBox(height: 10),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: AppSurfaces.panelDecoration(context, radius: 10),
+                  child: Row(
+                    children: [
+                      Icon(Symbols.help_outline, size: 15, color: colorScheme.onSurfaceVariant),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Exact continuation chapter not yet verified. Open the linked source below.',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: colorScheme.onSurfaceVariant,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+
+              // Skipped / Omitted Chapters Notes
+              if (skippedNotes != null && skippedNotes.isNotEmpty) ...[
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+                  decoration: BoxDecoration(
+                    color: Colors.amber.withValues(alpha: 0.08),
+                    borderRadius: BorderRadius.circular(10),
+                    border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
+                  ),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(Symbols.warning_amber, size: 15, color: Colors.amber.shade700),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Skipped in anime: $skippedNotes',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            color: colorScheme.onSurface,
+                            height: 1.35,
+                          ),
                         ),
                       ),
                     ],

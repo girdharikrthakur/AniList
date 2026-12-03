@@ -1,7 +1,10 @@
 from collections import defaultdict
-from typing import Dict, Tuple
-from fastapi import APIRouter
+import hmac
+from typing import Dict, Optional, Tuple
+from fastapi import APIRouter, HTTPException, Request, status
 from fastapi.responses import PlainTextResponse
+from app.auth.jwt import decode_access_token
+from app.config import settings
 from app.core.cache import cache_service
 
 
@@ -42,7 +45,17 @@ class MetricsRegistry:
             "# TYPE anitrack_cache_events_total counter",
             f'anitrack_cache_events_total{{result="hit"}} {cache_service.hits}',
             f'anitrack_cache_events_total{{result="miss"}} {cache_service.misses}',
+            "# HELP anitrack_circuit_breaker_state Upstream API circuit breaker status (0=CLOSED, 1=OPEN, 0.5=HALF_OPEN).",
+            "# TYPE anitrack_circuit_breaker_state gauge",
         ])
+        state_map = {"CLOSED": 0.0, "OPEN": 1.0, "HALF_OPEN": 0.5}
+        try:
+            from app.services.sync.http_pool import http_pool
+            for name in ["anilist", "jikan", "kitsu"]:
+                brk = http_pool.breaker(name)
+                lines.append(f'anitrack_circuit_breaker_state{{provider="{name}"}} {state_map.get(brk.state, 0.0)}')
+        except Exception:
+            pass
         return "\n".join(lines) + "\n"
 
 
@@ -51,8 +64,24 @@ metrics_router = APIRouter(tags=["Observability"])
 
 
 @metrics_router.get("/metrics", include_in_schema=False)
-async def prometheus_metrics() -> PlainTextResponse:
-    """Expose Prometheus-compatible runtime performance & cache counters."""
+async def prometheus_metrics(request: Request) -> PlainTextResponse:
+    """Expose Prometheus-compatible runtime performance & cache counters (protected outside local dev/test)."""
+    env_name = settings.APP_ENV.lower()
+    if env_name not in {"development", "dev", "test", "local"}:
+        auth_header = request.headers.get("Authorization", "")
+        bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        authorized = False
+        if settings.METRICS_TOKEN and bearer and hmac.compare_digest(bearer, settings.METRICS_TOKEN):
+            authorized = True
+        elif bearer:
+            payload = decode_access_token(bearer)
+            if payload and payload.get("role") in {"super_admin", "admin", "analyst"}:
+                authorized = True
+        if not authorized:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Metrics endpoint requires authentication in non-development environments.",
+            )
     return PlainTextResponse(
         content=metrics_registry.render_prometheus(),
         media_type="text/plain; version=0.0.4; charset=utf-8",

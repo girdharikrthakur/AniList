@@ -3,8 +3,10 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/discover/providers/vibe_search_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
@@ -12,7 +14,7 @@ class ConversationalVibeSheet extends ConsumerStatefulWidget {
   const ConversationalVibeSheet({super.key});
 
   static Future<void> show(BuildContext context) {
-    return showModalBottomSheet(
+    return showAniModalBottomSheet(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
@@ -249,39 +251,51 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                     ),
                     const SizedBox(height: 16),
 
-                    // Quick Vibe Presets
-                    Text(
-                      'Curated Aesthetic Vibes',
-                      style: theme.textTheme.labelMedium?.copyWith(
-                        fontWeight: FontWeight.bold,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                    const SizedBox(height: 8),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: _vibePresets.map((preset) {
-                        return ActionChip(
-                          avatar: Icon(preset['icon'] as IconData, size: 16),
-                          label: Text(
-                            preset['label'] as String,
-                            style: const TextStyle(fontSize: 12),
+                    // Quick Vibe Presets (UI-DEF-03: Smooth collapse when keyboard is active)
+                    AnimatedCrossFade(
+                      duration: const Duration(milliseconds: 200),
+                      crossFadeState: mediaQuery.viewInsets.bottom > 100
+                          ? CrossFadeState.showSecond
+                          : CrossFadeState.showFirst,
+                      firstChild: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            'Curated Aesthetic Vibes',
+                            style: theme.textTheme.labelMedium?.copyWith(
+                              fontWeight: FontWeight.bold,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
                           ),
-                          onPressed: isVibeEnabled
-                              ? () {
-                                  _promptController.text = preset['prompt'] as String;
-                                  _selectedMoodTags.clear();
-                                  _selectedMoodTags.addAll((preset['tags'] as List<String>));
-                                  setState(() {});
-                                  _triggerSearch(
-                                    preset['prompt'] as String,
-                                    preset['tags'] as List<String>,
-                                  );
-                                }
-                              : null,
-                        );
-                      }).toList(),
+                          const SizedBox(height: 8),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: _vibePresets.map((preset) {
+                              return ActionChip(
+                                avatar: Icon(preset['icon'] as IconData, size: 16),
+                                label: Text(
+                                  preset['label'] as String,
+                                  style: const TextStyle(fontSize: 12),
+                                ),
+                                onPressed: isVibeEnabled
+                                    ? () {
+                                        _promptController.text = preset['prompt'] as String;
+                                        _selectedMoodTags.clear();
+                                        _selectedMoodTags.addAll((preset['tags'] as List<String>));
+                                        setState(() {});
+                                        _triggerSearch(
+                                          preset['prompt'] as String,
+                                          preset['tags'] as List<String>,
+                                        );
+                                      }
+                                    : null,
+                              );
+                            }).toList(),
+                          ),
+                        ],
+                      ),
+                      secondChild: const SizedBox.shrink(),
                     ),
                     const SizedBox(height: 20),
 
@@ -476,7 +490,7 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                         child: Padding(
                           padding: const EdgeInsets.symmetric(vertical: 32),
                           child: Text(
-                            'Failed to query vibe search: $err',
+                            AppErrorFormatter.friendlyMessage(err, fallbackSubject: 'vibe search'),
                             style: TextStyle(color: colorScheme.error),
                           ),
                         ),

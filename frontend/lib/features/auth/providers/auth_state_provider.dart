@@ -1,8 +1,10 @@
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/storage_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
+import 'package:anitrack/core/utils/device_fingerprint_util.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
 
 sealed class AuthState {
@@ -30,6 +32,150 @@ class Unauthenticated extends AuthState {
   const Unauthenticated({this.error});
 }
 
+class TwoFactorChallenge {
+  final String mfaToken;
+  final List<String> allowedMethods;
+  final String primaryMethod;
+  final String? maskedEmail;
+  final String? maskedPhone;
+
+  const TwoFactorChallenge({
+    required this.mfaToken,
+    required this.allowedMethods,
+    required this.primaryMethod,
+    this.maskedEmail,
+    this.maskedPhone,
+  });
+}
+
+class LoginAttemptResult {
+  final bool ok;
+  final TwoFactorChallenge? challenge;
+  final bool requiresEmailVerification;
+  final String? error;
+  final String? deliveryStatus;
+  final String? deliveryChannel;
+  final String? deliveryProvider;
+  final String? deliveryMessage;
+
+  const LoginAttemptResult({
+    required this.ok,
+    this.challenge,
+    this.requiresEmailVerification = false,
+    this.error,
+    this.deliveryStatus,
+    this.deliveryChannel,
+    this.deliveryProvider,
+    this.deliveryMessage,
+  });
+
+  bool get requires2fa => challenge != null;
+}
+
+class AuthProviderCapability {
+  final bool enabled;
+  final bool configured;
+  final String healthState;
+  final bool simulationMode;
+
+  const AuthProviderCapability({
+    this.enabled = false,
+    this.configured = false,
+    this.healthState = 'unconfigured',
+    this.simulationMode = false,
+  });
+
+  factory AuthProviderCapability.fromJson(Map<String, dynamic> json) {
+    return AuthProviderCapability(
+      enabled: json['enabled'] as bool? ?? false,
+      configured: json['configured'] as bool? ?? false,
+      healthState: json['health_state'] as String? ?? 'unconfigured',
+      simulationMode: json['simulation_mode'] as bool? ?? false,
+    );
+  }
+
+  bool get isUsable => enabled && (configured || simulationMode);
+}
+
+class AuthProvidersCapabilities {
+  final AuthProviderCapability emailOtp;
+  final AuthProviderCapability smsOtp;
+  final AuthProviderCapability google;
+  final AuthProviderCapability github;
+  final AuthProviderCapability discord;
+  final AuthProviderCapability anilist;
+
+  const AuthProvidersCapabilities({
+    this.emailOtp = const AuthProviderCapability(enabled: true),
+    this.smsOtp = const AuthProviderCapability(),
+    this.google = const AuthProviderCapability(),
+    this.github = const AuthProviderCapability(),
+    this.discord = const AuthProviderCapability(),
+    this.anilist = const AuthProviderCapability(),
+  });
+
+  factory AuthProvidersCapabilities.fromJson(Map<String, dynamic> json) {
+    AuthProviderCapability parseCap(String key) {
+      final raw = json[key];
+      if (raw is Map) {
+        return AuthProviderCapability.fromJson(Map<String, dynamic>.from(raw));
+      }
+      return const AuthProviderCapability();
+    }
+
+    return AuthProvidersCapabilities(
+      emailOtp: parseCap('email_otp'),
+      smsOtp: parseCap('sms_otp'),
+      google: parseCap('google'),
+      github: parseCap('github'),
+      discord: parseCap('discord'),
+      anilist: parseCap('anilist'),
+    );
+  }
+}
+
+class AniListLinkStatus {
+  final bool linked;
+  final int? anilistUserId;
+  final String? anilistUsername;
+  final String? avatarUrl;
+  final DateTime? expiresAt;
+  final bool isExpired;
+
+  const AniListLinkStatus({
+    this.linked = false,
+    this.anilistUserId,
+    this.anilistUsername,
+    this.avatarUrl,
+    this.expiresAt,
+    this.isExpired = false,
+  });
+
+  factory AniListLinkStatus.fromJson(Map<String, dynamic> json) {
+    final rawExp = json['expires_at'] as String?;
+    return AniListLinkStatus(
+      linked: json['linked'] as bool? ?? false,
+      anilistUserId: (json['anilist_user_id'] as num?)?.toInt(),
+      anilistUsername: json['anilist_username'] as String?,
+      avatarUrl: json['avatar_url'] as String?,
+      expiresAt: rawExp != null ? DateTime.tryParse(rawExp) : null,
+      isExpired: json['is_expired'] as bool? ?? false,
+    );
+  }
+}
+
+class AniListAuthorizeUrlResult {
+  final String authorizeUrl;
+  final String state;
+  final String redirectUri;
+
+  const AniListAuthorizeUrlResult({
+    required this.authorizeUrl,
+    required this.state,
+    required this.redirectUri,
+  });
+}
+
 class AuthStateNotifier extends StateNotifier<AuthState> {
   final Dio _dio;
   final TokenStorage _tokenStorage;
@@ -53,9 +199,7 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> _clearUserCaches() async {
-    await _cache.deleteKey(CacheDomain.user, _cachedUserKey);
-    await _cache.deleteKey(CacheDomain.user, 'user_watchlist');
-    await _cache.deleteKey(CacheDomain.user, 'user_watchlist_stats');
+    await _cache.clearDomain(CacheDomain.user);
     await _cache.clearDomain(CacheDomain.community);
   }
 
@@ -65,6 +209,32 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     if (mounted) {
       state = const Unauthenticated(error: 'Your session has expired. Please sign in again.');
     }
+  }
+
+  /// Clears transient unauthenticated error banners when switching auth screens.
+  void clearError() {
+    if (state is Unauthenticated && (state as Unauthenticated).error != null) {
+      state = const Unauthenticated();
+    }
+  }
+
+  TwoFactorChallenge? _parseTwoFactorChallenge(Map<String, dynamic> data) {
+    if (data['requires_2fa'] != true || data['mfa_token'] is! String) {
+      return null;
+    }
+    final methods = (data['allowed_methods'] as List?)
+            ?.map((e) => e.toString())
+            .where((e) => e.isNotEmpty)
+            .toList() ??
+        const <String>['totp'];
+    return TwoFactorChallenge(
+      mfaToken: data['mfa_token'] as String,
+      allowedMethods: methods.isEmpty ? const ['totp'] : methods,
+      primaryMethod: (data['primary_method'] as String?) ??
+          (methods.isNotEmpty ? methods.first : 'totp'),
+      maskedEmail: data['masked_email'] as String?,
+      maskedPhone: data['masked_phone'] as String?,
+    );
   }
 
   Future<void> checkAuthStatus() async {
@@ -133,40 +303,345 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     } catch (_) {}
   }
 
-  Future<bool> login(String email, String password) async {
+  Future<void> _completeAuthSession(Map<String, dynamic> data) async {
+    final accessToken = data['access_token'] as String;
+    final refreshToken = data['refresh_token'] as String?;
+    Map<String, dynamic>? rawUser = data['user'] is Map
+        ? Map<String, dynamic>.from(data['user'] as Map)
+        : null;
+
+    await _tokenStorage.saveTokens(
+      accessToken: accessToken,
+      refreshToken: refreshToken,
+    );
+    final trustedDeviceToken = data['trusted_device_token'] as String?;
+    if (trustedDeviceToken != null && trustedDeviceToken.isNotEmpty) {
+      await _tokenStorage.saveTrustedDeviceToken(trustedDeviceToken);
+    }
+
+    if (rawUser == null) {
+      final meRes = await _dio.get(
+        '/auth/me',
+        options: Options(headers: {'Authorization': 'Bearer $accessToken'}),
+      );
+      rawUser = Map<String, dynamic>.from(meRes.data as Map);
+    }
+
+    final user = UserModel.fromJson(rawUser);
+    await _cache.clearDomain(CacheDomain.community);
+    await _cache.syncAfterLocalMutation(_dio);
+    await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
+
+    state = Authenticated(user: user, accessToken: accessToken);
+  }
+
+  Future<LoginAttemptResult> loginWithChallenge(
+    String email,
+    String password,
+  ) async {
     state = const AuthLoading();
     try {
+      final trustedToken = await _tokenStorage.getTrustedDeviceToken();
+      final fingerprint = await DeviceFingerprintUtil.getOrComputeFingerprint();
       final res = await _dio.post(
         '/auth/login',
-        data: {'email': email.trim(), 'password': password},
+        data: {
+          'email': email.trim(),
+          'password': password,
+          if (trustedToken != null && trustedToken.isNotEmpty)
+            'trusted_device_token': trustedToken,
+          'device_fingerprint': fingerprint,
+        },
       );
 
-      final data = res.data;
-      final accessToken = data['access_token'] as String;
-      final refreshToken = data['refresh_token'] as String?;
-      final rawUser = data['user'] as Map<String, dynamic>;
-      final user = UserModel.fromJson(rawUser);
+      final rawData = res.data;
+      if (rawData is! Map) {
+        const msg = 'Unexpected authentication response.';
+        state = const Unauthenticated(error: msg);
+        return const LoginAttemptResult(ok: false, error: msg);
+      }
+      final data = Map<String, dynamic>.from(rawData);
 
-      await _tokenStorage.saveTokens(
-        accessToken: accessToken,
-        refreshToken: refreshToken,
-      );
-      await _cache.syncAfterLocalMutation(_dio);
-      await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
+      final challenge = _parseTwoFactorChallenge(data);
+      if (challenge != null) {
+        state = const Unauthenticated();
+        return LoginAttemptResult(ok: false, challenge: challenge);
+      }
 
-      state = Authenticated(user: user, accessToken: accessToken);
-      return true;
+      await _completeAuthSession(data);
+      return const LoginAttemptResult(ok: true);
     } on DioException catch (e) {
-      final errorMsg = e.response?.data?['detail'] ?? 'Login failed. Please check your credentials.';
-      state = Unauthenticated(error: errorMsg.toString());
-      return false;
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Login failed. Please check your credentials.';
+      final needsVerification = e.response?.statusCode == 403 &&
+          msg.toLowerCase().contains('verification is required');
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(
+        ok: false,
+        requiresEmailVerification: needsVerification,
+        error: msg,
+      );
     } catch (e) {
-      state = Unauthenticated(error: e.toString());
-      return false;
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'sign in');
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg);
     }
   }
 
-  Future<bool> register(String email, String username, String password) async {
+  /// Sends a fresh verification OTP for an account whose login is blocked
+  /// until email verification succeeds.
+  Future<
+      ({
+        bool ok,
+        String? error,
+        int? cooldownSeconds,
+        String? deliveryStatus,
+        String? deliveryProvider,
+        String? message,
+      })> resendUnverifiedEmailOtp({
+    required String email,
+    required String password,
+  }) async {
+    try {
+      final res = await _dio.post(
+        '/auth/email/resend-unverified',
+        data: {'email': email.trim(), 'password': password},
+      );
+      final data = res.data as Map<String, dynamic>?;
+      final cooldown = (data?['cooldown_seconds'] as num?)?.toInt();
+      return (
+        ok: true,
+        error: null,
+        cooldownSeconds: cooldown ?? 60,
+        deliveryStatus: data?['delivery_status']?.toString() ?? 'sent',
+        deliveryProvider: data?['delivery_provider']?.toString(),
+        message: data?['message']?.toString(),
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      final retryAfter = int.tryParse(e.response?.headers.value('retry-after') ?? '');
+      return (
+        ok: false,
+        error: detail ?? 'Unable to send verification code.',
+        cooldownSeconds: retryAfter,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'verification code'),
+        cooldownSeconds: null,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    }
+  }
+
+  /// Verifies email OTP with credentials before signing the user in when login
+  /// requires prior email verification.
+  Future<LoginAttemptResult> verifyUnverifiedEmailOtp({
+    required String email,
+    required String password,
+    required String code,
+  }) async {
+    try {
+      final res = await _dio.post(
+        '/auth/email/verify-unverified',
+        data: {
+          'email': email.trim(),
+          'password': password,
+          'code': code.trim(),
+        },
+      );
+      final rawData = res.data;
+      if (rawData is! Map) {
+        return const LoginAttemptResult(
+          ok: false,
+          error: 'Unexpected verification response.',
+        );
+      }
+      final data = Map<String, dynamic>.from(rawData);
+      final challenge = _parseTwoFactorChallenge(data);
+      if (challenge != null) {
+        state = const Unauthenticated();
+        return LoginAttemptResult(ok: false, challenge: challenge);
+      }
+      await _completeAuthSession(data);
+      return const LoginAttemptResult(ok: true);
+    } on DioException catch (e) {
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Verification failed. Please check the code and try again.';
+      return LoginAttemptResult(ok: false, error: msg);
+    } catch (e) {
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'email verification');
+      return LoginAttemptResult(ok: false, error: msg);
+    }
+  }
+
+  Future<
+      ({
+        bool ok,
+        String? message,
+        String? error,
+        String? deliveryStatus,
+        String? deliveryProvider,
+      })> sendTwoFactorOtp({
+    required String mfaToken,
+    required String factor,
+  }) async {
+    try {
+      final res = await _dio.post(
+        '/auth/2fa/send-otp',
+        data: {
+          'mfa_token': mfaToken,
+          'factor': factor,
+        },
+      );
+      final data = res.data;
+      final msg = data is Map ? data['message']?.toString() : null;
+      final dStatus = data is Map ? data['delivery_status']?.toString() : null;
+      final dProvider = data is Map ? data['delivery_provider']?.toString() : null;
+      return (
+        ok: true,
+        message: msg,
+        error: null,
+        deliveryStatus: dStatus ?? 'sent',
+        deliveryProvider: dProvider,
+      );
+    } on DioException catch (e) {
+      final errorMsg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Failed to send verification code.';
+      return (
+        ok: false,
+        message: null,
+        error: errorMsg,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(
+          e,
+          fallbackSubject: 'send verification code',
+        ),
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+      );
+    }
+  }
+
+  Future<LoginAttemptResult> loginWithOAuth({
+    required String provider,
+    required String idTokenOrCode,
+  }) async {
+    state = const AuthLoading();
+    try {
+      final trustedToken = await _tokenStorage.getTrustedDeviceToken();
+      final fingerprint = await DeviceFingerprintUtil.getOrComputeFingerprint();
+      final res = await _dio.post(
+        '/auth/oauth',
+        data: {
+          'provider': provider.trim().toLowerCase(),
+          'id_token_or_code': idTokenOrCode.trim(),
+          if (trustedToken != null && trustedToken.isNotEmpty)
+            'trusted_device_token': trustedToken,
+          'device_fingerprint': fingerprint,
+        },
+      );
+      final rawData = res.data;
+      if (rawData is! Map) {
+        const msg = 'Unexpected OAuth response.';
+        state = const Unauthenticated(error: msg);
+        return const LoginAttemptResult(ok: false, error: msg);
+      }
+      final data = Map<String, dynamic>.from(rawData);
+      final challenge = _parseTwoFactorChallenge(data);
+      if (challenge != null) {
+        state = const Unauthenticated();
+        return LoginAttemptResult(ok: false, challenge: challenge);
+      }
+
+      await _completeAuthSession(data);
+      return const LoginAttemptResult(
+        ok: true,
+        deliveryStatus: 'verified',
+        deliveryChannel: 'oauth',
+      );
+    } on DioException catch (e) {
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'OAuth sign-in verification failed.';
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg, deliveryStatus: 'failed');
+    } catch (e) {
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'OAuth sign in');
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg, deliveryStatus: 'failed');
+    }
+  }
+
+  Future<({bool ok, String? error})> verifyTwoFactorLogin({
+    required String mfaToken,
+    required String factor,
+    required String code,
+    bool rememberDevice = false,
+  }) async {
+    state = const AuthLoading();
+    try {
+      final fingerprint = await DeviceFingerprintUtil.getOrComputeFingerprint();
+      final res = await _dio.post(
+        '/auth/2fa/verify',
+        data: {
+          'mfa_token': mfaToken,
+          'factor': factor,
+          'code': code.trim(),
+          'remember_device': rememberDevice,
+          'device_fingerprint': fingerprint,
+        },
+      );
+      final rawData = res.data;
+      if (rawData is! Map) {
+        const msg = 'Unexpected verification response.';
+        state = const Unauthenticated();
+        return (ok: false, error: msg);
+      }
+      await _completeAuthSession(Map<String, dynamic>.from(rawData));
+      return (ok: true, error: null);
+    } on DioException catch (e) {
+      final errorMsg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Invalid or expired verification code.';
+      state = const Unauthenticated();
+      return (ok: false, error: errorMsg);
+    } catch (e) {
+      final msg = AppErrorFormatter.friendlyMessage(
+        e,
+        fallbackSubject: 'two-factor verification',
+      );
+      state = const Unauthenticated();
+      return (ok: false, error: msg);
+    }
+  }
+
+  Future<bool> login(String email, String password) async {
+    final result = await loginWithChallenge(email, password);
+    if (result.requires2fa) {
+      state = const Unauthenticated(
+        error: 'Two-Factor Authentication verification is required to complete sign in.',
+      );
+      return false;
+    }
+    return result.ok;
+  }
+
+  Future<LoginAttemptResult> registerWithDelivery(
+    String email,
+    String username,
+    String password,
+  ) async {
     state = const AuthLoading();
     try {
       final res = await _dio.post(
@@ -178,52 +653,183 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
         },
       );
 
-      final data = res.data;
-      final accessToken = data['access_token'] as String;
-      final refreshToken = data['refresh_token'] as String?;
-      final rawUser = data['user'] as Map<String, dynamic>;
-      final user = UserModel.fromJson(rawUser);
+      final data = Map<String, dynamic>.from(res.data as Map);
+      if (data['requires_2fa'] == true) {
+        const msg = 'Two-Factor Authentication verification is required.';
+        state = const Unauthenticated(error: msg);
+        return const LoginAttemptResult(ok: false, error: msg);
+      }
 
-      await _tokenStorage.saveTokens(
-        accessToken: accessToken,
-        refreshToken: refreshToken,
+      await _completeAuthSession(data);
+      return LoginAttemptResult(
+        ok: true,
+        deliveryStatus: data['delivery_status']?.toString(),
+        deliveryChannel: data['delivery_channel']?.toString(),
+        deliveryProvider: data['delivery_provider']?.toString(),
+        deliveryMessage: data['delivery_message']?.toString(),
       );
-      await _cache.syncAfterLocalMutation(_dio);
-      await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
-
-      state = Authenticated(user: user, accessToken: accessToken);
-      return true;
     } on DioException catch (e) {
-      final errorMsg = e.response?.data?['detail'] ?? 'Registration failed. Email or username may already be in use.';
-      state = Unauthenticated(error: errorMsg.toString());
-      return false;
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Registration failed. Email or username may already be in use.';
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg);
     } catch (e) {
-      state = Unauthenticated(error: e.toString());
-      return false;
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'account registration');
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg);
     }
   }
 
-  Future<({bool ok, String? error, int? cooldownSeconds})> sendEmailOtp() async {
+  Future<bool> register(String email, String username, String password) async {
+    final result = await registerWithDelivery(email, username, password);
+    return result.ok;
+  }
+
+  Future<
+      ({
+        bool ok,
+        String? error,
+        int? cooldownSeconds,
+        String? deliveryStatus,
+        String? deliveryProvider,
+        String? message,
+      })> sendEmailOtp() async {
     if (state is! Authenticated) {
-      return (ok: false, error: 'Please sign in first.', cooldownSeconds: null);
+      return (
+        ok: false,
+        error: 'Please sign in first.',
+        cooldownSeconds: null,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
     }
     try {
       final res = await _dio.post('/auth/email/send-otp');
       final data = res.data as Map<String, dynamic>?;
       final cooldown = (data?['cooldown_seconds'] as num?)?.toInt();
-      return (ok: true, error: null, cooldownSeconds: cooldown ?? 60);
+      return (
+        ok: true,
+        error: null,
+        cooldownSeconds: cooldown ?? 60,
+        deliveryStatus: data?['delivery_status']?.toString() ?? 'sent',
+        deliveryProvider: data?['delivery_provider']?.toString(),
+        message: data?['message']?.toString(),
+      );
     } on DioException catch (e) {
-      final detail = e.response?.data is Map<String, dynamic>
-          ? (e.response?.data['detail']?.toString())
-          : null;
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
       final retryAfter = int.tryParse(e.response?.headers.value('retry-after') ?? '');
       return (
         ok: false,
         error: detail ?? 'Unable to send verification code.',
         cooldownSeconds: retryAfter,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
       );
     } catch (e) {
-      return (ok: false, error: e.toString(), cooldownSeconds: null);
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'verification code'),
+        cooldownSeconds: null,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    }
+  }
+
+  Future<
+      ({
+        bool ok,
+        String? error,
+        int? cooldownSeconds,
+        String? deliveryStatus,
+        String? deliveryProvider,
+        String? message,
+      })> sendPhoneOtp(String phoneNumber) async {
+    if (state is! Authenticated) {
+      return (
+        ok: false,
+        error: 'Please sign in first.',
+        cooldownSeconds: null,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    }
+    try {
+      final res = await _dio.post(
+        '/auth/phone/send-otp',
+        data: {'phone_number': phoneNumber.trim()},
+      );
+      final data = res.data as Map<String, dynamic>?;
+      final cooldown = (data?['cooldown_seconds'] as num?)?.toInt();
+      return (
+        ok: true,
+        error: null,
+        cooldownSeconds: cooldown ?? 60,
+        deliveryStatus: data?['delivery_status']?.toString() ?? 'sent',
+        deliveryProvider: data?['delivery_provider']?.toString(),
+        message: data?['message']?.toString(),
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      final retryAfter = int.tryParse(e.response?.headers.value('retry-after') ?? '');
+      return (
+        ok: false,
+        error: detail ?? 'Unable to send SMS verification code.',
+        cooldownSeconds: retryAfter,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'SMS verification'),
+        cooldownSeconds: null,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    }
+  }
+
+  Future<({bool ok, String? error})> verifyPhoneOtp(
+    String phoneNumber,
+    String code,
+  ) async {
+    if (state is! Authenticated) {
+      return (ok: false, error: 'Please sign in first.');
+    }
+    final current = state as Authenticated;
+    try {
+      final res = await _dio.post(
+        '/auth/phone/verify-otp',
+        data: {
+          'phone_number': phoneNumber.trim(),
+          'code': code.trim(),
+        },
+      );
+      final rawUser = res.data as Map<String, dynamic>;
+      final updatedUser = UserModel.fromJson(rawUser);
+      await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
+      if (mounted) {
+        state = Authenticated(user: updatedUser, accessToken: current.accessToken);
+      }
+      return (ok: true, error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (
+        ok: false,
+        error: detail ?? 'SMS verification failed. Please check the code and try again.',
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'phone verification'),
+      );
     }
   }
 
@@ -245,19 +851,28 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
       }
       return (ok: true, error: null);
     } on DioException catch (e) {
-      final detail = e.response?.data is Map<String, dynamic>
-          ? (e.response?.data['detail']?.toString())
-          : null;
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
       return (
         ok: false,
         error: detail ?? 'Verification failed. Please check the code and try again.',
       );
     } catch (e) {
-      return (ok: false, error: e.toString());
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'verification'),
+      );
     }
   }
 
-  Future<({bool ok, String? message, String? error, int? cooldownSeconds})> requestPasswordReset(String email) async {
+  Future<
+      ({
+        bool ok,
+        String? message,
+        String? error,
+        int? cooldownSeconds,
+        String? deliveryStatus,
+        String? deliveryProvider,
+      })> requestPasswordReset(String email) async {
     try {
       final res = await _dio.post(
         '/auth/password-reset/request',
@@ -267,20 +882,34 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
       final msg = data?['message']?.toString() ??
           'If an account exists with this email, a reset code has been sent.';
       final cooldown = (data?['cooldown_seconds'] as num?)?.toInt() ?? 60;
-      return (ok: true, message: msg, error: null, cooldownSeconds: cooldown);
+      return (
+        ok: true,
+        message: msg,
+        error: null,
+        cooldownSeconds: cooldown,
+        deliveryStatus: data?['delivery_status']?.toString(),
+        deliveryProvider: data?['delivery_provider']?.toString(),
+      );
     } on DioException catch (e) {
-      final detail = e.response?.data is Map<String, dynamic>
-          ? (e.response?.data['detail']?.toString())
-          : null;
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
       final retryAfter = int.tryParse(e.response?.headers.value('retry-after') ?? '');
       return (
         ok: false,
         message: null,
         error: detail ?? 'Unable to send password reset code. Please try again.',
         cooldownSeconds: retryAfter,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
       );
     } catch (e) {
-      return (ok: false, message: null, error: e.toString(), cooldownSeconds: null);
+      return (
+        ok: false,
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'password reset'),
+        cooldownSeconds: null,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+      );
     }
   }
 
@@ -300,18 +929,296 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
       );
       final data = res.data as Map<String, dynamic>?;
       final msg = data?['message']?.toString() ?? 'Password has been reset successfully.';
+      if (state is Authenticated) {
+        await _tokenStorage.clearTokens();
+        await _clearUserCaches();
+        if (mounted) {
+          state = const Unauthenticated();
+        }
+      }
       return (ok: true, message: msg, error: null);
     } on DioException catch (e) {
-      final detail = e.response?.data is Map<String, dynamic>
-          ? (e.response?.data['detail']?.toString())
-          : null;
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
       return (
         ok: false,
         message: null,
         error: detail ?? 'Password reset failed. Please check the code and try again.',
       );
     } catch (e) {
-      return (ok: false, message: null, error: e.toString());
+      return (
+        ok: false,
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'password reset'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? message, String? error})> changePassword({
+    required String currentPassword,
+    required String newPassword,
+  }) async {
+    if (state is! Authenticated) {
+      return (ok: false, message: null, error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.post(
+        '/auth/change-password',
+        data: {
+          'current_password': currentPassword,
+          'new_password': newPassword,
+        },
+      );
+      final data = res.data as Map<String, dynamic>?;
+      final msg =
+          data?['message']?.toString() ?? 'Password updated successfully.';
+      // Backend revokes all active tokens on password change.
+      await _tokenStorage.clearTokens();
+      await _clearUserCaches();
+      if (mounted) {
+        state = const Unauthenticated();
+      }
+      return (ok: true, message: msg, error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (
+        ok: false,
+        message: null,
+        error: detail ?? 'Failed to update password. Please verify your current password.',
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'password change'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? error})> updateProfile({
+    String? username,
+    String? avatarUrl,
+  }) async {
+    if (state is! Authenticated) {
+      return (ok: false, error: 'Please sign in first.');
+    }
+    final current = state as Authenticated;
+    final payload = <String, dynamic>{};
+    if (username != null) payload['username'] = username.trim();
+    if (avatarUrl != null) payload['avatar_url'] = avatarUrl.trim();
+    try {
+      final res = await _dio.patch('/auth/me', data: payload);
+      final rawUser = Map<String, dynamic>.from(res.data as Map);
+      final updatedUser = UserModel.fromJson(rawUser);
+      await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
+      if (mounted) {
+        state = Authenticated(user: updatedUser, accessToken: current.accessToken);
+      }
+      return (ok: true, error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, error: detail ?? 'Failed to update profile.');
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'profile update'),
+      );
+    }
+  }
+
+  Future<({bool ok, Map<String, dynamic>? data, String? error})> getTwoFactorStatus() async {
+    if (state is! Authenticated) {
+      return (ok: false, data: null, error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.get('/auth/2fa/status');
+      return (ok: true, data: Map<String, dynamic>.from(res.data as Map), error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, data: null, error: detail ?? 'Failed to load 2FA status.');
+    } catch (e) {
+      return (
+        ok: false,
+        data: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'two-factor status'),
+      );
+    }
+  }
+
+  Future<({bool ok, Map<String, dynamic>? data, String? error})> setupTwoFactor() async {
+    if (state is! Authenticated) {
+      return (ok: false, data: null, error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.post('/auth/2fa/setup');
+      return (ok: true, data: Map<String, dynamic>.from(res.data as Map), error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, data: null, error: detail ?? 'Failed to initialize 2FA setup.');
+    } catch (e) {
+      return (
+        ok: false,
+        data: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'two-factor setup'),
+      );
+    }
+  }
+
+  Future<({bool ok, List<String> recoveryCodes, String? message, String? error})> confirmTwoFactor(
+    String code,
+  ) async {
+    if (state is! Authenticated) {
+      return (ok: false, recoveryCodes: const <String>[], message: null, error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.post('/auth/2fa/confirm', data: {'code': code.trim()});
+      final data = Map<String, dynamic>.from(res.data as Map);
+      final rawCodes = data['recovery_codes'] as List<dynamic>? ?? const [];
+      return (
+        ok: true,
+        recoveryCodes: rawCodes.map((e) => e.toString()).toList(),
+        message: data['message']?.toString(),
+        error: null,
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (
+        ok: false,
+        recoveryCodes: const <String>[],
+        message: null,
+        error: detail ?? 'Invalid 6-digit verification code.',
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        recoveryCodes: const <String>[],
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'two-factor confirmation'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? message, String? error})> disableTwoFactor({
+    required String password,
+    required String code,
+  }) async {
+    if (state is! Authenticated) {
+      return (ok: false, message: null, error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.post(
+        '/auth/2fa/disable',
+        data: {'password': password, 'code': code.trim()},
+      );
+      final data = res.data is Map ? Map<String, dynamic>.from(res.data as Map) : const <String, dynamic>{};
+      return (ok: true, message: data['message']?.toString() ?? 'Two-factor authentication disabled.', error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, message: null, error: detail ?? 'Failed to disable 2FA.');
+    } catch (e) {
+      return (
+        ok: false,
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'two-factor disable'),
+      );
+    }
+  }
+
+  Future<({bool ok, List<String> recoveryCodes, String? error})> regenerateRecoveryCodes() async {
+    if (state is! Authenticated) {
+      return (ok: false, recoveryCodes: const <String>[], error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.post('/auth/2fa/recovery-codes/regenerate');
+      final data = Map<String, dynamic>.from(res.data as Map);
+      final rawCodes = data['recovery_codes'] as List<dynamic>? ?? const [];
+      return (
+        ok: true,
+        recoveryCodes: rawCodes.map((e) => e.toString()).toList(),
+        error: null,
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, recoveryCodes: const <String>[], error: detail ?? 'Failed to regenerate backup codes.');
+    } catch (e) {
+      return (
+        ok: false,
+        recoveryCodes: const <String>[],
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'recovery codes'),
+      );
+    }
+  }
+
+  Future<({bool ok, List<Map<String, dynamic>> devices, String? error})> listTrustedDevices() async {
+    if (state is! Authenticated) {
+      return (ok: false, devices: const <Map<String, dynamic>>[], error: 'Please sign in first.');
+    }
+    try {
+      final token = await _tokenStorage.getTrustedDeviceToken();
+      final res = await _dio.get(
+        '/auth/trusted-devices',
+        options: (token != null && token.isNotEmpty)
+            ? Options(headers: {'X-Device-Token': token})
+            : null,
+      );
+      final data = Map<String, dynamic>.from(res.data as Map);
+      final rawList = data['devices'] as List<dynamic>? ?? const [];
+      return (
+        ok: true,
+        devices: rawList.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(),
+        error: null,
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, devices: const <Map<String, dynamic>>[], error: detail ?? 'Failed to load trusted devices.');
+    } catch (e) {
+      return (
+        ok: false,
+        devices: const <Map<String, dynamic>>[],
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'trusted devices'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? error})> revokeTrustedDevice(int deviceId) async {
+    if (state is! Authenticated) {
+      return (ok: false, error: 'Please sign in first.');
+    }
+    try {
+      await _dio.delete('/auth/trusted-devices/$deviceId');
+      return (ok: true, error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, error: detail ?? 'Failed to revoke trusted device.');
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'revoke device'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? message, String? error})> revokeAllTrustedDevices() async {
+    if (state is! Authenticated) {
+      return (ok: false, message: null, error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.delete('/auth/trusted-devices');
+      await _tokenStorage.clearTrustedDeviceToken();
+      final data = res.data is Map ? Map<String, dynamic>.from(res.data as Map) : const <String, dynamic>{};
+      return (
+        ok: true,
+        message: data['message']?.toString() ?? 'All trusted devices revoked.',
+        error: null,
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, message: null, error: detail ?? 'Failed to revoke trusted devices.');
+    } catch (e) {
+      return (
+        ok: false,
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'revoke devices'),
+      );
     }
   }
 
@@ -341,9 +1248,7 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
       if (e.response?.statusCode == 429) {
         return (available: false, message: 'Too many requests. Please wait a moment.');
       }
-      final detail = e.response?.data is Map<String, dynamic>
-          ? e.response?.data['detail']?.toString()
-          : null;
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
       return (
         available: false,
         message: detail ?? 'Unable to verify username.',
@@ -379,9 +1284,7 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
       if (e.response?.statusCode == 429) {
         return (available: false, message: 'Too many requests. Please wait a moment.');
       }
-      final detail = e.response?.data is Map<String, dynamic>
-          ? e.response?.data['detail']?.toString()
-          : null;
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
       return (
         available: false,
         message: detail ?? 'Unable to verify email.',
@@ -401,6 +1304,167 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     await _tokenStorage.clearTokens();
     await _clearUserCaches();
     state = const Unauthenticated();
+  }
+
+  /// Extracts `(code, state)` from either an OAuth callback URI (`anitrack://oauth/anilist/callback?code=...&state=...`)
+  /// or a raw authorization code paired with the original CSRF [fallbackState].
+  static ({String code, String? state}) parseAniListCallbackInput(
+    String rawInput, {
+    String? fallbackState,
+  }) {
+    final clean = rawInput.trim();
+    final parsed = Uri.tryParse(clean);
+    if (parsed != null &&
+        parsed.hasQuery &&
+        (parsed.queryParameters.containsKey('code') ||
+            parsed.queryParameters.containsKey('error'))) {
+      return (
+        code: (parsed.queryParameters['code'] ?? '').trim(),
+        state: parsed.queryParameters['state']?.trim() ?? fallbackState,
+      );
+    }
+    return (code: clean, state: fallbackState);
+  }
+
+  Future<({bool ok, AniListAuthorizeUrlResult? data, String? error})>
+      fetchAniListAuthorizeUrl({
+    String purpose = 'login',
+    String? redirectUri,
+  }) async {
+    try {
+      final path = purpose == 'login'
+          ? '/auth/anilist/login-url'
+          : '/auth/anilist/authorize-url';
+      final res = await _dio.get(
+        path,
+        queryParameters: {
+          if (purpose != 'login') 'purpose': purpose,
+          if (redirectUri != null && redirectUri.trim().isNotEmpty)
+            'redirect_uri': redirectUri.trim(),
+        },
+      );
+      final data = Map<String, dynamic>.from(res.data as Map);
+      return (
+        ok: true,
+        data: AniListAuthorizeUrlResult(
+          authorizeUrl: data['authorize_url'] as String,
+          state: data['state'] as String,
+          redirectUri: data['redirect_uri'] as String,
+        ),
+        error: null,
+      );
+    } on DioException catch (e) {
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Unable to start AniList OAuth authorization.';
+      return (ok: false, data: null, error: msg);
+    } catch (e) {
+      return (
+        ok: false,
+        data: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'AniList sign in'),
+      );
+    }
+  }
+
+  Future<LoginAttemptResult> completeAniListOAuthCallback({
+    required String code,
+    required String state,
+    String? redirectUri,
+  }) async {
+    this.state = const AuthLoading();
+    try {
+      final trustedToken = await _tokenStorage.getTrustedDeviceToken();
+      final fingerprint = await DeviceFingerprintUtil.getOrComputeFingerprint();
+      final res = await _dio.post(
+        '/auth/anilist/callback',
+        data: {
+          'code': code.trim(),
+          'state': state.trim(),
+          if (redirectUri != null && redirectUri.trim().isNotEmpty)
+            'redirect_uri': redirectUri.trim(),
+          if (trustedToken != null && trustedToken.isNotEmpty)
+            'trusted_device_token': trustedToken,
+          'device_fingerprint': fingerprint,
+        },
+      );
+      final rawData = res.data;
+      if (rawData is! Map) {
+        const msg = 'Unexpected AniList OAuth response.';
+        this.state = const Unauthenticated(error: msg);
+        return const LoginAttemptResult(ok: false, error: msg);
+      }
+      final data = Map<String, dynamic>.from(rawData);
+      final challenge = _parseTwoFactorChallenge(data);
+      if (challenge != null) {
+        this.state = const Unauthenticated();
+        return LoginAttemptResult(ok: false, challenge: challenge);
+      }
+
+      await _completeAuthSession(data);
+      return const LoginAttemptResult(
+        ok: true,
+        deliveryStatus: 'verified',
+        deliveryChannel: 'anilist_oauth',
+      );
+    } on DioException catch (e) {
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'AniList sign-in verification failed.';
+      this.state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg, deliveryStatus: 'failed');
+    } catch (e) {
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'AniList sign in');
+      this.state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg, deliveryStatus: 'failed');
+    }
+  }
+
+  Future<({bool ok, AniListLinkStatus? status, String? error})>
+      linkAniListAccount({
+    required String code,
+    required String state,
+    String? redirectUri,
+  }) async {
+    try {
+      final res = await _dio.post(
+        '/auth/anilist/link',
+        data: {
+          'code': code.trim(),
+          'state': state.trim(),
+          if (redirectUri != null && redirectUri.trim().isNotEmpty)
+            'redirect_uri': redirectUri.trim(),
+        },
+      );
+      final parsed = AniListLinkStatus.fromJson(
+        Map<String, dynamic>.from(res.data as Map),
+      );
+      return (ok: true, status: parsed, error: null);
+    } on DioException catch (e) {
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Unable to link AniList account.';
+      return (ok: false, status: null, error: msg);
+    } catch (e) {
+      return (
+        ok: false,
+        status: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'link AniList'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? error})> unlinkAniListAccount() async {
+    try {
+      await _dio.delete('/auth/anilist/unlink');
+      return (ok: true, error: null);
+    } on DioException catch (e) {
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Unable to disconnect AniList account.';
+      return (ok: false, error: msg);
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'unlink AniList'),
+      );
+    }
   }
 }
 
@@ -428,4 +1492,30 @@ final currentUserProvider = Provider<UserModel?>((ref) {
 
 final isAuthenticatedProvider = Provider<bool>((ref) {
   return ref.watch(authStateProvider) is Authenticated;
+});
+
+final authProvidersCapabilitiesProvider =
+    FutureProvider<AuthProvidersCapabilities>((ref) async {
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/auth/providers');
+  if (res.data is Map) {
+    return AuthProvidersCapabilities.fromJson(
+      Map<String, dynamic>.from(res.data as Map),
+    );
+  }
+  return const AuthProvidersCapabilities();
+});
+
+final anilistLinkStatusProvider =
+    FutureProvider<AniListLinkStatus>((ref) async {
+  final isAuthed = ref.watch(isAuthenticatedProvider);
+  if (!isAuthed) return const AniListLinkStatus(linked: false);
+  final dio = ref.watch(dioProvider);
+  final res = await dio.get('/auth/anilist/status');
+  if (res.data is Map) {
+    return AniListLinkStatus.fromJson(
+      Map<String, dynamic>.from(res.data as Map),
+    );
+  }
+  return const AniListLinkStatus(linked: false);
 });

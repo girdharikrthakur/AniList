@@ -39,6 +39,9 @@ class EditorialCuration(Base, TimestampMixin):
     custom_subtitle: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     custom_banner: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    deleted_by_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
 
 class SystemSetting(Base):

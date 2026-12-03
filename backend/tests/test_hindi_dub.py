@@ -1,3 +1,4 @@
+from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select
@@ -7,10 +8,23 @@ from app.main import app
 from app.models.anime import Anime
 from app.models.character import Character, VoiceActor
 from app.services.hindi_dub_service import HindiDubService
+from app.services.sync.anilist_client import anilist_client
+from app.services.sync.jikan_client import jikan_client
+from app.services.sync.kitsu_client import kitsu_client
+from app.services.sync.imdb_client import imdb_client
 
 
 @pytest.mark.asyncio
-async def test_hindi_dub_enrichment_and_language_priority():
+async def test_hindi_dub_enrichment_and_language_priority(monkeypatch):
+    monkeypatch.setattr(anilist_client, "get_anime_by_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(anilist_client, "search", AsyncMock(return_value=[]))
+    monkeypatch.setattr(anilist_client, "get_relations_and_airing", AsyncMock(return_value={}))
+    monkeypatch.setattr(jikan_client, "get_pictures", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "get_relations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "get_themes", AsyncMock(return_value={"openings": [], "endings": []}))
+    monkeypatch.setattr(kitsu_client, "get_anime_info", AsyncMock(return_value=None))
+    monkeypatch.setattr(kitsu_client, "get_screenshots", AsyncMock(return_value=[]))
+    monkeypatch.setattr(imdb_client, "get_imdb_details", AsyncMock(return_value={}))
     async with async_session_factory() as db_session:
         # 1. Create a sample anime matching Demon Slayer
         anime = Anime(

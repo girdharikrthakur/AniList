@@ -1,21 +1,32 @@
 import 'dart:ui';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/activity_provider.dart';
 import 'package:anitrack/core/providers/data_sync_provider.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
+import 'package:anitrack/core/providers/notifications_provider.dart';
+import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/ambient_glass_background.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/services/app_background_manager.dart';
 import 'package:anitrack/core/theme/theme_provider.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
+import 'package:anitrack/features/search/providers/search_provider.dart';
 import 'package:anitrack/shared/design_system/ani_brand_mark.dart';
+import 'package:anitrack/shared/design_system/ani_nav_card.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
 import 'package:anitrack/shared/widgets/activity_center_sheet.dart';
+import 'package:anitrack/shared/widgets/anime_reminder_bell.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/launch_ad_dialog.dart';
+import 'package:anitrack/shared/widgets/notifications_inbox_sheet.dart';
 
 typedef _NavDestination = ({
   int branchIndex,
@@ -24,12 +35,33 @@ typedef _NavDestination = ({
   String tooltip,
 });
 
-class MainShell extends ConsumerStatefulWidget {
+class MainShellBranchScope extends StatelessWidget {
   final StatefulNavigationShell navigationShell;
+
+  const MainShellBranchScope({
+    super.key,
+    required this.navigationShell,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AniShellBranchTransition(
+      activeIndex: navigationShell.currentIndex,
+      child: navigationShell,
+    );
+  }
+}
+
+class MainShell extends ConsumerStatefulWidget {
+  final Widget shellChild;
+  final String currentPath;
+  final GlobalKey<NavigatorState> shellNavigatorKey;
 
   const MainShell({
     super.key,
-    required this.navigationShell,
+    required this.shellChild,
+    required this.currentPath,
+    required this.shellNavigatorKey,
   });
 
   @override
@@ -38,6 +70,7 @@ class MainShell extends ConsumerStatefulWidget {
 
 class _MainShellState extends ConsumerState<MainShell> {
   bool _isCollapsed = false;
+  int _lastBranchIndex = 0;
   DateTime? _lastBackPressAt;
   bool _showScrollToTop = false;
   ScrollPosition? _activeScrollPosition;
@@ -45,9 +78,55 @@ class _MainShellState extends ConsumerState<MainShell> {
   @override
   void initState() {
     super.initState();
+    _syncLastBranchFromPath(widget.currentPath);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       LaunchAdDialog.checkAndShow(context, ref);
     });
+  }
+
+  @override
+  void didUpdateWidget(covariant MainShell oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.currentPath != widget.currentPath) {
+      _syncLastBranchFromPath(widget.currentPath);
+      if (_showScrollToTop) {
+        _showScrollToTop = false;
+      }
+      _activeScrollPosition = null;
+    }
+  }
+
+  int? _branchIndexForPath(String path) {
+    if (path == AppRoutes.discover) return 0;
+    if (path == AppRoutes.feed) return 1;
+    if (path == AppRoutes.social) return 2;
+    if (path == AppRoutes.search) return 3;
+    if (path == AppRoutes.watchlist) return 4;
+    if (path == AppRoutes.profile) return 5;
+    if (path == AppRoutes.adminDashboard) return 6;
+    return null;
+  }
+
+  String _routeForBranchIndex(int index) {
+    return switch (index) {
+      0 => AppRoutes.discover,
+      1 => AppRoutes.feed,
+      2 => AppRoutes.social,
+      3 => AppRoutes.search,
+      4 => AppRoutes.watchlist,
+      5 => AppRoutes.profile,
+      6 => AppRoutes.adminDashboard,
+      _ => AppRoutes.discover,
+    };
+  }
+
+  void _syncLastBranchFromPath(String path) {
+    final idx = _branchIndexForPath(path);
+    if (idx != null && idx != 6) {
+      _lastBranchIndex = idx;
+    } else if (path.startsWith('/settings')) {
+      _lastBranchIndex = 5;
+    }
   }
 
   void _onTap(int index) {
@@ -55,19 +134,24 @@ class _MainShellState extends ConsumerState<MainShell> {
       setState(() => _showScrollToTop = false);
     }
     _activeScrollPosition = null;
-    widget.navigationShell.goBranch(
-      index,
-      initialLocation: index == widget.navigationShell.currentIndex,
-    );
+    if (index != 6) {
+      _lastBranchIndex = index;
+    }
+    context.go(_routeForBranchIndex(index));
     ref.read(dataSyncProvider.notifier).checkAndSync(
           reason: 'navigation_tab_switch',
-          minInterval: const Duration(seconds: 5),
+          minInterval: const Duration(seconds: 30),
         );
   }
 
   void _handlePopInvoked(bool didPop, Object? result) {
     if (didPop) return;
-    if (widget.navigationShell.currentIndex != 0) {
+    final shellNav = widget.shellNavigatorKey.currentState;
+    if (shellNav != null && shellNav.canPop()) {
+      shellNav.pop();
+      return;
+    }
+    if (_lastBranchIndex != 0) {
       _onTap(0);
       return;
     }
@@ -77,10 +161,9 @@ class _MainShellState extends ConsumerState<MainShell> {
       _lastBackPressAt = now;
       InAppNotification.info(
         context,
-        'AniTrack is running in the background',
+        context.l10n.pressBackAgainToExit,
         duration: const Duration(seconds: 2),
       );
-      AppBackgroundManager.moveToBackground();
       return;
     }
     AppBackgroundManager.moveToBackground();
@@ -124,10 +207,7 @@ class _MainShellState extends ConsumerState<MainShell> {
       onNotification: _handleScrollNotification,
       child: Stack(
         children: [
-          AniShellBranchTransition(
-            activeIndex: widget.navigationShell.currentIndex,
-            child: widget.navigationShell,
-          ),
+          widget.shellChild,
           Positioned(
             top: 10 + screen.topBarInset,
             right: 14 + screen.rightCutoutInset,
@@ -146,7 +226,7 @@ class _MainShellState extends ConsumerState<MainShell> {
                   opacity: showFab ? 1.0 : 0.0,
                   duration: const Duration(milliseconds: 160),
                   child: Tooltip(
-                    message: 'Back to top',
+                    message: context.l10n.backToTop,
                     child: FloatingActionButton.small(
                       heroTag: 'anitrack_scroll_to_top',
                       elevation: 3,
@@ -165,136 +245,233 @@ class _MainShellState extends ConsumerState<MainShell> {
     );
   }
 
-  List<_NavDestination> _getDestinations(FeatureFlagsState flags) {
+  List<_NavDestination> _getDestinations(
+    BuildContext context,
+    FeatureFlagsState flags, {
+    bool includeAdmin = false,
+  }) {
+    final l10n = context.l10n;
     return [
       (
         branchIndex: 0,
-        title: 'Discover',
+        title: l10n.navDiscover,
         icon: Symbols.explore,
-        tooltip: 'Discover & Trending',
+        tooltip: l10n.navDiscoverTooltip,
       ),
       if (flags.isFeedEnabled)
         (
           branchIndex: 1,
-          title: 'Feed',
+          title: l10n.navFeed,
           icon: Symbols.newspaper,
-          tooltip: 'Anime News & Official Feed',
+          tooltip: l10n.navFeedTooltip,
         ),
       if (flags.isSocialEnabled)
         (
           branchIndex: 2,
-          title: 'Social',
+          title: l10n.navSocial,
           icon: Symbols.forum,
-          tooltip: 'Community Lounge & Rich Posts',
+          tooltip: l10n.navSocialTooltip,
         ),
       (
         branchIndex: 3,
-        title: 'Search',
+        title: l10n.navSearch,
         icon: Symbols.travel_explore,
-        tooltip: 'Search Anime Universe',
+        tooltip: l10n.navSearchTooltip,
       ),
       (
         branchIndex: 4,
-        title: 'My List',
+        title: l10n.navMyList,
         icon: Symbols.video_library,
-        tooltip: 'My Anime Watchlist',
+        tooltip: l10n.navMyListTooltip,
       ),
       (
         branchIndex: 5,
-        title: 'Profile',
-        icon: Symbols.sentiment_very_satisfied,
-        tooltip: 'Profile & Settings',
+        title: l10n.navSettings,
+        icon: Symbols.settings,
+        tooltip: l10n.navSettingsTooltip,
       ),
+      if (includeAdmin)
+        (
+          branchIndex: 6,
+          title: l10n.systemAdminDashboard,
+          icon: Symbols.admin_panel_settings,
+          tooltip: l10n.systemAdminDashboardSub,
+        ),
     ];
+  }
+
+  void _focusSearchFromShortcut() {
+    _onTap(3);
+    ref.read(searchFocusRequestProvider.notifier).state++;
+  }
+
+  void _switchVisibleTabShortcut(List<_NavDestination> destinations, int slot) {
+    if (slot >= 0 && slot < destinations.length) {
+      _onTap(destinations[slot].branchIndex);
+    }
+  }
+
+  bool _isEditableFocused() {
+    final focusCtx = FocusManager.instance.primaryFocus?.context;
+    if (focusCtx == null) return false;
+    return focusCtx.widget is EditableText ||
+        focusCtx.findAncestorWidgetOfExactType<EditableText>() != null;
   }
 
   @override
   Widget build(BuildContext context) {
     final flags = ref.watch(featureFlagsProvider);
-    final destinations = _getDestinations(flags);
-    final currentBranch = widget.navigationShell.currentIndex;
-    final selectedVisibleIndex = destinations.indexWhere((d) => d.branchIndex == currentBranch);
+    final isAdmin = ref.watch(
+      currentUserProvider.select((u) => u?.isAdmin == true),
+    );
+    final destinations = _getDestinations(
+      context,
+      flags,
+      includeAdmin: isAdmin,
+    );
+    final mobileDestinations = _getDestinations(context, flags);
+    final rootBranch = _branchIndexForPath(widget.currentPath);
+    final isRootTabRoute = rootBranch != null;
+    final currentBranch = rootBranch ??
+        (widget.currentPath.startsWith('/settings') ? 5 : _lastBranchIndex);
+    final selectedVisibleIndex =
+        destinations.indexWhere((d) => d.branchIndex == currentBranch);
+    final mobileSelectedVisibleIndex =
+        mobileDestinations.indexWhere((d) => d.branchIndex == currentBranch);
 
     if (selectedVisibleIndex < 0 && (currentBranch == 1 || currentBranch == 2)) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) {
-          widget.navigationShell.goBranch(0);
+          context.go(AppRoutes.discover);
         }
       });
     }
 
     final safeSelectedIndex = selectedVisibleIndex >= 0 ? selectedVisibleIndex : 0;
-    final screen = ScreenContext.of(context);
+    final safeMobileSelectedIndex =
+        mobileSelectedVisibleIndex >= 0 ? mobileSelectedVisibleIndex : 0;
+    final viewportWidth = MediaQuery.sizeOf(context).width;
+    final discoverAccentUrl =
+        currentBranch == 0 && isRootTabRoute ? ref.watch(ambientDiscoverImageUrlProvider) : null;
+    final watchlistAccent =
+        currentBranch == 4 && isRootTabRoute ? ref.watch(ambientWatchlistTintProvider) : null;
 
     final Widget shellBody;
-    if (screen.isDesktop) {
-      shellBody = _buildDesktopLayout(context, destinations, safeSelectedIndex);
-    } else if (screen.isTablet) {
+    if (viewportWidth >= AppBreakpoints.compactDesktop) {
+      shellBody = _buildDesktopLayout(
+        context,
+        destinations,
+        safeSelectedIndex,
+        isNarrowDesktop: viewportWidth < AppBreakpoints.desktop,
+      );
+    } else if (viewportWidth >= AppBreakpoints.mobile) {
       shellBody = _buildTabletLayout(context, destinations, safeSelectedIndex);
     } else {
-      shellBody = _buildMobileLayout(context, destinations, safeSelectedIndex);
+      shellBody = _buildMobileLayout(
+        context,
+        mobileDestinations,
+        safeMobileSelectedIndex,
+        showBottomNav: isRootTabRoute && widget.currentPath != AppRoutes.adminDashboard,
+      );
     }
 
-    return PopScope(
-      canPop: false,
-      onPopInvokedWithResult: _handlePopInvoked,
-      child: shellBody,
+    return CallbackShortcuts(
+      bindings: <ShortcutActivator, VoidCallback>{
+        const SingleActivator(LogicalKeyboardKey.keyK, control: true):
+            _focusSearchFromShortcut,
+        const SingleActivator(LogicalKeyboardKey.keyK, meta: true):
+            _focusSearchFromShortcut,
+        const SingleActivator(LogicalKeyboardKey.slash): () {
+          if (!_isEditableFocused()) {
+            _focusSearchFromShortcut();
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.escape): () {
+          if (_isEditableFocused()) {
+            FocusManager.instance.primaryFocus?.unfocus();
+          }
+        },
+        const SingleActivator(LogicalKeyboardKey.digit1, control: true): () =>
+            _switchVisibleTabShortcut(destinations, 0),
+        const SingleActivator(LogicalKeyboardKey.digit2, control: true): () =>
+            _switchVisibleTabShortcut(destinations, 1),
+        const SingleActivator(LogicalKeyboardKey.digit3, control: true): () =>
+            _switchVisibleTabShortcut(destinations, 2),
+        const SingleActivator(LogicalKeyboardKey.digit4, control: true): () =>
+            _switchVisibleTabShortcut(destinations, 3),
+      },
+      child: PopScope(
+        canPop: false,
+        onPopInvokedWithResult: _handlePopInvoked,
+        child: AmbientGlassSurface(
+          accentImageUrl: discoverAccentUrl,
+          primaryAccent: watchlistAccent,
+          child: shellBody,
+        ),
+      ),
     );
   }
 
   Widget _buildDesktopLayout(
     BuildContext context,
     List<_NavDestination> destinations,
-    int selectedIndex,
-  ) {
+    int selectedIndex, {
+    bool isNarrowDesktop = false,
+  }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final themeMode = ref.watch(themeModeProvider);
-    final hasActiveTasks = ref.watch(hasActiveTasksProvider);
 
-    final sidebarWidth = _isCollapsed ? 68.0 : 200.0;
-
+    final isAutoCollapsed = _isCollapsed || isNarrowDesktop;
+    final sidebarWidth = isAutoCollapsed ? 72.0 : 218.0;
     final isDark = theme.brightness == Brightness.dark;
+    final glassEnabled = AppSurfaces.isGlassEnabled(context);
 
     return Scaffold(
       body: Row(
         children: [
-          AnimatedContainer(
-            duration: const Duration(milliseconds: 220),
-            curve: Curves.easeInOutCubic,
-            width: sidebarWidth,
-            decoration: BoxDecoration(
-              boxShadow: AppShadows.elevation1(context),
-            ),
+          RepaintBoundary(
             child: ClipRect(
               child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                child: Container(
+                enabled: glassEnabled,
+                filter: ImageFilter.blur(
+                  sigmaX: AppSurfaces.overlayBlurSigma,
+                  sigmaY: AppSurfaces.overlayBlurSigma,
+                ),
+                child: AnimatedContainer(
+                  duration: const Duration(milliseconds: 220),
+                  curve: Curves.easeInOutCubic,
+                  width: sidebarWidth,
                   decoration: BoxDecoration(
                     color: isDark
-                        ? colorScheme.surfaceContainerLow.withValues(alpha: 0.90)
-                        : colorScheme.surface.withValues(alpha: 0.92),
+                        ? colorScheme.surfaceContainerLowest.withValues(
+                            alpha: glassEnabled ? 0.72 : 1.0,
+                          )
+                        : colorScheme.surfaceContainerLow.withValues(
+                            alpha: glassEnabled ? 0.88 : 1.0,
+                          ),
                     border: Border(
                       right: BorderSide(
-                        color: isDark
-                            ? Colors.white.withValues(alpha: 0.08)
-                            : Colors.black.withValues(alpha: 0.07),
+                        color: colorScheme.outlineVariant.withValues(
+                          alpha: isDark ? 0.22 : 0.28,
+                        ),
                         width: 1,
                       ),
                     ),
                   ),
                   child: LayoutBuilder(
                     builder: (context, constraints) {
-                      final effectiveCollapsed = _isCollapsed || constraints.maxWidth < 145;
+                      final effectiveCollapsed =
+                          _isCollapsed || isNarrowDesktop || constraints.maxWidth < 185;
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           // Header / Branding
                           Padding(
                             padding: EdgeInsets.fromLTRB(
-                              effectiveCollapsed ? 14 : 16,
+                              effectiveCollapsed ? 10 : 14,
                               16,
-                              effectiveCollapsed ? 14 : 10,
+                              effectiveCollapsed ? 10 : 10,
                               14,
                             ),
                             child: Row(
@@ -302,36 +479,44 @@ class _MainShellState extends ConsumerState<MainShell> {
                                   ? MainAxisAlignment.center
                                   : MainAxisAlignment.spaceBetween,
                               children: [
-                                Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const AniBrandMark(iconSize: 18, padding: 7),
-                                    if (!effectiveCollapsed) ...[
-                                      const SizedBox(width: 10),
-                                      Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Text(
-                                            AppConstants.appName,
-                                            style: theme.textTheme.titleMedium?.copyWith(
-                                              fontWeight: FontWeight.w800,
-                                              letterSpacing: -0.3,
-                                            ),
+                                Flexible(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      const AniBrandMark(iconSize: 42, padding: 0),
+                                      if (!effectiveCollapsed) ...[
+                                        const SizedBox(width: 9),
+                                        Flexible(
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              Text(
+                                                AppConstants.appName,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: theme.textTheme.titleMedium?.copyWith(
+                                                  fontWeight: FontWeight.w800,
+                                                  letterSpacing: -0.3,
+                                                ),
+                                              ),
+                                              Text(
+                                                context.l10n.navAppSubtitle,
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: TextStyle(
+                                                  fontSize: 8.5,
+                                                  fontWeight: FontWeight.w700,
+                                                  letterSpacing: 1.0,
+                                                  color: colorScheme.primary,
+                                                ),
+                                              ),
+                                            ],
                                           ),
-                                          Text(
-                                            'ANIME TRACKER',
-                                            style: TextStyle(
-                                              fontSize: 8.5,
-                                              fontWeight: FontWeight.w700,
-                                              letterSpacing: 1.2,
-                                              color: colorScheme.primary,
-                                            ),
-                                          ),
-                                        ],
-                                      ),
+                                        ),
+                                      ],
                                     ],
-                                  ],
+                                  ),
                                 ),
                                 if (!effectiveCollapsed)
                                   IconButton(
@@ -342,21 +527,25 @@ class _MainShellState extends ConsumerState<MainShell> {
                                       Symbols.menu_open,
                                       color: colorScheme.onSurfaceVariant,
                                     ),
-                                    tooltip: 'Collapse sidebar',
+                                    tooltip: context.l10n.collapseSidebar,
                                     onPressed: () => setState(() => _isCollapsed = true),
                                   ),
                               ],
                             ),
                           ),
 
-                          const Divider(height: 1, thickness: 1),
-                          const SizedBox(height: 6),
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: colorScheme.outlineVariant.withValues(alpha: 0.16),
+                          ),
 
                           // Navigation Items
                           Expanded(
-                            child: ListView.builder(
-                              padding: EdgeInsets.zero,
+                            child: ListView.separated(
+                              padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
                               itemCount: destinations.length,
+                              separatorBuilder: (_, _) => const SizedBox(height: 8),
                               itemBuilder: (context, index) {
                                 final item = destinations[index];
                                 final isSelected = index == selectedIndex;
@@ -374,32 +563,29 @@ class _MainShellState extends ConsumerState<MainShell> {
                             ),
                           ),
 
-                          // Footer Utilities (Theme Toggle & Collapse Control)
-                          const Divider(height: 1, thickness: 1),
+                          // Footer Utilities (Notifications, Theme Toggle & Collapse Control)
+                          Divider(
+                            height: 1,
+                            thickness: 1,
+                            color: colorScheme.outlineVariant.withValues(alpha: 0.16),
+                          ),
                           Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
                             child: Column(
                               children: [
-                                _buildSidebarUtilityButton(
+                                _buildSidebarNotificationButton(
                                   context,
-                                  icon: hasActiveTasks
-                                      ? Symbols.sync
-                                      : Symbols.cloud_sync,
-                                  title: hasActiveTasks ? 'Syncing...' : 'Activity Center',
-                                  tooltip: 'Background Activity Center',
                                   isCollapsed: effectiveCollapsed,
-                                  onTap: () => ActivityCenterSheet.show(context),
                                 ),
-                                const SizedBox(height: 4),
                                 _buildSidebarUtilityButton(
                                   context,
                                   icon: themeMode == ThemeMode.light
                                       ? Symbols.light_mode
                                       : Symbols.dark_mode,
                                   title: themeMode == ThemeMode.light
-                                      ? 'Light Theme'
-                                      : 'Dark Theme',
-                                  tooltip: 'Switch appearance',
+                                      ? context.l10n.lightTheme
+                                      : context.l10n.darkTheme,
+                                  tooltip: context.l10n.switchAppearance,
                                   isCollapsed: effectiveCollapsed,
                                   onTap: () {
                                     final next = themeMode == ThemeMode.light
@@ -409,16 +595,16 @@ class _MainShellState extends ConsumerState<MainShell> {
                                   },
                                 ),
 
-                                if (effectiveCollapsed && _isCollapsed) ...[
-                                  const SizedBox(height: 4),
-                                  IconButton(
+                                if (effectiveCollapsed && _isCollapsed && !isNarrowDesktop) ...[
+                                  const SizedBox(height: 8),
+                                  AniNavCard(
+                                    icon: Symbols.chevron_right,
+                                    title: context.l10n.expandSidebar,
+                                    tooltip: context.l10n.expandSidebar,
+                                    isCollapsed: true,
+                                    height: 38,
                                     iconSize: 18,
-                                    icon: Icon(
-                                      Symbols.chevron_right,
-                                      color: colorScheme.onSurfaceVariant,
-                                    ),
-                                    tooltip: 'Expand sidebar',
-                                    onPressed: () => setState(() => _isCollapsed = false),
+                                    onTap: () => setState(() => _isCollapsed = false),
                                   ),
                                 ],
                               ],
@@ -429,12 +615,14 @@ class _MainShellState extends ConsumerState<MainShell> {
                     },
                   ),
                 ),
-        ),
-      ),
-    ),
-    Expanded(
-      child: _buildShellContent(context),
-    ),
+              ),
+            ),
+          ),
+          Expanded(
+            child: RepaintBoundary(
+              child: _buildShellContent(context),
+            ),
+          ),
         ],
       ),
     );
@@ -449,88 +637,43 @@ class _MainShellState extends ConsumerState<MainShell> {
     required bool isCollapsed,
     required VoidCallback onTap,
   }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    return AniNavCard(
+      icon: icon,
+      title: title,
+      tooltip: tooltip,
+      isSelected: isSelected,
+      isCollapsed: isCollapsed,
+      height: 42,
+      iconSize: 19,
+      fontSize: 13,
+      onTap: onTap,
+    );
+  }
 
-    Widget buttonContent = Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(9),
-        hoverColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        child: AnimatedContainer(
-          duration: AppMotion.tabDuration,
-          curve: AppMotion.enterCurve,
-          height: 40,
-          margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 2.5),
-          padding: EdgeInsets.symmetric(
-            horizontal: isCollapsed ? 0 : 10,
-          ),
-          decoration: BoxDecoration(
-            color: isSelected
-                ? colorScheme.primary.withValues(alpha: 0.16)
-                : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(
-              color: isSelected
-                  ? colorScheme.primary.withValues(alpha: 0.4)
-                  : Colors.transparent,
-              width: 1,
-            ),
-          ),
-          child: Row(
-            mainAxisAlignment:
-                isCollapsed ? MainAxisAlignment.center : MainAxisAlignment.start,
-            children: [
-              if (!isCollapsed)
-                AnimatedContainer(
-                  duration: AppMotion.tabDuration,
-                  curve: AppMotion.enterCurve,
-                  width: isSelected ? 3.5 : 0,
-                  height: isSelected ? 16 : 0,
-                  margin: EdgeInsets.only(right: isSelected ? 8 : 0),
-                  decoration: BoxDecoration(
-                    color: colorScheme.primary,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              Icon(
-                icon,
-                size: 20,
-                fill: isSelected ? 1 : 0,
-                color: isSelected ? colorScheme.primary : colorScheme.onSurfaceVariant,
-              ),
-              if (!isCollapsed) ...[
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(
-                      color: isSelected
-                          ? colorScheme.primary
-                          : colorScheme.onSurface,
-                      fontWeight: isSelected ? FontWeight.w700 : FontWeight.w500,
-                      fontSize: 13.5,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
+  Widget _buildSidebarNotificationButton(
+    BuildContext context, {
+    required bool isCollapsed,
+  }) {
+    final enabled = ref.watch(
+      featureFlagsProvider.select((f) => f.isNotificationsEnabled),
+    );
+    if (!enabled) return const SizedBox.shrink();
+    final unread = ref.watch(
+      notificationsProvider.select((s) => s.unreadCount),
+    );
+    final label = unread > 0 ? 'Notifications ($unread)' : 'Notifications';
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 8),
+      child: _buildSidebarUtilityButton(
+        context,
+        icon: unread > 0 ? Symbols.notifications_active : Symbols.notifications,
+        title: label,
+        tooltip: label,
+        isCollapsed: isCollapsed,
+        badgeCount: unread,
+        onTap: () => NotificationsInboxSheet.show(context),
       ),
     );
-
-    if (isCollapsed) {
-      return Tooltip(
-        message: tooltip,
-        waitDuration: const Duration(milliseconds: 250),
-        child: buttonContent,
-      );
-    }
-    return buttonContent;
   }
 
   Widget _buildSidebarUtilityButton(
@@ -539,56 +682,20 @@ class _MainShellState extends ConsumerState<MainShell> {
     required String title,
     required String tooltip,
     required bool isCollapsed,
+    int badgeCount = 0,
     required VoidCallback onTap,
   }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    Widget button = Material(
-      color: Colors.transparent,
-      child: InkWell(
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(8),
-        hoverColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-        child: Container(
-          height: 36,
-          padding: EdgeInsets.symmetric(horizontal: isCollapsed ? 0 : 8),
-          child: Row(
-            mainAxisAlignment:
-                isCollapsed ? MainAxisAlignment.center : MainAxisAlignment.start,
-            children: [
-              Icon(
-                icon,
-                size: 18,
-                color: colorScheme.onSurfaceVariant,
-              ),
-              if (!isCollapsed) ...[
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    title,
-                    style: theme.textTheme.bodySmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
+    return AniNavCard(
+      icon: icon,
+      title: title,
+      tooltip: tooltip,
+      isCollapsed: isCollapsed,
+      height: 38,
+      iconSize: 18,
+      fontSize: 12.5,
+      badgeCount: badgeCount,
+      onTap: onTap,
     );
-
-    if (isCollapsed) {
-      return Tooltip(
-        message: tooltip,
-        waitDuration: const Duration(milliseconds: 250),
-        child: button,
-      );
-    }
-    return button;
   }
 
   Widget _buildTabletLayout(
@@ -617,30 +724,37 @@ class _MainShellState extends ConsumerState<MainShell> {
                   alignment: Alignment.bottomCenter,
                   child: Padding(
                     padding: EdgeInsets.only(bottom: screen.isShortViewport ? 4 : 12),
-                    child: Tooltip(
-                      message: 'Switch appearance',
-                      child: IconButton(
-                        icon: Icon(
-                          themeMode == ThemeMode.light
-                              ? Symbols.light_mode
-                              : Symbols.dark_mode,
-                          size: 20,
-                          color: colorScheme.onSurfaceVariant,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const NotificationInboxBellButton(size: 20),
+                        const SizedBox(height: 4),
+                        Tooltip(
+                          message: 'Switch appearance',
+                          child: IconButton(
+                            icon: Icon(
+                              themeMode == ThemeMode.light
+                                  ? Symbols.light_mode
+                                  : Symbols.dark_mode,
+                              size: 20,
+                              color: colorScheme.onSurfaceVariant,
+                            ),
+                            onPressed: () {
+                              final next = themeMode == ThemeMode.light
+                                  ? ThemeMode.dark
+                                  : ThemeMode.light;
+                              ref.read(themeModeProvider.notifier).setThemeMode(next);
+                            },
+                          ),
                         ),
-                        onPressed: () {
-                          final next = themeMode == ThemeMode.light
-                              ? ThemeMode.dark
-                              : ThemeMode.light;
-                          ref.read(themeModeProvider.notifier).setThemeMode(next);
-                        },
-                      ),
+                      ],
                     ),
                   ),
                 ),
               ),
               leading: Padding(
                 padding: EdgeInsets.symmetric(vertical: screen.isShortViewport ? 4 : 12),
-                child: const AniBrandMark(iconSize: 20, padding: 8),
+                child: const AniBrandMark(iconSize: 38, padding: 0),
               ),
               destinations: destinations
                   .map(
@@ -655,7 +769,9 @@ class _MainShellState extends ConsumerState<MainShell> {
           ),
           const VerticalDivider(thickness: 1, width: 1),
           Expanded(
-            child: _buildShellContent(context),
+            child: RepaintBoundary(
+              child: _buildShellContent(context),
+            ),
           ),
         ],
       ),
@@ -665,20 +781,24 @@ class _MainShellState extends ConsumerState<MainShell> {
   Widget _buildMobileLayout(
     BuildContext context,
     List<_NavDestination> destinations,
-    int selectedIndex,
-  ) {
+    int selectedIndex, {
+    bool showBottomNav = true,
+  }) {
     final theme = Theme.of(context);
-    final isDark = theme.brightness == Brightness.dark;
     final screen = ScreenContext.of(context);
     final navHeight = screen.isShortViewport ? 52.0 : 58.0;
 
     return Scaffold(
       body: _buildShellContent(context),
-      bottomNavigationBar: screen.isKeyboardVisible
+      bottomNavigationBar: (!showBottomNav || screen.isKeyboardVisible)
           ? null
           : ClipRect(
               child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+                enabled: AppSurfaces.isGlassEnabled(context),
+                filter: ImageFilter.blur(
+                  sigmaX: AppSurfaces.overlayBlurSigma,
+                  sigmaY: AppSurfaces.overlayBlurSigma,
+                ),
                 child: NavigationBarTheme(
                   data: theme.navigationBarTheme.copyWith(height: navHeight),
                   child: NavigationBar(
@@ -686,9 +806,10 @@ class _MainShellState extends ConsumerState<MainShell> {
                     labelBehavior: screen.isCompactMobile
                         ? NavigationDestinationLabelBehavior.onlyShowSelected
                         : NavigationDestinationLabelBehavior.alwaysShow,
-                    backgroundColor: isDark
-                        ? theme.colorScheme.surfaceContainerLow.withValues(alpha: 0.90)
-                        : theme.colorScheme.surface.withValues(alpha: 0.92),
+                    backgroundColor: AppSurfaces.cardFill(
+                      context,
+                      tier: GlassSurfaceTier.overlay,
+                    ),
                     elevation: 0,
                     selectedIndex: selectedIndex,
                     onDestinationSelected: (visibleIdx) => _onTap(destinations[visibleIdx].branchIndex),
@@ -761,14 +882,17 @@ class _ActivityStatusPill extends ConsumerWidget {
                     SizedBox(
                       width: 12,
                       height: 12,
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        color: colorScheme.primary,
+                      child: TickerMode(
+                        enabled: hasActive,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colorScheme.primary,
+                        ),
                       ),
                     ),
                     const SizedBox(width: 8),
                     Text(
-                      latestTask?.title ?? 'Background Activity...',
+                      latestTask?.title ?? context.l10n.backgroundActivity,
                       style: TextStyle(
                         fontSize: 11.5,
                         fontWeight: FontWeight.w600,

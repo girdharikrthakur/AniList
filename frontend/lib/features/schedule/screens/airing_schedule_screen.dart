@@ -3,14 +3,20 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
+import 'package:anitrack/core/l10n/anime_l10n_mapper.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/l10n/generated/app_localizations.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/schedule/models/airing_schedule_model.dart';
 import 'package:anitrack/features/schedule/providers/schedule_provider.dart';
+import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/anime_reminder_bell.dart';
 import 'package:anitrack/shared/widgets/empty_state.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
@@ -25,82 +31,90 @@ class AiringScheduleScreen extends ConsumerStatefulWidget {
 
 class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
   Timer? _ticker;
+  late final AppLifecycleListener _lifecycleListener;
 
-  static const _weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
-  static const _months = [
-    'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
-    'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'
-  ];
-
-  String _formatDayLabel(DateTime dt) => _weekdays[dt.weekday - 1];
-  String _formatDateShort(DateTime dt) => '${_months[dt.month - 1]} ${dt.day}';
-  String _formatTime(DateTime dt) {
-    final hour = dt.hour == 0 ? 12 : (dt.hour > 12 ? dt.hour - 12 : dt.hour);
-    final period = dt.hour >= 12 ? 'PM' : 'AM';
-    final minute = dt.minute.toString().padLeft(2, '0');
-    return '$hour:$minute $period';
-  }
+  String _formatDayLabel(DateTime dt, String localeName) => DateFormat.E(localeName).format(dt);
+  String _formatDateShort(DateTime dt, String localeName) => DateFormat.MMMd(localeName).format(dt);
+  String _formatTime(DateTime dt, String localeName) => DateFormat.jm(localeName).format(dt);
 
   @override
   void initState() {
     super.initState();
-    // Periodic refresh every 30 seconds for live countdowns
-    _ticker = Timer.periodic(const Duration(seconds: 30), (_) {
+    _startTicker();
+    _lifecycleListener = AppLifecycleListener(
+      onResume: () {
+        if (!mounted) return;
+        setState(() {});
+        _startTicker();
+      },
+      onInactive: _stopTicker,
+      onPause: _stopTicker,
+      onHide: _stopTicker,
+    );
+  }
+
+  void _startTicker() {
+    _ticker ??= Timer.periodic(const Duration(seconds: 30), (_) {
       if (mounted) setState(() {});
     });
   }
 
+  void _stopTicker() {
+    _ticker?.cancel();
+    _ticker = null;
+  }
+
   @override
   void dispose() {
-    _ticker?.cancel();
+    _lifecycleListener.dispose();
+    _stopTicker();
     super.dispose();
   }
 
-  String _formatCountdown(DateTime airTime) {
+  String _formatCountdown(AppLocalizations l10n, DateTime airTime) {
     final now = DateTime.now();
     final diff = airTime.difference(now);
 
     if (diff.isNegative) {
       final past = now.difference(airTime);
       if (past.inMinutes < 60) {
-        return 'Aired ${past.inMinutes}m ago';
+        return l10n.scheduleAiredMinutesAgo(past.inMinutes);
       } else if (past.inHours < 24) {
-        return 'Aired ${past.inHours}h ${past.inMinutes % 60}m ago';
+        return l10n.scheduleAiredHoursAgo(past.inHours, past.inMinutes % 60);
       } else {
-        return 'Aired';
+        return l10n.scheduleAired;
       }
     } else {
       if (diff.inDays > 0) {
-        return 'In ${diff.inDays}d ${diff.inHours % 24}h';
+        return l10n.scheduleInDaysHours(diff.inDays, diff.inHours % 24);
       } else if (diff.inHours > 0) {
-        return 'In ${diff.inHours}h ${diff.inMinutes % 60}m';
+        return l10n.scheduleInHoursMinutes(diff.inHours, diff.inMinutes % 60);
       } else if (diff.inMinutes > 0) {
-        return 'In ${diff.inMinutes}m';
+        return l10n.scheduleInMinutes(diff.inMinutes);
       } else {
-        return 'Airing now!';
+        return l10n.scheduleAiringNow;
       }
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final selectedOffset = ref.watch(selectedDayOffsetProvider);
     final scheduleAsync = ref.watch(airingScheduleProvider(selectedOffset));
 
     return Scaffold(
-      backgroundColor: colorScheme.surface,
+      backgroundColor: theme.scaffoldBackgroundColor,
       appBar: AppBar(
         titleSpacing: 0,
-        backgroundColor: colorScheme.surface.withValues(alpha: 0.95),
-        surfaceTintColor: Colors.transparent,
         leading: IconButton(
           icon: const Icon(Symbols.arrow_back),
-          tooltip: 'Back',
+          tooltip: l10n.back,
           onPressed: () {
-            if (Navigator.of(context).canPop()) {
-              Navigator.of(context).pop();
+            if (context.canPop()) {
+              context.pop();
             } else {
               context.go(AppRoutes.discover);
             }
@@ -124,7 +138,7 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Text(
-                    'Airing Calendar',
+                    l10n.scheduleAiringCalendar,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.titleMedium?.copyWith(
@@ -132,7 +146,7 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                     ),
                   ),
                   Text(
-                    'Simulcast schedule & live episode countdowns',
+                    l10n.scheduleSubtitle,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: theme.textTheme.bodySmall?.copyWith(
@@ -146,9 +160,10 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
           ],
         ),
         actions: [
+          const NotificationInboxBellButton(),
           IconButton(
             icon: const Icon(Symbols.refresh),
-            tooltip: 'Refresh schedule',
+            tooltip: l10n.scheduleRefreshTooltip,
             onPressed: () {
               ref.invalidate(airingScheduleProvider(selectedOffset));
             },
@@ -164,6 +179,9 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
             children: [
               // 7-day selector pill bar
               _buildDaySelector(context, selectedOffset),
+
+              // Schedule filter strip (Watching-only, Dubbed-only, Regional language)
+              _buildScheduleFiltersBar(context),
 
               const Divider(height: 1, thickness: 1),
 
@@ -184,11 +202,10 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                   ),
                   data: (items) {
                     if (items.isEmpty) {
-                      return const EmptyStateWidget(
+                      return EmptyStateWidget(
                         icon: Symbols.event_busy,
-                        title: 'No broadcasts scheduled for this day',
-                        message:
-                            'Check adjacent days or check back during seasonal premieres.',
+                        title: l10n.scheduleNoBroadcastsTitle,
+                        message: l10n.scheduleNoBroadcastsMsg,
                       );
                     }
 
@@ -196,12 +213,17 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                       builder: (context, constraints) {
                         final width = constraints.maxWidth;
                         final paddingH = width < AppBreakpoints.mobile ? 12.0 : 16.0;
-                        final spacing = width < AppBreakpoints.mobile ? 8.0 : 16.0;
-                        final crossAxisCount = (width / 320).floor().clamp(3, 5);
+                        final spacing = width < AppBreakpoints.mobile ? 10.0 : 16.0;
+                        final crossAxisCount = width < AppBreakpoints.mobile
+                            ? 1
+                            : (width < AppBreakpoints.tablet
+                                ? 2
+                                : (width / 320).floor().clamp(3, 5));
                         final cardWidth =
                             (width - (paddingH * 2) - ((crossAxisCount - 1) * spacing)) /
                                 crossAxisCount;
-                        final useCompactVertical = cardWidth < 235.0;
+                        final useCompactVertical =
+                            width >= AppBreakpoints.mobile && cardWidth < 235.0;
                         final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
                         final mainAxisExtent = useCompactVertical
                             ? (cardWidth * 1.35) + (68 * textScale)
@@ -238,7 +260,57 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
     );
   }
 
+  Widget _buildScheduleFiltersBar(BuildContext context) {
+    final watchingOnly = ref.watch(scheduleWatchingOnlyProvider);
+    final dubbedOnly = ref.watch(scheduleDubbedOnlyProvider);
+    final audioLanguage = ref.watch(scheduleAudioLanguageProvider);
+
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: Row(
+        children: [
+          AniFilterChip(
+            isSelected: watchingOnly,
+            icon: Symbols.playlist_play,
+            label: 'Watching Only',
+            onTap: () => ref.read(scheduleWatchingOnlyProvider.notifier).state = !watchingOnly,
+          ),
+          const SizedBox(width: 8),
+          AniFilterChip(
+            isSelected: dubbedOnly,
+            icon: Symbols.record_voice_over,
+            label: 'Dubbed Only',
+            onTap: () {
+              final next = !dubbedOnly;
+              ref.read(scheduleDubbedOnlyProvider.notifier).state = next;
+              if (!next && audioLanguage != null) {
+                ref.read(scheduleAudioLanguageProvider.notifier).state = null;
+              }
+            },
+          ),
+          for (final lang in const ['Hindi', 'Tamil', 'Telugu', 'English']) ...[
+            const SizedBox(width: 8),
+            AniFilterChip(
+              isSelected: audioLanguage == lang,
+              label: lang,
+              onTap: () {
+                final nextLang = audioLanguage == lang ? null : lang;
+                ref.read(scheduleAudioLanguageProvider.notifier).state = nextLang;
+                if (nextLang != null && !dubbedOnly) {
+                  ref.read(scheduleDubbedOnlyProvider.notifier).state = true;
+                }
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildDaySelector(BuildContext context, int selectedOffset) {
+    final l10n = context.l10n;
+    final localeName = Localizations.localeOf(context).toLanguageTag();
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final now = DateTime.now();
@@ -249,7 +321,22 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
     return Container(
       height: 68,
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      child: ListView.separated(
+      child: ShaderMask(
+        shaderCallback: (Rect rect) {
+          return const LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: [
+              Colors.purple,
+              Colors.purple,
+              Colors.purple,
+              Colors.transparent,
+            ],
+            stops: [0.0, 0.02, 0.95, 1.0],
+          ).createShader(rect);
+        },
+        blendMode: BlendMode.dstIn,
+        child: ListView.separated(
         scrollDirection: Axis.horizontal,
         itemCount: days.length,
         separatorBuilder: (context, index) => const SizedBox(width: 8),
@@ -260,16 +347,16 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
 
           String dayLabel;
           if (offset == 0) {
-            dayLabel = 'Today';
+            dayLabel = l10n.scheduleToday;
           } else if (offset == -1) {
-            dayLabel = 'Yesterday';
+            dayLabel = l10n.scheduleYesterday;
           } else if (offset == 1) {
-            dayLabel = 'Tomorrow';
+            dayLabel = l10n.scheduleTomorrow;
           } else {
-            dayLabel = _formatDayLabel(targetDate);
+            dayLabel = _formatDayLabel(targetDate, localeName);
           }
 
-          final dateStr = _formatDateShort(targetDate);
+          final dateStr = _formatDateShort(targetDate, localeName);
 
           return InkWell(
             onTap: () {
@@ -331,7 +418,8 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
           );
         },
       ),
-    );
+    ),
+  );
   }
 
   Widget _buildScheduleCard(
@@ -339,11 +427,13 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
     AiringScheduleItem item, {
     bool compactVertical = false,
   }) {
+    final l10n = context.l10n;
+    final localeName = Localizations.localeOf(context).toLanguageTag();
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final airTime = item.airingDateTime;
-    final timeStr = _formatTime(airTime);
-    final countdownStr = _formatCountdown(airTime);
+    final timeStr = _formatTime(airTime, localeName);
+    final countdownStr = _formatCountdown(l10n, airTime);
     final isAired = airTime.isBefore(DateTime.now());
 
     void openDetail() {
@@ -365,14 +455,7 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
         onTap: openDetail,
         borderRadius: BorderRadius.circular(12),
         child: Container(
-          decoration: BoxDecoration(
-            color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.6),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(
-              color: colorScheme.outlineVariant.withValues(alpha: 0.25),
-              width: 1,
-            ),
-          ),
+          decoration: AppSurfaces.cardDecoration(context, radius: 12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
@@ -387,6 +470,8 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                         child: item.coverImage != null
                             ? CachedNetworkImage(
                                 imageUrl: item.coverImage!,
+                                memCacheWidth: 240,
+                                memCacheHeight: 340,
                                 fit: BoxFit.cover,
                                 placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
                                 errorWidget: (_, _, _) => Center(
@@ -407,13 +492,26 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                             borderRadius: BorderRadius.circular(4),
                           ),
                           child: Text(
-                            'Ep ${item.episode}',
+                            l10n.epShort(item.episode),
                             style: const TextStyle(
                               fontSize: 9.5,
                               fontWeight: FontWeight.bold,
                               color: Colors.white,
                             ),
                           ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 5,
+                        right: 5,
+                        child: AnimeReminderBellButton(
+                          animeId: item.animeId,
+                          animeTitle: item.displayTitle,
+                          episode: item.episode,
+                          airingAt: item.airingDateTime,
+                          route: AppRoutes.animeDetailRoute(item.animeId),
+                          compact: true,
+                          scheduleContext: true,
                         ),
                       ),
                       Positioned(
@@ -467,7 +565,7 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                           if (item.format != null)
                             Expanded(
                               child: Text(
-                                item.format!,
+                                AnimeL10nMapper.format(l10n, item.format!),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
                                 style: TextStyle(
@@ -506,14 +604,7 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
       borderRadius: BorderRadius.circular(12),
       child: Container(
         constraints: const BoxConstraints(minHeight: 132),
-        decoration: BoxDecoration(
-          color: colorScheme.surfaceContainerHigh.withValues(alpha: 0.6),
-          borderRadius: BorderRadius.circular(12),
-          border: Border.all(
-            color: colorScheme.outlineVariant.withValues(alpha: 0.25),
-            width: 1,
-          ),
-        ),
+        decoration: AppSurfaces.cardDecoration(context, radius: 12),
         child: IntrinsicHeight(
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -529,6 +620,8 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                   child: item.coverImage != null
                       ? CachedNetworkImage(
                           imageUrl: item.coverImage!,
+                          memCacheWidth: 200,
+                          memCacheHeight: 280,
                           fit: BoxFit.cover,
                           placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
                           errorWidget: (context, error, stackTrace) => Center(
@@ -565,7 +658,7 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                                   borderRadius: BorderRadius.circular(4),
                                 ),
                                 child: Text(
-                                  'Ep ${item.episode}',
+                                  l10n.epShort(item.episode),
                                   style: TextStyle(
                                     fontSize: 10,
                                     fontWeight: FontWeight.bold,
@@ -631,6 +724,16 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                                   ),
                                 ),
                               ),
+                              const SizedBox(width: 6),
+                              AnimeReminderBellButton(
+                                animeId: item.animeId,
+                                animeTitle: item.displayTitle,
+                                episode: item.episode,
+                                airingAt: item.airingDateTime,
+                                route: AppRoutes.animeDetailRoute(item.animeId),
+                                compact: true,
+                                scheduleContext: true,
+                              ),
                             ],
                           ),
                           const SizedBox(height: 6),
@@ -654,7 +757,7 @@ class _AiringScheduleScreenState extends ConsumerState<AiringScheduleScreen> {
                         children: [
                           if (item.format != null) ...[
                             Text(
-                              item.format!,
+                              AnimeL10nMapper.format(l10n, item.format!),
                               style: TextStyle(
                                 fontSize: 10,
                                 fontWeight: FontWeight.w600,

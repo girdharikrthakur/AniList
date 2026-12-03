@@ -2,6 +2,7 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/services/analytics_service.dart';
+import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
 
@@ -175,11 +176,27 @@ final myBehaviorInsightsProvider = FutureProvider<UserBehaviorInsightsModel?>((r
 
 final personalizedRecommendationsProvider =
     FutureProvider<PersonalizedRecommendationsResult>((ref) async {
-  ref.watch(currentUserProvider);
+  final user = ref.watch(currentUserProvider);
+  if (user == null) {
+    return const PersonalizedRecommendationsResult();
+  }
   final dio = ref.watch(dioProvider);
+  final cache = ref.watch(dataCacheServiceProvider);
   try {
-    final res = await dio.get('/analytics/recommendations', queryParameters: {'limit': 12});
-    return PersonalizedRecommendationsResult.fromJson(res.data as Map<String, dynamic>);
+    return await cache.fetchWithTimestampCache<PersonalizedRecommendationsResult>(
+      domain: CacheDomain.user,
+      key: 'personalized_recs_${user.id}_12',
+      networkFetch: () async {
+        final res = await dio.get('/analytics/recommendations', queryParameters: {'limit': 12});
+        return res.data;
+      },
+      parser: (raw) => PersonalizedRecommendationsResult.fromJson(
+        Map<String, dynamic>.from(raw as Map),
+      ),
+      staleWhileRevalidate: true,
+      onBackgroundUpdated: () => ref.invalidateSelf(),
+      offlineFallback: () => const PersonalizedRecommendationsResult(),
+    );
   } catch (_) {
     return const PersonalizedRecommendationsResult();
   }

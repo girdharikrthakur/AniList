@@ -29,11 +29,29 @@ class HeroSlideModel {
     this.genres = const [],
   });
 
+  bool get is18Plus => genres.any(
+        (g) => const {'hentai', 'erotica'}.contains(g.trim().toLowerCase()),
+      );
+
+  static String _pickSlideTitle(String? primary, String? secondary) {
+    for (final candidate in [primary, secondary]) {
+      if (candidate == null) continue;
+      final trimmed = candidate.trim();
+      final lower = trimmed.toLowerCase();
+      if (trimmed.isNotEmpty && lower != 'unknown' && lower != 'n/a') {
+        return trimmed;
+      }
+    }
+    return 'Upcoming Release';
+  }
+
   factory HeroSlideModel.fromJson(Map<String, dynamic> json) {
+    final rawTitle = json['title'] as String?;
+    final rawSecondary = json['title_secondary'] as String?;
     return HeroSlideModel(
       id: json['id'] as int,
-      title: (json['title'] as String?) ?? 'Unknown',
-      titleSecondary: json['title_secondary'] as String?,
+      title: _pickSlideTitle(rawTitle, rawSecondary),
+      titleSecondary: rawSecondary,
       shortDescription: json['short_description'] as String?,
       bannerImage: resolveMediaUrl(json['banner_image']),
       coverImage: resolveMediaUrl(json['cover_image']),

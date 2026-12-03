@@ -6,8 +6,11 @@ import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
+import 'package:anitrack/features/auth/utils/auth_validators.dart';
+import 'package:anitrack/features/auth/widgets/auth_feedback_widgets.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
@@ -45,6 +48,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        ref.read(authStateProvider.notifier).clearError();
+      }
+    });
     _emailController.addListener(_onEmailChanged);
     _usernameController.addListener(_onUsernameChanged);
   }
@@ -128,15 +136,24 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     if (text.length < 3) {
       setState(() {
         _usernameStatus = FieldAvailability.invalid;
-        _usernameMessage = 'Username must be at least 3 characters';
+        _usernameMessage = context.l10n.authUsernameMinLength;
       });
       return;
     }
 
-    if (text.length > 50 || text.contains(' ')) {
+    if (text.length > 50 || text.contains(RegExp(r'\s'))) {
       setState(() {
         _usernameStatus = FieldAvailability.invalid;
-        _usernameMessage = '3-50 characters with no spaces';
+        _usernameMessage = context.l10n.authUsernameInvalidChars;
+      });
+      return;
+    }
+
+    if (!AuthValidators.isValidUsernameFormat(text)) {
+      setState(() {
+        _usernameStatus = FieldAvailability.invalid;
+        _usernameMessage =
+            'Username can only contain letters, numbers, underscores, periods, and hyphens';
       });
       return;
     }
@@ -163,61 +180,103 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
     });
   }
 
-  Widget? _buildStatusSuffix(FieldAvailability status, ColorScheme colorScheme) {
+  Widget? _buildStatusSuffix(
+    FieldAvailability status,
+    ColorScheme colorScheme, {
+    required String idleRuleHint,
+  }) {
     switch (status) {
       case FieldAvailability.checking:
-        return Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: SizedBox(
-            width: 14,
-            height: 14,
-            child: CircularProgressIndicator(
-              strokeWidth: 1.8,
-              color: colorScheme.primary,
+        return Tooltip(
+          message: 'Checking availability...',
+          child: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: SizedBox(
+              width: 14,
+              height: 14,
+              child: CircularProgressIndicator(
+                strokeWidth: 1.8,
+                color: colorScheme.primary,
+              ),
             ),
           ),
         );
       case FieldAvailability.available:
-        return Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: Icon(Symbols.check_circle, size: 16, color: colorScheme.primary),
+        return Tooltip(
+          message: 'Available',
+          child: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Icon(Symbols.check_circle, size: 16, color: colorScheme.primary),
+          ),
         );
       case FieldAvailability.unavailable:
       case FieldAvailability.invalid:
-        return Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: Icon(Symbols.cancel, size: 16, color: colorScheme.error),
+        return Tooltip(
+          message: status == FieldAvailability.invalid
+              ? idleRuleHint
+              : 'Already in use. Try a different value.',
+          child: Padding(
+            padding: const EdgeInsets.only(right: 8),
+            child: Icon(Symbols.warning, size: 16, color: colorScheme.error),
+          ),
         );
       case FieldAvailability.idle:
-        return null;
+        return FieldRuleTooltipIcon(message: idleRuleHint);
     }
   }
 
   Future<void> _submit() async {
-    if (_usernameStatus == FieldAvailability.unavailable) {
-      AniToast.error(context, 'This username is already taken. Please choose another.');
+    if (ref.read(authStateProvider) is AuthLoading) return;
+    if (_usernameStatus == FieldAvailability.unavailable ||
+        _usernameStatus == FieldAvailability.invalid) {
+      InAppNotification.error(
+        context,
+        _usernameMessage ?? context.l10n.authUsernameTaken,
+      );
       return;
     }
-    if (_emailStatus == FieldAvailability.unavailable) {
-      AniToast.error(context, 'This email is already registered. Please sign in instead.');
+    if (_emailStatus == FieldAvailability.unavailable ||
+        _emailStatus == FieldAvailability.invalid) {
+      InAppNotification.error(
+        context,
+        _emailMessage ?? context.l10n.authEmailRegistered,
+      );
       return;
     }
     if (!_formKey.currentState!.validate()) return;
 
-    final success = await ref.read(authStateProvider.notifier).register(
+    final result = await ref.read(authStateProvider.notifier).registerWithDelivery(
       _emailController.text,
       _usernameController.text,
       _passwordController.text,
     );
 
-    if (success && mounted) {
-      AniToast.success(context, 'Account created! Enter the verification code sent to your email.');
-      context.pushReplacement(AppRoutes.verifyEmail);
+    if (result.ok && mounted) {
+      if (result.deliveryStatus == 'failed') {
+        InAppNotification.warning(
+          context,
+          result.deliveryMessage ??
+              'Account created, but verification email could not be sent right now. Retry below.',
+        );
+      } else if (result.deliveryStatus == 'simulated') {
+        InAppNotification.warning(
+          context,
+          result.deliveryMessage ??
+              'Account created. Email delivery is in dev simulation mode.',
+        );
+      } else {
+        InAppNotification.success(context, context.l10n.authAccountCreated);
+      }
+      final targetRoute = result.deliveryStatus == 'failed'
+          ? AppRoutes.verifyEmail
+          : '${AppRoutes.verifyEmail}?sent=1';
+      context.pushReplacement(targetRoute);
     }
   }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final authState = ref.watch(authStateProvider);
@@ -226,22 +285,9 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Create Account'),
+        title: Text(l10n.authCreateAccount),
       ),
-      body: DecoratedBox(
-        decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor,
-          gradient: RadialGradient(
-            center: const Alignment(0, -0.2),
-            radius: 0.95,
-            colors: [
-              colorScheme.primary.withValues(alpha: 0.08),
-              theme.scaffoldBackgroundColor,
-            ],
-            stops: const [0.0, 1.0],
-          ),
-        ),
-        child: LayoutBuilder(
+      body: LayoutBuilder(
           builder: (context, constraints) {
             return SingleChildScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
@@ -253,11 +299,10 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                 constraints: BoxConstraints(
                   minHeight: (constraints.maxHeight - AppSpacing.xl * 2).clamp(0.0, double.infinity),
                 ),
-                child: IntrinsicHeight(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: AppDimensions.authCardMaxWidth),
-                      child: GlassContainer(
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: AppDimensions.authCardMaxWidth),
+                    child: GlassContainer(
                         padding: const EdgeInsets.all(AppSpacing.xl),
                         borderRadius: AppRadius.cardRadius,
                         child: Form(
@@ -269,13 +314,13 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                             // App Brand Mark & Heading
                             const Center(
                               child: AniBrandMark(
-                                iconSize: 36,
-                                padding: 13,
+                                iconSize: 64,
+                                padding: 0,
                               ),
                             ),
                             const SizedBox(height: 18),
                             Text(
-                              'Join ${AppConstants.appName}',
+                              l10n.authJoinApp(AppConstants.appName),
                               style: theme.textTheme.headlineSmall?.copyWith(
                                 fontWeight: FontWeight.bold,
                                 letterSpacing: -0.2,
@@ -284,7 +329,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                             ),
                             const SizedBox(height: 6),
                             Text(
-                              'Track, discover, and organize your anime journey.',
+                              l10n.authRegisterSubtitle,
                               style: theme.textTheme.bodyMedium?.copyWith(
                                 color: colorScheme.onSurfaceVariant,
                                 fontSize: 12,
@@ -320,16 +365,17 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     // Email
                     AniTextField(
                       controller: _emailController,
-                      labelText: 'Email Address',
+                      labelText: l10n.authEmailAddress,
                       hintText: 'otaku@example.com',
                       prefixIcon: Symbols.mail,
-                      suffix: _buildStatusSuffix(_emailStatus, colorScheme),
+                      suffix: _buildStatusSuffix(
+                        _emailStatus,
+                        colorScheme,
+                        idleRuleHint:
+                            'Enter a valid email address. A 6-digit verification code will be sent after signup.',
+                      ),
                       keyboardType: TextInputType.emailAddress,
-                      validator: (val) {
-                        if (val == null || val.trim().isEmpty) return 'Please enter your email';
-                        if (!val.contains('@')) return 'Enter a valid email address';
-                        return null;
-                      },
+                      validator: (val) => AuthValidators.validateEmail(val, l10n),
                     ),
                     if (_emailMessage != null && _emailStatus != FieldAvailability.idle) ...[
                       const SizedBox(height: 4),
@@ -352,14 +398,15 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     // Username
                     AniTextField(
                       controller: _usernameController,
-                      labelText: 'Username',
+                      labelText: l10n.authUsername,
                       hintText: 'e.g. FrierenFan',
                       prefixIcon: Symbols.person,
-                      suffix: _buildStatusSuffix(_usernameStatus, colorScheme),
-                      validator: (val) {
-                        if (val == null || val.trim().length < 3) return 'Username must be at least 3 characters';
-                        return null;
-                      },
+                      suffix: _buildStatusSuffix(
+                        _usernameStatus,
+                        colorScheme,
+                        idleRuleHint: AuthValidators.usernameRuleHint,
+                      ),
+                      validator: (val) => AuthValidators.validateUsername(val, l10n),
                     ),
                     if (_usernameMessage != null && _usernameStatus != FieldAvailability.idle) ...[
                       const SizedBox(height: 4),
@@ -382,20 +429,22 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                     // Password
                     AniTextField(
                       controller: _passwordController,
-                      labelText: 'Password',
-                      hintText: 'Min 8 characters',
+                      labelText: l10n.authPassword,
+                      hintText: l10n.authPasswordMinHint,
                       prefixIcon: Symbols.lock,
                       isPassword: true,
-                      onSubmitted: (_) => _submit(),
-                      validator: (val) {
-                        if (val == null || val.length < 8) return 'Password must be at least 8 characters';
-                        return null;
-                      },
+                      suffix: const FieldRuleTooltipIcon(
+                        message: AuthValidators.passwordRuleHint,
+                      ),
+                      onSubmitted: (_) => isLoading ? null : _submit(),
+                      validator: (val) => AuthValidators.validatePassword(val, l10n),
                     ),
+                    const SizedBox(height: 8),
+                    PasswordRequirementsChecklist(controller: _passwordController),
                     const SizedBox(height: 16),
 
                     Text(
-                      'By creating an account, you agree to AniTrack\'s Terms of Service and Privacy Policy.',
+                      l10n.authTermsNotice,
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         fontSize: 11,
@@ -406,7 +455,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
 
                     // Submit button
                     AniButton.primary(
-                      label: 'Create Account',
+                      label: l10n.authCreateAccount,
                       icon: Symbols.person_add,
                       isLoading: isLoading,
                       size: AniButtonSize.large,
@@ -424,7 +473,7 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                       runSpacing: 4,
                       children: [
                         Text(
-                          'Already have an account?',
+                          l10n.authHaveAccount,
                           style: TextStyle(
                             fontSize: 12,
                             color: colorScheme.onSurfaceVariant,
@@ -432,9 +481,11 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
                         ),
                         AniButton.ghost(
                           size: AniButtonSize.small,
-                          label: 'Sign In',
-                          onPressed: () =>
-                              context.pushReplacement(AppRoutes.login),
+                          label: l10n.authSignIn,
+                          onPressed: () {
+                            ref.read(authStateProvider.notifier).clearError();
+                            context.pushReplacement(AppRoutes.login);
+                          },
                         ),
                       ],
                     ),
@@ -445,10 +496,8 @@ class _RegisterScreenState extends ConsumerState<RegisterScreen> {
           ),
         ),
       ),
-    ),
-  );
-},
-),
+    );
+  },
 ),
 );
   }

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/features/anime_detail/providers/anitrack_rating_provider.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/profile/providers/taste_dna_provider.dart';
@@ -72,16 +73,16 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
       title: 'Sign in to Rate',
       maxWidth: 420,
       child: Text(
-        'Join the AniTrack community to give your 10-star rating for "${widget.animeTitle}", track your watchlist, and sync progress across devices.',
+        'Join the AniTrack community to score "${widget.animeTitle}" (1–10), track your watchlist, and sync progress across devices.',
       ),
-      actions: [
+      actionsBuilder: (dialogCtx) => [
         AniButton.ghost(
-          onPressed: () => Navigator.of(context).pop(),
+          onPressed: () => AniDialog.pop(dialogCtx),
           label: 'Cancel',
         ),
         AniButton.primary(
           onPressed: () {
-            Navigator.of(context).pop();
+            AniDialog.pop(dialogCtx);
             context.push(AppRoutes.login);
           },
           icon: Symbols.login,
@@ -118,13 +119,15 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
     final hasUserRated = rating.hasUserRated;
     final effectiveScore = _hoveredScore ?? rating.userRating ?? 0;
 
+    final amberTone = AppColors.adaptAccent(context, Colors.amber);
+    final amberText = AppColors.adaptAccent(context, Colors.amber.shade700);
+
     return GlassContainer(
       padding: EdgeInsets.symmetric(
         horizontal: widget.isCompact ? 12 : 16,
         vertical: widget.isCompact ? 10 : 14,
       ),
       borderRadius: BorderRadius.circular(14),
-      tintColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -137,10 +140,10 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
-                  color: Colors.amber.withValues(alpha: 0.15),
+                  color: amberTone.withValues(alpha: 0.14),
                   borderRadius: BorderRadius.circular(8),
                   border: Border.all(
-                    color: Colors.amber.withValues(alpha: 0.35),
+                    color: amberTone.withValues(alpha: 0.35),
                     width: 1,
                   ),
                 ),
@@ -179,9 +182,14 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
 
               // User's Rating Status Badge
               if (hasUserRated)
-                GestureDetector(
-                  onTap: _confirmDeleteRating,
-                  child: Container(
+                Semantics(
+                  button: true,
+                  label: 'Remove your rating ${rating.userRating} out of 10',
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: _confirmDeleteRating,
+                      child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: colorScheme.primaryContainer.withValues(alpha: 0.6),
@@ -216,7 +224,9 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
                       ],
                     ),
                   ),
-                )
+                ),
+              ),
+            )
               else
                 Text(
                   'Rate this anime',
@@ -240,11 +250,15 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
                   final isHovered = _hoveredScore != null && scoreNum <= _hoveredScore!;
 
                   return Expanded(
-                    child: MouseRegion(
-                      cursor: SystemMouseCursors.click,
-                      onEnter: (_) => setState(() => _hoveredScore = scoreNum),
-                      onExit: (_) => setState(() => _hoveredScore = null),
-                      child: GestureDetector(
+                    child: Semantics(
+                      button: true,
+                      selected: isFilled,
+                      label: 'Rate $scoreNum out of 10',
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.click,
+                        onEnter: (_) => setState(() => _hoveredScore = scoreNum),
+                        onExit: (_) => setState(() => _hoveredScore = null),
+                        child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () => _onStarTapped(scoreNum),
                         child: Container(
@@ -256,13 +270,13 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
                                     ? colorScheme.primary
                                     : colorScheme.primary.withValues(alpha: 0.85))
                                 : (isHovered
-                                    ? colorScheme.surfaceContainerHighest
-                                    : colorScheme.surfaceContainerHighest.withValues(alpha: 0.4)),
+                                    ? colorScheme.surfaceContainerHigh
+                                    : colorScheme.surfaceContainerLow),
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(
                               color: isFilled
                                   ? colorScheme.primary
-                                  : colorScheme.outline.withValues(alpha: 0.2),
+                                  : AppSurfaces.borderColor(context),
                               width: 1,
                             ),
                           ),
@@ -281,6 +295,7 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
                         ),
                       ),
                     ),
+                  ),
                   );
                 }),
               );
@@ -294,11 +309,11 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
               Text(
                 effectiveScore > 0
                     ? '$effectiveScore/10 - ${_scoreLabels[effectiveScore] ?? ""}'
-                    : (hasUserRated ? 'Tap star to update your rating' : 'Tap a star to rate 1 to 10'),
+                    : (hasUserRated ? 'Tap a score to update your rating' : 'Tap a score to rate 1 to 10'),
                 style: theme.textTheme.labelSmall?.copyWith(
                   color: effectiveScore > 0
-                      ? Colors.amber.shade700
-                      : colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
+                      ? amberText
+                      : colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
                   fontWeight: effectiveScore > 0 ? FontWeight.bold : FontWeight.normal,
                 ),
               ),

@@ -40,6 +40,11 @@ PERMISSION_CATALOG: Tuple[Dict[str, str], ...] = (
         "description": "Trigger manual catalog sync jobs and repair missing artwork assets.",
     },
     {
+        "key": "settings:read",
+        "label": "Inspect System Settings",
+        "description": "View storage, Redis, SMTP, and OAuth configuration status (masked secrets).",
+    },
+    {
         "key": "settings:write",
         "label": "System Settings",
         "description": "Modify runtime feature flags and system configuration.",
@@ -77,6 +82,7 @@ ROLE_DEFAULT_PERMISSIONS: Dict[str, Tuple[str, ...]] = {
         "posts:publish",
         "posts:moderate",
         "reports:manage",
+        "settings:read",
         "sync:trigger",
     ),
     "super_admin": ALL_PERMISSION_KEYS,

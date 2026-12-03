@@ -1,3 +1,5 @@
+import 'package:anitrack/shared/models/anime_model.dart';
+
 class WatchPartyChatMessageModel {
   final String id;
   final String userHandle;
@@ -86,7 +88,7 @@ class WatchPartyRoomModel {
       id: json['id'] as String,
       animeId: json['anime_id'] as int,
       animeTitle: json['anime_title'] as String,
-      animeCover: json['anime_cover'] as String?,
+      animeCover: resolveMediaUrl(json['anime_cover']),
       episodeNumber: json['episode_number'] as int? ?? 1,
       roomTitle: json['room_title'] as String,
       hostHandle: json['host_handle'] as String,

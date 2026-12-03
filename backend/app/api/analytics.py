@@ -239,9 +239,10 @@ async def get_admin_device_telemetry_analytics(
     _: Annotated[User, Depends(require_permission("analytics:read"))],
     db: Annotated[AsyncSession, Depends(get_read_db)],
     days: int = Query(30, ge=1, le=180),
+    user_id: Optional[int] = Query(None, description="Optional user ID filter for user-scoped device fleet"),
 ):
     """Module 6: Device Telemetry (OS, screen resolution, DPR, device error rates)."""
-    return await AnalyticsService.get_device_telemetry_analytics(db, window_days=days)
+    return await AnalyticsService.get_device_telemetry_analytics(db, window_days=days, user_id=user_id)
 
 
 @router.get("/admin/analytics/performance", response_model=PerformanceAnalyticsResponse)

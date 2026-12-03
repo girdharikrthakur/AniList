@@ -29,6 +29,7 @@ class CacheService:
         self._key_prefix: str = "anitrack:"
         self._default_ttl: int = 300
         self._redis_init_attempted = False
+        self._last_redis_retry_at: float = 0.0
         self._local_store: dict[str, Tuple[float, str]] = {}
         self._local_rate_windows: dict[str, deque[float]] = {}
         self._singleflight_locks: dict[str, asyncio.Lock] = {}
@@ -36,6 +37,12 @@ class CacheService:
         self._hits = 0
         self._misses = 0
         self._start_time = time.monotonic()
+
+    def _prefix_key(self, key: str) -> str:
+        prefix = self._key_prefix or ""
+        if not prefix or key.startswith(prefix):
+            return key
+        return f"{prefix}{key}"
 
     @property
     def hits(self) -> int:
@@ -84,9 +91,12 @@ class CacheService:
         await self.close()
         self._redis_url = redis_url
         self._enabled = enabled
-        self._key_prefix = key_prefix or "anitrack:"
+        self._key_prefix = key_prefix if key_prefix is not None else "anitrack:"
         self._default_ttl = max(1, default_ttl)
         self._redis_init_attempted = False
+        self._last_redis_retry_at = 0.0
+        self._local_store.clear()
+        self._singleflight_locks.clear()
         if enabled and self.effective_redis_url:
             client = await self._get_redis()
             return client is not None
@@ -95,11 +105,15 @@ class CacheService:
     async def _get_redis(self) -> Any:
         if not self._enabled:
             return None
+        if self._redis is not None:
+            return self._redis
         url = self.effective_redis_url
         if not url or aioredis is None:
             return None
-        if self._redis is None and not self._redis_init_attempted:
+        now = time.monotonic()
+        if self._redis is None and (not self._redis_init_attempted or (now - self._last_redis_retry_at) >= 30.0):
             self._redis_init_attempted = True
+            self._last_redis_retry_at = now
             try:
                 client = aioredis.from_url(
                     url,
@@ -129,10 +143,11 @@ class CacheService:
             self._local_store.pop(oldest_key, None)
 
     async def get_raw(self, key: str) -> Optional[str]:
+        pkey = self._prefix_key(key)
         redis_client = await self._get_redis()
         if redis_client is not None:
             try:
-                val = await redis_client.get(key)
+                val = await redis_client.get(pkey)
                 if val is not None:
                     self._hits += 1
                     return val
@@ -141,54 +156,90 @@ class CacheService:
             except Exception:
                 pass
 
-        entry = self._local_store.get(key)
+        entry = self._local_store.get(pkey)
         if entry is None:
             self._misses += 1
             return None
         expires_at, value = entry
         if expires_at <= time.monotonic():
-            self._local_store.pop(key, None)
+            self._local_store.pop(pkey, None)
             self._misses += 1
             return None
         self._hits += 1
         return value
 
     async def set_raw(self, key: str, value: str, ttl_seconds: int = 60) -> None:
+        pkey = self._prefix_key(key)
+        ttl = max(1, ttl_seconds)
         redis_client = await self._get_redis()
         if redis_client is not None:
             try:
-                await redis_client.set(key, value, ex=max(1, ttl_seconds))
+                await redis_client.set(pkey, value, ex=ttl)
+                self._local_store.pop(pkey, None)
+                return
             except Exception:
                 pass
 
         self._evict_if_needed()
-        self._local_store[key] = (time.monotonic() + max(1, ttl_seconds), value)
+        self._local_store[pkey] = (time.monotonic() + ttl, value)
+
+    async def set_nx(self, key: str, value: str, ttl_seconds: int = 60) -> bool:
+        """Atomic set-if-not-exists. Returns True if key was set, False if it already existed."""
+        pkey = self._prefix_key(key)
+        ttl = max(1, ttl_seconds)
+        redis_client = await self._get_redis()
+        if redis_client is not None:
+            try:
+                res = await redis_client.set(pkey, value, ex=ttl, nx=True)
+                return bool(res)
+            except Exception:
+                pass
+
+        now = time.monotonic()
+        entry = self._local_store.get(pkey)
+        if entry is not None:
+            expires_at, _ = entry
+            if expires_at > now:
+                return False
+            self._local_store.pop(pkey, None)
+
+        self._evict_if_needed()
+        self._local_store[pkey] = (now + ttl, value)
+        return True
 
     def set_raw_sync(self, key: str, value: str, ttl_seconds: int = 3600) -> None:
         """Fast non-blocking local write for sync SQLAlchemy hooks; schedules Redis sync."""
-        self._evict_if_needed()
-        self._local_store[key] = (time.monotonic() + max(1, ttl_seconds), value)
-        if settings.REDIS_URL and self._redis is not None:
+        pkey = self._prefix_key(key)
+        ttl = max(1, ttl_seconds)
+        if self._enabled and self._redis is not None:
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self.set_raw(key, value, ttl_seconds))
+                return
             except RuntimeError:
                 pass
+        self._evict_if_needed()
+        self._local_store[pkey] = (time.monotonic() + ttl, value)
 
     async def delete(self, *keys: str) -> None:
-        for key in keys:
-            self._local_store.pop(key, None)
+        if not keys:
+            return
+        pkeys = [self._prefix_key(k) for k in keys]
+        for pkey in pkeys:
+            self._local_store.pop(pkey, None)
         redis_client = await self._get_redis()
-        if redis_client is not None and keys:
+        if redis_client is not None:
             try:
-                await redis_client.delete(*keys)
+                await redis_client.delete(*pkeys)
             except Exception:
                 pass
 
     def delete_sync(self, *keys: str) -> None:
-        for key in keys:
-            self._local_store.pop(key, None)
-        if settings.REDIS_URL and self._redis is not None and keys:
+        if not keys:
+            return
+        for k in keys:
+            self._local_store.pop(self._prefix_key(k), None)
+        if self._enabled and self._redis is not None:
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self.delete(*keys))
@@ -197,7 +248,8 @@ class CacheService:
 
     async def delete_prefix(self, prefix: str) -> None:
         """Evict all keys starting with prefix from process memory and Redis."""
-        matching = [k for k in list(self._local_store.keys()) if k.startswith(prefix)]
+        pprefix = self._prefix_key(prefix)
+        matching = [k for k in list(self._local_store.keys()) if k.startswith(pprefix)]
         for k in matching:
             self._local_store.pop(k, None)
         redis_client = await self._get_redis()
@@ -205,7 +257,7 @@ class CacheService:
             try:
                 cursor = 0
                 while True:
-                    cursor, keys = await redis_client.scan(cursor, match=f"{prefix}*", count=200)
+                    cursor, keys = await redis_client.scan(cursor, match=f"{pprefix}*", count=200)
                     if keys:
                         await redis_client.delete(*keys)
                     if cursor == 0:
@@ -215,10 +267,11 @@ class CacheService:
 
     def delete_prefix_sync(self, prefix: str) -> None:
         """Thread-safe synchronous eviction of all keys starting with prefix."""
-        matching = [k for k in list(self._local_store.keys()) if k.startswith(prefix)]
+        pprefix = self._prefix_key(prefix)
+        matching = [k for k in list(self._local_store.keys()) if k.startswith(pprefix)]
         for k in matching:
             self._local_store.pop(k, None)
-        if settings.REDIS_URL and self._redis is not None:
+        if self._enabled and self._redis is not None:
             try:
                 loop = asyncio.get_running_loop()
                 loop.create_task(self.delete_prefix(prefix))
@@ -241,6 +294,20 @@ class CacheService:
             ttl_seconds=ttl_seconds,
         )
 
+    _RATE_LIMIT_LUA = """
+    local current = redis.call("INCR", KEYS[1])
+    if current == 1 then
+        redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+        return {current, tonumber(ARGV[1])}
+    end
+    local ttl = redis.call("TTL", KEYS[1])
+    if ttl < 0 then
+        redis.call("EXPIRE", KEYS[1], tonumber(ARGV[1]))
+        ttl = tonumber(ARGV[1])
+    end
+    return {current, ttl}
+    """
+
     async def get_or_set_singleflight(
         self,
         key: str,
@@ -252,7 +319,8 @@ class CacheService:
         if cached is not None:
             return cached
 
-        lock = self._singleflight_locks.setdefault(key, asyncio.Lock())
+        pkey = self._prefix_key(key)
+        lock = self._singleflight_locks.setdefault(pkey, asyncio.Lock())
         async with lock:
             cached_after_wait = await self.get_json(key)
             if cached_after_wait is not None:
@@ -261,7 +329,9 @@ class CacheService:
             if fresh is not None:
                 await self.set_json(key, fresh, ttl_seconds=ttl_seconds)
             if len(self._singleflight_locks) > 4096:
-                self._singleflight_locks.clear()
+                idle_keys = [k for k, lk in self._singleflight_locks.items() if k != pkey and not lk.locked()]
+                for k in idle_keys[:2048]:
+                    self._singleflight_locks.pop(k, None)
             return fresh
 
     async def check_rate_limit(
@@ -274,23 +344,32 @@ class CacheService:
         Sliding/fixed window rate limit check.
         Returns (allowed, remaining, retry_after_seconds).
         """
+        pkey = self._prefix_key(key)
         redis_client = await self._get_redis()
         if redis_client is not None:
             try:
-                pipe = redis_client.pipeline()
-                pipe.incr(key)
-                pipe.ttl(key)
-                count, ttl = await pipe.execute()
-                if ttl is None or ttl < 0:
-                    await redis_client.expire(key, window_seconds)
-                    ttl = window_seconds
-                remaining = max(0, limit - int(count))
-                return int(count) <= limit, remaining, max(1, int(ttl))
+                res = await redis_client.eval(self._RATE_LIMIT_LUA, 1, pkey, int(window_seconds))
+                count, ttl = int(res[0]), int(res[1])
+                remaining = max(0, limit - count)
+                return count <= limit, remaining, max(1, ttl)
+            except AttributeError:
+                try:
+                    pipe = redis_client.pipeline()
+                    pipe.incr(pkey)
+                    pipe.ttl(pkey)
+                    count, ttl = await pipe.execute()
+                    if ttl is None or ttl < 0:
+                        await redis_client.expire(pkey, window_seconds)
+                        ttl = window_seconds
+                    remaining = max(0, limit - int(count))
+                    return int(count) <= limit, remaining, max(1, int(ttl))
+                except Exception:
+                    pass
             except Exception:
                 pass
 
         now = time.monotonic()
-        bucket = self._local_rate_windows.setdefault(key, deque())
+        bucket = self._local_rate_windows.setdefault(pkey, deque())
         cutoff = now - window_seconds
         while bucket and bucket[0] <= cutoff:
             bucket.popleft()
@@ -299,7 +378,13 @@ class CacheService:
             return False, 0, retry_after
         bucket.append(now)
         if len(self._local_rate_windows) > 8192:
-            self._local_rate_windows.clear()
+            stale_keys = [k for k, win in self._local_rate_windows.items() if not win or win[-1] <= cutoff]
+            for k in stale_keys:
+                self._local_rate_windows.pop(k, None)
+            if len(self._local_rate_windows) > 8192:
+                keys_to_pop = list(self._local_rate_windows.keys())[:1024]
+                for k in keys_to_pop:
+                    self._local_rate_windows.pop(k, None)
         return True, max(0, limit - len(bucket)), window_seconds
 
     def clear_local_rate_limits(self) -> None:
@@ -383,6 +468,15 @@ class CacheService:
             }
         except Exception as exc:
             logger.error("Redis connection probe failed for %s: %s", url, exc)
+            err_str = str(exc)
+            if "auth" in err_str.lower() or "password" in err_str.lower() or "noauth" in err_str.lower():
+                clean_detail = "Authentication failed. Verify Redis username and password."
+            elif "timed out" in err_str.lower() or "timeout" in err_str.lower():
+                clean_detail = "Connection timed out. Verify Redis host address and firewall rules."
+            elif "refused" in err_str.lower():
+                clean_detail = "Connection refused. Verify that Redis service is running on the target port."
+            else:
+                clean_detail = "Unable to establish connection to Redis server."
             return {
                 "success": False,
                 "latency_ms": None,
@@ -391,7 +485,7 @@ class CacheService:
                 "connected_clients": None,
                 "read_write_verified": False,
                 "message": "Failed to connect to Redis server.",
-                "error_detail": str(exc),
+                "error_detail": clean_detail,
             }
         finally:
             if probe_client is not None:
@@ -417,8 +511,15 @@ class CacheService:
 
                 total_keys = 0
                 try:
-                    dbsize = await client.dbsize()
-                    total_keys = int(dbsize)
+                    if self._key_prefix:
+                        cursor = 0
+                        while True:
+                            cursor, batch = await client.scan(cursor, match=f"{self._key_prefix}*", count=500)
+                            total_keys += len(batch)
+                            if cursor == 0 or total_keys >= 50000:
+                                break
+                    else:
+                        total_keys = int(await client.dbsize())
                 except Exception:
                     pass
 
@@ -435,8 +536,8 @@ class CacheService:
                     "uptime_days": round(uptime_days, 1),
                     "used_memory_human": used_memory_human,
                     "total_keys": total_keys,
-                    "hits": self._hits,
-                    "misses": self._misses,
+                    "hits": r_hits,
+                    "misses": r_misses,
                     "hit_ratio_percent": round(hit_ratio, 1),
                 }
             except Exception as exc:

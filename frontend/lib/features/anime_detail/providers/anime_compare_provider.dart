@@ -5,7 +5,7 @@ import 'package:anitrack/features/anime_detail/models/anime_compare_model.dart';
 typedef ComparePair = (int id1, int id2);
 
 final animeCompareProvider =
-    FutureProvider.family<AnimeComparisonResponseModel, ComparePair>((ref, pair) async {
+    FutureProvider.autoDispose.family<AnimeComparisonResponseModel, ComparePair>((ref, pair) async {
   final dio = ref.watch(dioProvider);
   final res = await dio.get('/anime/compare', queryParameters: {
     'id1': pair.$1,

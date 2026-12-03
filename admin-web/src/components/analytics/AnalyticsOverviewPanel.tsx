@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useQuery } from '@tanstack/react-query';
 import {
   ResponsiveContainer,
   AreaChart,
@@ -21,7 +22,11 @@ import {
   IconShield,
   IconClock,
   IconRefresh,
+  IconDatabase,
+  IconCheckCircle,
+  IconActivity,
 } from '../MinimalistIcons';
+import { useConfirm } from '../ConfirmModal';
 import type {
   UserAnalyticsOverview,
   CohortRetentionResponse,
@@ -54,7 +59,35 @@ export const AnalyticsOverviewPanel: React.FC<AnalyticsOverviewPanelProps> = ({
   onToast,
   onRefresh,
 }) => {
+  const confirm = useConfirm();
   const [pruning, setPruning] = useState(false);
+
+  const { data: apiCatalog } = useQuery({
+    queryKey: ['analytics-overview-api-catalog'],
+    queryFn: adminApi.getApiEndpoints,
+    staleTime: 30_000,
+  });
+
+  const { data: systemStats } = useQuery({
+    queryKey: ['analytics-overview-sys-stats'],
+    queryFn: adminApi.getAnalyticsOverview,
+    staleTime: 30_000,
+  });
+
+  const latencySummary = React.useMemo(() => {
+    const active = (apiCatalog?.endpoints || []).filter((e) => e.total_calls_24h > 0);
+    if (active.length === 0) {
+      return { p50: null, p95: null, p99: null, avg: apiCatalog?.avg_system_latency_ms ?? null };
+    }
+    const maxOf = (vals: number[]) => Math.round(Math.max(...vals));
+    const avgOf = (vals: number[]) => Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+    return {
+      p50: avgOf(active.map((e) => e.p50_latency_ms)),
+      p95: maxOf(active.map((e) => e.p95_latency_ms)),
+      p99: maxOf(active.map((e) => e.p99_latency_ms)),
+      avg: Math.round(apiCatalog?.avg_system_latency_ms ?? 0),
+    };
+  }, [apiCatalog]);
 
   // Time series data combining daily active and signups
   const timeSeriesData = React.useMemo(() => {
@@ -79,7 +112,14 @@ export const AnalyticsOverviewPanel: React.FC<AnalyticsOverviewPanelProps> = ({
   }, [overview]);
 
   const handlePurgeRetention = async () => {
-    if (!window.confirm('Prune raw telemetry events and search queries older than 90 days? Aggregated metrics and user stats will be preserved.')) {
+    const ok = await confirm({
+      title: 'Prune Raw Telemetry Events?',
+      message:
+        'Prune raw telemetry events and search queries older than 90 days? Aggregated metrics and user stats will be preserved.',
+      confirmLabel: 'Prune Older Data',
+      variant: 'warning',
+    });
+    if (!ok) {
       return;
     }
     try {
@@ -105,7 +145,7 @@ export const AnalyticsOverviewPanel: React.FC<AnalyticsOverviewPanelProps> = ({
             <IconZap size={14} className="text-orange-500" />
           </div>
           <div className="mt-2 text-xl font-bold tracking-tight">
-            {isLoading ? '...' : (behavior?.total_events || overview?.total_users || 0).toLocaleString()}
+            {isLoading ? '...' : (behavior?.total_events ?? 0).toLocaleString()}
           </div>
           <p className="mt-1 text-[11px] text-slate-400">{windowDays}D event volume</p>
         </div>
@@ -168,6 +208,118 @@ export const AnalyticsOverviewPanel: React.FC<AnalyticsOverviewPanelProps> = ({
             {isLoading ? '...' : `${overview?.avg_session_duration_sec ? Math.round(overview.avg_session_duration_sec / 60) : (behavior?.avg_session_minutes ?? 0)}m`}
           </div>
           <p className="mt-1 text-[11px] text-slate-400">Average dwell per visit</p>
+        </div>
+      </div>
+
+      {/* System Resilience & Telemetry Observability Ribbon */}
+      <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+        {/* Latency Percentile Spectrum Card */}
+        <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141b29] p-4 flex flex-col justify-between shadow-xs">
+          <div>
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <IconActivity size={14} className="text-orange-500" />
+                Live Gateway Latency SLA
+              </span>
+              <span className="rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-mono font-bold">
+                Target &lt;850ms
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1">Observed 24h percentile response distribution</p>
+          </div>
+          <div className="grid grid-cols-4 gap-2 pt-3 mt-3 border-t border-slate-100 dark:border-white/5 font-mono text-center">
+            <div className="rounded-lg bg-slate-50 dark:bg-white/[0.02] p-2 border border-slate-200/60 dark:border-white/5">
+              <div className="text-[10px] text-slate-400">AVG</div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white mt-0.5">
+                {latencySummary.avg != null ? `${latencySummary.avg}ms` : 'N/A'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 dark:bg-white/[0.02] p-2 border border-slate-200/60 dark:border-white/5">
+              <div className="text-[10px] text-slate-400">P50</div>
+              <div className="text-xs font-bold text-slate-900 dark:text-white mt-0.5">
+                {latencySummary.p50 != null ? `${latencySummary.p50}ms` : 'N/A'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 dark:bg-white/[0.02] p-2 border border-slate-200/60 dark:border-white/5">
+              <div className="text-[10px] text-slate-400">P95</div>
+              <div className="text-xs font-bold text-emerald-600 dark:text-emerald-400 mt-0.5">
+                {latencySummary.p95 != null ? `${latencySummary.p95}ms` : 'N/A'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-slate-50 dark:bg-white/[0.02] p-2 border border-slate-200/60 dark:border-white/5">
+              <div className="text-[10px] text-slate-400">P99</div>
+              <div className="text-xs font-bold text-sky-600 dark:text-sky-400 mt-0.5">
+                {latencySummary.p99 != null ? `${latencySummary.p99}ms` : 'N/A'}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Cache Shield Efficiency & DB Offload Card */}
+        <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141b29] p-4 flex flex-col justify-between shadow-xs">
+          <div>
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <IconShield size={14} className="text-sky-500" />
+                Cache Shield Efficiency
+              </span>
+              <span className="rounded bg-sky-500/15 text-sky-600 dark:text-sky-400 px-2 py-0.5 text-[10px] font-mono font-bold">
+                Live Cache Layer
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1">In-memory / Redis offload ratio on catalog traffic</p>
+          </div>
+          <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-100 dark:border-white/5">
+            <div>
+              <div className="text-2xl font-bold font-mono tracking-tight text-slate-900 dark:text-white">
+                {systemStats?.stats?.cache_hit_ratio_pct != null ? `${systemStats.stats.cache_hit_ratio_pct}%` : '—'}
+              </div>
+              <div className="text-[10px] text-slate-400">Live cache hit ratio</div>
+            </div>
+            <div className="text-right font-mono text-[11px] space-y-0.5">
+              <div className="text-emerald-600 dark:text-emerald-400 font-semibold">
+                {systemStats?.stats?.in_flight_requests ?? 0} active requests
+              </div>
+              <div className="text-slate-400">
+                {(apiCatalog?.total_queries_24h ?? 0).toLocaleString()} queries (24h)
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Gateway & Catalog Health Card */}
+        <div className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#141b29] p-4 flex flex-col justify-between shadow-xs">
+          <div>
+            <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-semibold text-slate-700 dark:text-slate-300 flex items-center gap-1.5">
+                <IconDatabase size={14} className="text-emerald-500" />
+                Endpoint &amp; Catalog Health
+              </span>
+              <span className="rounded bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 px-2 py-0.5 text-[10px] font-mono font-bold">
+                LIVE TELEMETRY
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-400 mt-1">Real-time route availability &amp; catalog metadata completeness</p>
+          </div>
+          <div className="flex items-center justify-between pt-3 mt-3 border-t border-slate-100 dark:border-white/5">
+            <div>
+              <div className="text-sm font-bold font-mono text-emerald-600 dark:text-emerald-400 flex items-center gap-1">
+                <IconCheckCircle size={14} />
+                <span>
+                  {apiCatalog
+                    ? `${apiCatalog.healthy_endpoints} / ${apiCatalog.total_endpoints} Healthy`
+                    : 'Loading...'}
+                </span>
+              </div>
+              <div className="text-[10px] text-slate-400 mt-0.5">
+                Catalog completeness: {systemStats?.stats?.catalog_completeness_pct ?? '—'}%
+              </div>
+            </div>
+            <div className="text-right text-[11px] font-mono text-slate-400">
+              <div>{(systemStats?.stats?.total_anime ?? 0).toLocaleString()} titles</div>
+              <div className="text-slate-500 text-[10px]">{behavior?.error_events_count ?? 0} client errors ({windowDays}d)</div>
+            </div>
+          </div>
         </div>
       </div>
 

@@ -74,33 +74,4 @@ def downgrade() -> None:
     op.drop_index(op.f('ix_user_reports_category'), table_name='user_reports')
     op.drop_index('idx_reports_cat_status_created', table_name='user_reports')
     op.drop_table('user_reports')
-    op.alter_column('users', 'preferences_updated_at',
-               existing_type=sa.DateTime(),
-               type_=sa.TIMESTAMP(),
-               existing_nullable=True)
-    op.drop_index(op.f('ix_user_follows_id'), table_name='user_follows')
-    op.drop_index(op.f('ix_post_interactions_id'), table_name='post_interactions')
-    op.drop_index(op.f('ix_post_comments_id'), table_name='post_comments')
-    op.drop_index(op.f('ix_post_comments_author_id'), table_name='post_comments')
-    op.drop_constraint('uq_oauth_provider_user', 'oauth_accounts', type_='unique')
-    op.alter_column('anime', 'imdb_votes',
-               existing_type=sa.String(length=50),
-               type_=sa.TEXT(),
-               existing_nullable=True)
-    op.alter_column('anime', 'imdb_rating',
-               existing_type=sa.Float(),
-               type_=sa.REAL(),
-               existing_nullable=True)
-    op.alter_column('anime', 'imdb_id',
-               existing_type=sa.String(length=50),
-               type_=sa.TEXT(),
-               existing_nullable=True)
-    op.drop_index(op.f('ix_user_reports_ticket_id'), table_name='user_reports')
-    op.drop_index(op.f('ix_user_reports_target_type'), table_name='user_reports')
-    op.drop_index(op.f('ix_user_reports_target_id'), table_name='user_reports')
-    op.drop_index(op.f('ix_user_reports_status'), table_name='user_reports')
-    op.drop_index(op.f('ix_user_reports_reporter_id'), table_name='user_reports')
-    op.drop_index(op.f('ix_user_reports_category'), table_name='user_reports')
-    op.drop_index('idx_reports_cat_status_created', table_name='user_reports')
-    op.drop_table('user_reports')
     # ### end Alembic commands ###

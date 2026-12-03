@@ -1,12 +1,47 @@
+import asyncio
+import hashlib
 import logging
 import time
 from typing import Any, Dict, List, Optional, Tuple
 import httpx
 from app.config import settings
 from app.services.sync.http_pool import http_pool
+from app.services.sync.request_manager import RequestPriority, upstream_request_manager
 from app.services.sync.source_logger import SourceLogger
 
 logger = logging.getLogger(__name__)
+
+
+class AniListAuthError(RuntimeError):
+    """Raised when an AniList OAuth access token is invalid, expired, or revoked."""
+
+
+class TokenBucketRateLimiter:
+    """Async token bucket rate limiter to keep outgoing AniList requests safely within limits."""
+
+    def __init__(self, rate: float = 1.0, capacity: float = 5.0) -> None:
+        self.rate = rate  # 1 token/sec = 60 req/min (AniList hard ceiling is 90/min)
+        self.capacity = capacity
+        self.tokens = capacity
+        self.last_check = time.monotonic()
+        self._lock = asyncio.Lock()
+
+    async def acquire(self) -> None:
+        async with self._lock:
+            now = time.monotonic()
+            elapsed = now - self.last_check
+            self.last_check = now
+            self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
+            if self.tokens < 1.0:
+                wait_time = (1.0 - self.tokens) / self.rate
+                await asyncio.sleep(wait_time)
+                self.tokens = 0.0
+                self.last_check = time.monotonic()
+            else:
+                self.tokens -= 1.0
+
+
+_anilist_limiter = TokenBucketRateLimiter(rate=1.0, capacity=5.0)
 
 MEDIA_DETAIL_QUERY = """
 query ($id: Int) {
@@ -17,7 +52,11 @@ query ($id: Int) {
       romaji
       english
       native
+      userPreferred
     }
+    synonyms
+    countryOfOrigin
+    isAdult
     description(asHtml: false)
     coverImage {
       large
@@ -49,7 +88,7 @@ query ($id: Int) {
       rank
       isMediaSpoiler
     }
-    characters(sort: ROLE, perPage: 15) {
+    characters(sort: ROLE, perPage: 35) {
       edges {
         role
         node {
@@ -72,6 +111,21 @@ query ($id: Int) {
             large
           }
           languageV2
+        }
+      }
+    }
+    staff(perPage: 25) {
+      edges {
+        role
+        node {
+          id
+          name {
+            full
+            native
+          }
+          image {
+            large
+          }
         }
       }
     }
@@ -287,6 +341,8 @@ query (
   $genre: String,
   $genres: [String],
   $tag: String,
+  $tag_in: [String],
+  $tag_not_in: [String],
   $search: String,
   $format: MediaFormat,
   $status: MediaStatus,
@@ -308,6 +364,8 @@ query (
       genre: $genre,
       genre_in: $genres,
       tag: $tag,
+      tag_in: $tag_in,
+      tag_not_in: $tag_not_in,
       search: $search,
       format: $format,
       status: $status,
@@ -357,6 +415,9 @@ class AniListClient:
         variables: Optional[Dict[str, Any]] = None,
         action: str = "graphql_post",
         item_identifier: Optional[str] = None,
+        priority: int = RequestPriority.INTERACTIVE,
+        access_token: Optional[str] = None,
+        bypass_dedupe: bool = False,
     ) -> Dict[str, Any]:
         vars_dict = variables or {}
         if not item_identifier:
@@ -368,6 +429,11 @@ class AniListClient:
                 item_identifier = f"season:{vars_dict.get('season')}_{vars_dict.get('seasonYear')}"
             elif "page" in vars_dict:
                 item_identifier = f"page:{vars_dict['page']}"
+
+        effective_dedupe_key: Optional[str] = None if bypass_dedupe else item_identifier
+        if effective_dedupe_key and access_token:
+            token_hash = hashlib.sha256(access_token.encode("utf-8")).hexdigest()[:10]
+            effective_dedupe_key = f"{effective_dedupe_key}:u_{token_hash}"
 
         t0 = time.monotonic()
         breaker = http_pool.breaker("anilist")
@@ -382,15 +448,41 @@ class AniListClient:
             )
             raise RuntimeError("AniList circuit breaker open due to upstream throttling")
         client = http_pool.get_client("anilist", timeout=15.0)
-        try:
-            response = await client.post(
+
+        headers = {"Content-Type": "application/json", "Accept": "application/json"}
+        if access_token:
+            headers["Authorization"] = f"Bearer {access_token}"
+
+        async def _dispatch_http() -> httpx.Response:
+            res = await client.post(
                 self.base_url,
                 json={"query": query, "variables": vars_dict},
-                headers={"Content-Type": "application/json", "Accept": "application/json"},
+                headers=headers,
+            )
+            if res.status_code == 429:
+                res.raise_for_status()
+            return res
+
+        try:
+            response = await upstream_request_manager.execute(
+                "anilist",
+                _dispatch_http,
+                priority=priority,
+                dedupe_key=effective_dedupe_key,
+                action_name=action,
             )
             latency_ms = (time.monotonic() - t0) * 1000
+            if response.status_code == 401:
+                raise AniListAuthError("AniList access token is invalid or expired")
             if response.status_code == 429:
-                breaker.record_failure(429)
+                retry_after_str = response.headers.get("Retry-After")
+                cooldown_s = 60.0
+                if retry_after_str:
+                    try:
+                        cooldown_s = max(float(retry_after_str), 15.0)
+                    except ValueError:
+                        pass
+                breaker.record_failure(429, cooldown_s=cooldown_s)
                 SourceLogger.fire_and_forget(
                     "anilist",
                     action,
@@ -398,7 +490,7 @@ class AniListClient:
                     http_status=429,
                     latency_ms=latency_ms,
                     item_identifier=item_identifier,
-                    error_message="AniList HTTP 429 Too Many Requests",
+                    error_message=f"AniList HTTP 429 Too Many Requests (cooldown {cooldown_s:.0f}s)",
                     request_meta={"variables": vars_dict},
                 )
                 response.raise_for_status()
@@ -434,7 +526,20 @@ class AniListClient:
             latency_ms = (time.monotonic() - t0) * 1000
             code = exc.response.status_code if exc.response else None
             status_str = "RATE_LIMITED" if code == 429 else "FAILED"
-            breaker.record_failure(code)
+            cooldown_s: Optional[float] = None
+            err_msg = str(exc)
+            if code == 429 and exc.response is not None:
+                cooldown_s = 60.0
+                retry_after_str = exc.response.headers.get("Retry-After")
+                if retry_after_str:
+                    try:
+                        cooldown_s = max(float(retry_after_str), 15.0)
+                    except ValueError:
+                        pass
+                err_msg = f"AniList HTTP 429 Too Many Requests (cooldown {cooldown_s:.0f}s)"
+            if code == 401:
+                raise AniListAuthError("AniList access token is invalid or expired") from exc
+            breaker.record_failure(code, cooldown_s=cooldown_s)
             SourceLogger.fire_and_forget(
                 "anilist",
                 action,
@@ -442,7 +547,7 @@ class AniListClient:
                 http_status=code,
                 latency_ms=latency_ms,
                 item_identifier=item_identifier,
-                error_message=str(exc),
+                error_message=err_msg,
                 request_meta={"variables": vars_dict},
             )
             raise
@@ -461,7 +566,10 @@ class AniListClient:
             raise
         except Exception as exc:
             latency_ms = (time.monotonic() - t0) * 1000
-            breaker.record_failure()
+            # Local queue-wait timeouts / background rate-limit skips should not trip
+            # the circuit breaker multiple times for an already-paused upstream.
+            if not isinstance(exc, (TimeoutError, RuntimeError)):
+                breaker.record_failure()
             SourceLogger.fire_and_forget(
                 "anilist",
                 action,
@@ -473,7 +581,11 @@ class AniListClient:
             )
             raise
 
-    async def get_anime_by_id(self, anilist_id: int) -> Optional[Dict[str, Any]]:
+    async def get_anime_by_id(
+        self,
+        anilist_id: int,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> Optional[Dict[str, Any]]:
         """Fetch complete anime detail from AniList by ID."""
         try:
             data = await self._post(
@@ -481,6 +593,7 @@ class AniListClient:
                 {"id": anilist_id},
                 action="get_anime_by_id",
                 item_identifier=f"anilist:{anilist_id}",
+                priority=priority,
             )
             return data.get("Media")
         except httpx.HTTPStatusError as exc:
@@ -492,7 +605,11 @@ class AniListClient:
             logger.warning(f"Failed to fetch anime {anilist_id} from AniList: {e}")
             return None
 
-    async def get_relations_and_airing(self, anilist_id: int) -> Dict[str, Any]:
+    async def get_relations_and_airing(
+        self,
+        anilist_id: int,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> Dict[str, Any]:
         """Lightweight query for nextAiringEpisode and full franchise relation nodes."""
         try:
             data = await self._post(
@@ -500,6 +617,7 @@ class AniListClient:
                 {"id": anilist_id},
                 action="get_relations_and_airing",
                 item_identifier=f"anilist:{anilist_id}",
+                priority=priority,
             )
             return data.get("Media") or {}
         except Exception as e:
@@ -513,6 +631,8 @@ class AniListClient:
         genre: Optional[str] = None,
         genres: Optional[List[str]] = None,
         tag: Optional[str] = None,
+        tag_in: Optional[List[str]] = None,
+        tag_not_in: Optional[List[str]] = None,
         search: Optional[str] = None,
         format: Optional[str] = None,
         status: Optional[str] = None,
@@ -520,6 +640,7 @@ class AniListClient:
         season_year: Optional[int] = None,
         min_score: Optional[float] = None,
         sort: Optional[List[str]] = None,
+        priority: int = RequestPriority.INTERACTIVE,
     ) -> Tuple[List[Dict[str, Any]], bool]:
         """Fetch catalog page alongside AniList's Page.pageInfo.hasNextPage flag."""
         variables: Dict[str, Any] = {
@@ -531,8 +652,14 @@ class AniListClient:
             variables["genres"] = cleaned_genres
         elif genre and genre.strip():
             variables["genre"] = genre.strip()
-        if tag and tag.strip():
+        cleaned_tag_in = [t.strip() for t in tag_in if t and t.strip()] if tag_in else []
+        cleaned_tag_not_in = [t.strip() for t in tag_not_in if t and t.strip()] if tag_not_in else []
+        if cleaned_tag_in:
+            variables["tag_in"] = cleaned_tag_in
+        elif tag and tag.strip():
             variables["tag"] = tag.strip()
+        if cleaned_tag_not_in:
+            variables["tag_not_in"] = cleaned_tag_not_in
         if search:
             variables["search"] = search
         if format:
@@ -559,6 +686,7 @@ class AniListClient:
                 variables,
                 action="get_catalog_page",
                 item_identifier=f"catalog:p{page}_search_{search or 'none'}",
+                priority=priority,
             )
             page_obj = data.get("Page", {}) or {}
             media = page_obj.get("media", []) or []
@@ -576,6 +704,8 @@ class AniListClient:
         genre: Optional[str] = None,
         genres: Optional[List[str]] = None,
         tag: Optional[str] = None,
+        tag_in: Optional[List[str]] = None,
+        tag_not_in: Optional[List[str]] = None,
         search: Optional[str] = None,
         format: Optional[str] = None,
         status: Optional[str] = None,
@@ -591,6 +721,8 @@ class AniListClient:
             genre=genre,
             genres=genres,
             tag=tag,
+            tag_in=tag_in,
+            tag_not_in=tag_not_in,
             search=search,
             format=format,
             status=status,
@@ -671,6 +803,184 @@ class AniListClient:
             logger.warning(f"Failed to fetch airing schedule from AniList: {e}")
             return []
 
+    async def get_viewer(self, access_token: str) -> Dict[str, Any]:
+        """Fetch authenticated AniList user profile using Viewer query."""
+        data = await self._post(
+            VIEWER_QUERY,
+            {},
+            action="get_viewer",
+            item_identifier="viewer",
+            priority=RequestPriority.INTERACTIVE,
+            access_token=access_token,
+            bypass_dedupe=True,
+        )
+        viewer = data.get("Viewer")
+        if not viewer:
+            raise AniListAuthError("AniList Viewer profile could not be retrieved")
+        return viewer
+
+    async def get_media_list_collection(
+        self,
+        access_token: str,
+        user_id: int,
+        status: Optional[str] = None,
+        chunk: int = 1,
+        per_chunk: int = 500,
+    ) -> Dict[str, Any]:
+        """Fetch paginated user anime MediaListCollection chunk from AniList."""
+        variables: Dict[str, Any] = {
+            "userId": user_id,
+            "type": "ANIME",
+            "chunk": chunk,
+            "perChunk": per_chunk,
+        }
+        if status:
+            variables["status"] = status.upper()
+        data = await self._post(
+            MEDIA_LIST_COLLECTION_QUERY,
+            variables,
+            action="get_media_list_collection",
+            item_identifier=f"medialist:{user_id}:c{chunk}",
+            priority=RequestPriority.INTERACTIVE,
+            access_token=access_token,
+            bypass_dedupe=True,
+        )
+        return data.get("MediaListCollection") or {}
+
+    async def get_all_media_list_entries(
+        self,
+        access_token: str,
+        user_id: int,
+        status: Optional[str] = None,
+        max_chunks: int = 20,
+    ) -> List[Dict[str, Any]]:
+        """Fetch all anime watchlist entries across all MediaListCollection chunks, deduplicated by entry id."""
+        seen_entry_ids: set[int] = set()
+        entries: List[Dict[str, Any]] = []
+        chunk = 1
+        while chunk <= max_chunks:
+            coll = await self.get_media_list_collection(
+                access_token=access_token,
+                user_id=user_id,
+                status=status,
+                chunk=chunk,
+                per_chunk=500,
+            )
+            for list_group in coll.get("lists") or []:
+                for entry in list_group.get("entries") or []:
+                    entry_id = entry.get("id")
+                    if entry_id is not None:
+                        if entry_id in seen_entry_ids:
+                            continue
+                        seen_entry_ids.add(entry_id)
+                    entries.append(entry)
+            if not coll.get("hasNextChunk"):
+                break
+            chunk += 1
+        return entries
+
+    async def get_media_list_entry(
+        self,
+        access_token: str,
+        user_id: int,
+        media_id: int,
+    ) -> Optional[Dict[str, Any]]:
+        """Fetch a single MediaList entry for a user and anime ID (returns None if absent)."""
+        try:
+            data = await self._post(
+                MEDIA_LIST_ENTRY_QUERY,
+                {"userId": user_id, "mediaId": media_id},
+                action="get_media_list_entry",
+                item_identifier=f"medialist_entry:{user_id}:{media_id}",
+                priority=RequestPriority.INTERACTIVE,
+                access_token=access_token,
+                bypass_dedupe=True,
+            )
+            return data.get("MediaList")
+        except Exception as exc:
+            if "Not Found" in str(exc):
+                return None
+            raise
+
+    async def save_media_list_entry(
+        self,
+        access_token: str,
+        *,
+        media_id: int,
+        entry_id: Optional[int] = None,
+        status: Optional[str] = None,
+        progress: Optional[int] = None,
+        score: Optional[float] = None,
+        repeat: Optional[int] = None,
+        notes: Optional[str] = None,
+        private: Optional[bool] = None,
+        started_at: Optional[Dict[str, Optional[int]]] = None,
+        completed_at: Optional[Dict[str, Optional[int]]] = None,
+    ) -> Dict[str, Any]:
+        """Create or update an anime list entry via AniList SaveMediaListEntry mutation."""
+        variables: Dict[str, Any] = {"mediaId": media_id}
+        if entry_id is not None:
+            variables["id"] = entry_id
+        if status is not None:
+            variables["status"] = status.upper()
+        if progress is not None:
+            variables["progress"] = progress
+        if score is not None:
+            variables["score"] = score
+        if repeat is not None:
+            variables["repeat"] = repeat
+        if notes is not None:
+            variables["notes"] = notes
+        if private is not None:
+            variables["private"] = private
+        if started_at is not None:
+            variables["startedAt"] = started_at
+        if completed_at is not None:
+            variables["completedAt"] = completed_at
+
+        data = await self._post(
+            SAVE_MEDIA_LIST_ENTRY_MUTATION,
+            variables,
+            action="save_media_list_entry",
+            item_identifier=f"save_entry:{media_id}",
+            priority=RequestPriority.INTERACTIVE,
+            access_token=access_token,
+            bypass_dedupe=True,
+        )
+        saved = data.get("SaveMediaListEntry")
+        if not saved:
+            raise RuntimeError("AniList SaveMediaListEntry returned empty payload")
+        return saved
+
+    async def delete_media_list_entry(self, access_token: str, entry_id: int) -> bool:
+        """Delete an anime list entry via AniList DeleteMediaListEntry mutation."""
+        data = await self._post(
+            DELETE_MEDIA_LIST_ENTRY_MUTATION,
+            {"id": entry_id},
+            action="delete_media_list_entry",
+            item_identifier=f"delete_entry:{entry_id}",
+            priority=RequestPriority.INTERACTIVE,
+            access_token=access_token,
+            bypass_dedupe=True,
+        )
+        res = data.get("DeleteMediaListEntry") or {}
+        return bool(res.get("deleted", False))
+
+    async def get_media_tag_collection(self) -> List[Dict[str, Any]]:
+        """Fetch full AniList MediaTagCollection with categories, descriptions, and adult flags."""
+        try:
+            data = await self._post(
+                MEDIA_TAG_COLLECTION_QUERY,
+                {},
+                action="get_media_tag_collection",
+                item_identifier="media_tag_collection",
+                priority=RequestPriority.BACKGROUND,
+            )
+            return data.get("MediaTagCollection") or []
+        except Exception as e:
+            logger.warning(f"Failed to fetch MediaTagCollection from AniList: {e}")
+            return []
+
 
 AIRING_SCHEDULE_QUERY = """
 query ($airingAt_greater: Int, $airingAt_lesser: Int, $page: Int, $perPage: Int) {
@@ -699,6 +1009,184 @@ query ($airingAt_greater: Int, $airingAt_lesser: Int, $page: Int, $perPage: Int)
         genres
       }
     }
+  }
+}
+"""
+
+VIEWER_QUERY = """
+query {
+  Viewer {
+    id
+    name
+    siteUrl
+    avatar {
+      large
+      medium
+    }
+    options {
+      titleLanguage
+      displayAdultContent
+    }
+    mediaListOptions {
+      scoreFormat
+    }
+    statistics {
+      anime {
+        count
+        meanScore
+        episodesWatched
+      }
+    }
+  }
+}
+"""
+
+MEDIA_LIST_COLLECTION_QUERY = """
+query ($userId: Int, $type: MediaType, $status: MediaListStatus, $chunk: Int, $perChunk: Int) {
+  MediaListCollection(userId: $userId, type: $type, status: $status, chunk: $chunk, perChunk: $perChunk) {
+    hasNextChunk
+    lists {
+      name
+      isCustomList
+      status
+      entries {
+        id
+        mediaId
+        status
+        score(format: POINT_10_DECIMAL)
+        progress
+        repeat
+        notes
+        private
+        updatedAt
+        startedAt {
+          year
+          month
+          day
+        }
+        completedAt {
+          year
+          month
+          day
+        }
+        media {
+          id
+          idMal
+          title {
+            romaji
+            english
+            native
+          }
+          format
+          status
+          episodes
+          duration
+          season
+          seasonYear
+          averageScore
+          popularity
+          bannerImage
+          coverImage {
+            large
+            medium
+          }
+          genres
+        }
+      }
+    }
+  }
+}
+"""
+
+MEDIA_LIST_ENTRY_QUERY = """
+query ($userId: Int, $mediaId: Int) {
+  MediaList(userId: $userId, mediaId: $mediaId) {
+    id
+    mediaId
+    status
+    score(format: POINT_10_DECIMAL)
+    progress
+    repeat
+    notes
+    private
+    updatedAt
+    startedAt {
+      year
+      month
+      day
+    }
+    completedAt {
+      year
+      month
+      day
+    }
+  }
+}
+"""
+
+SAVE_MEDIA_LIST_ENTRY_MUTATION = """
+mutation (
+  $id: Int,
+  $mediaId: Int,
+  $status: MediaListStatus,
+  $score: Float,
+  $progress: Int,
+  $repeat: Int,
+  $notes: String,
+  $private: Boolean,
+  $startedAt: FuzzyDateInput,
+  $completedAt: FuzzyDateInput
+) {
+  SaveMediaListEntry(
+    id: $id,
+    mediaId: $mediaId,
+    status: $status,
+    score: $score,
+    progress: $progress,
+    repeat: $repeat,
+    notes: $notes,
+    private: $private,
+    startedAt: $startedAt,
+    completedAt: $completedAt
+  ) {
+    id
+    mediaId
+    status
+    score(format: POINT_10_DECIMAL)
+    progress
+    repeat
+    notes
+    private
+    updatedAt
+    startedAt {
+      year
+      month
+      day
+    }
+    completedAt {
+      year
+      month
+      day
+    }
+  }
+}
+"""
+
+DELETE_MEDIA_LIST_ENTRY_MUTATION = """
+mutation ($id: Int) {
+  DeleteMediaListEntry(id: $id) {
+    deleted
+  }
+}
+"""
+
+MEDIA_TAG_COLLECTION_QUERY = """
+query {
+  MediaTagCollection {
+    name
+    description
+    category
+    isAdult
   }
 }
 """

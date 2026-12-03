@@ -4,6 +4,7 @@ class AppRoutes {
   static const String register = '/auth/register';
   static const String verifyEmail = '/auth/verify-email';
   static const String forgotPassword = '/auth/forgot-password';
+  static const String anilistOAuthCallback = '/oauth/anilist/callback';
 
   // Main shell destinations
   static const String discover = '/discover';
@@ -29,8 +30,10 @@ class AppRoutes {
   static const String compare = '/compare';
   static const String watchParty = '/watch-party';
   static const String adminDashboard = '/admin/dashboard';
+  static const String settings = '/settings/:category';
 
   static String animeDetailRoute(int id) => '/anime/$id';
   static String postDetailRoute(int id) => '/post/$id';
   static String postEditRoute(int id) => '/post/$id/edit';
+  static String settingsRoute(String category) => '/settings/$category';
 }

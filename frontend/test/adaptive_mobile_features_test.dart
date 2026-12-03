@@ -144,9 +144,9 @@ void main() {
       await notifier.pushNotification(
         AppNotification(
           id: 'test_2',
-          title: 'Sync Complete',
-          body: 'Catalog updated',
-          type: AppNotificationType.sync,
+          title: 'Episode Reminder',
+          body: 'New episode notification ready',
+          type: AppNotificationType.episodeReminder,
           createdAt: DateTime(2026, 11, 12, 17),
         ),
       );
@@ -154,6 +154,8 @@ void main() {
       final state = container.read(notificationsProvider);
       expect(state.items.length, greaterThanOrEqualTo(2));
       expect(state.unreadCount, greaterThanOrEqualTo(2));
+      // Advance FakeAsync past FeatureFlagsNotifier's 500ms fallback timer.
+      await tester.pump(const Duration(seconds: 1));
     });
   });
 

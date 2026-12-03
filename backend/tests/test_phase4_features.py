@@ -28,20 +28,56 @@ MOCK_ANIME_P4 = {
 
 @pytest.mark.asyncio
 async def test_seiyuu_constellation():
+    from app.models.character import Character, VoiceActor
+
+    uid = uuid.uuid4().hex[:8]
+    va_shared_name = f"Kenjiro Tsuda {uid}"
+    al_main = 980000 + int(uid[:4], 16)
+    al_cross = 990000 + int(uid[:4], 16)
+
     async with async_session_factory() as db:
-        await AnimeService.upsert_from_anilist(db, MOCK_ANIME_P4)
+        anime_main = await AnimeService.upsert_from_anilist(
+            db,
+            {
+                **MOCK_ANIME_P4,
+                "id": al_main,
+                "idMal": al_main,
+                "title": {"romaji": f"Seiyuu Main {uid}", "english": f"Seiyuu Main {uid}"},
+            },
+        )
+        anime_cross = await AnimeService.upsert_from_anilist(
+            db,
+            {
+                **MOCK_ANIME_P4,
+                "id": al_cross,
+                "idMal": al_cross,
+                "title": {"romaji": f"Cross Reference Show {uid}", "english": f"Cross Reference Show {uid}"},
+            },
+        )
+        char_1 = Character(anime_id=anime_main.id, name_full=f"Hero Main {uid}", role="MAIN")
+        char_2 = Character(anime_id=anime_cross.id, name_full=f"Side Cross {uid}", role="SUPPORTING")
+        db.add_all([char_1, char_2])
+        await db.flush()
+        db.add_all(
+            [
+                VoiceActor(character_id=char_1.id, name_full=va_shared_name, language="Japanese"),
+                VoiceActor(character_id=char_2.id, name_full=va_shared_name, language="Japanese"),
+            ]
+        )
+        await db.commit()
+        main_id = anime_main.id
 
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        res = await client.get("/api/v1/anime/88822/seiyuu-constellation")
+        res = await client.get(f"/api/v1/anime/{main_id}/seiyuu-constellation")
         assert res.status_code == 200, res.text
         data = res.json()
-        assert data["anime_id"] == 88822
+        assert data["anime_id"] == main_id
         assert len(data["constellation"]) >= 1
-        node = data["constellation"][0]
-        assert "voice_actor_name" in node
+        node = next(n for n in data["constellation"] if n["voice_actor_name"] == va_shared_name)
         assert len(node["iconic_roles"]) >= 1
+        assert node["iconic_roles"][0]["character_name"] == f"Side Cross {uid}"
 
 
 @pytest.mark.asyncio
@@ -51,6 +87,7 @@ async def test_watch_party_flow():
     ) as client:
         uid = uuid.uuid4().hex[:8]
         async with async_session_factory() as db:
+            await AnimeService.upsert_from_anilist(db, MOCK_ANIME_P4)
             user = User(
                 email=f"host_{uid}@anitrack.com",
                 username=f"host_{uid}",

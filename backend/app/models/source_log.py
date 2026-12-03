@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import DateTime, Float, Index, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 from app.db.database import Base
 
@@ -13,6 +13,7 @@ class ExternalSourceLog(Base):
     action: Mapped[str] = mapped_column(String(100), index=True, nullable=False)  # get_anime_by_id, get_imdb_details, etc.
     item_identifier: Mapped[Optional[str]] = mapped_column(String(100), index=True, nullable=True)  # anilist:167152, imdb:tt12345, title
     status: Mapped[str] = mapped_column(String(30), index=True, nullable=False)  # SUCCESS, FAILED, RATE_LIMITED, TIMEOUT, CIRCUIT_OPEN
+    is_cached: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     http_status: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     error_message: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)

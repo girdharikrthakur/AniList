@@ -1,7 +1,8 @@
 import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator
+from app.auth.crypto import sign_media_path
 
 
 VALID_CATEGORIES = {
@@ -95,6 +96,12 @@ class ReportResponse(BaseModel):
 
     model_config = {"from_attributes": True}
 
+    @field_serializer("screenshot_url", check_fields=False)
+    def _sign_screenshot_url(self, val: Optional[str]) -> Optional[str]:
+        if val and val.startswith("/media/reports/") and "?exp=" not in val:
+            return sign_media_path(val, expires_in=86400)
+        return val
+
 
 class ReportSummaryResponse(BaseModel):
     ticket_id: str
@@ -107,6 +114,12 @@ class ReportSummaryResponse(BaseModel):
     resolved_at: Optional[datetime] = None
 
     model_config = {"from_attributes": True}
+
+    @field_serializer("screenshot_url", check_fields=False)
+    def _sign_screenshot_url(self, val: Optional[str]) -> Optional[str]:
+        if val and val.startswith("/media/reports/") and "?exp=" not in val:
+            return sign_media_path(val, expires_in=86400)
+        return val
 
 
 class ReportAdminUpdateRequest(BaseModel):

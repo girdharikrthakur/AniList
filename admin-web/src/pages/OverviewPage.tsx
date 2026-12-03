@@ -35,6 +35,8 @@ interface OverviewPageProps {
   onCreateAnime: () => void;
   onBulkImport: () => void;
   onRepairAssets: () => void;
+  canWriteCatalog?: boolean;
+  canSync?: boolean;
 }
 
 export const OverviewPage: React.FC<OverviewPageProps> = ({
@@ -42,6 +44,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   onCreateAnime,
   onBulkImport,
   onRepairAssets,
+  canWriteCatalog = true,
+  canSync = true,
 }) => {
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ['admin-analytics-overview'],
@@ -78,7 +82,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   const { stats, daily_signups, daily_ratings, format_breakdown, top_genres, zero_result_searches } = data;
 
   const mergedTimeSeries = daily_signups.map((pt, idx) => ({
-    label: pt.label.slice(5),
+    label: pt.label.length > 5 ? pt.label.slice(5) : pt.label,
     signups: pt.value,
     ratings: daily_ratings[idx]?.value ?? 0,
   }));
@@ -158,21 +162,27 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
           </button>
           <button
             onClick={onRepairAssets}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] px-3 py-2 sm:py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-white/5 transition"
+            disabled={!canSync}
+            title={!canSync ? 'Requires sync:trigger permission' : undefined}
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] px-3 py-2 sm:py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-white/5 transition disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <IconWrench className="h-3.5 w-3.5 text-orange-500" />
             Repair Assets
           </button>
           <button
             onClick={onBulkImport}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] px-3 py-2 sm:py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-white/5 transition"
+            disabled={!canWriteCatalog}
+            title={!canWriteCatalog ? 'Requires catalog:write permission' : undefined}
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] px-3 py-2 sm:py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-white/5 transition disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <IconDownload className="h-3.5 w-3.5 text-sky-500" />
             Bulk Import
           </button>
           <button
             onClick={onCreateAnime}
-            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white px-3.5 py-2 sm:py-1.5 text-xs font-semibold shadow-xs transition"
+            disabled={!canWriteCatalog}
+            title={!canWriteCatalog ? 'Requires catalog:write permission' : undefined}
+            className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white px-3.5 py-2 sm:py-1.5 text-xs font-semibold shadow-xs transition disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <IconPlus className="h-3.5 w-3.5" />
             New Anime

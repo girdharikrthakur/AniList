@@ -1,6 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:go_router/go_router.dart';
+import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/widgets/main_shell.dart';
+import 'package:anitrack/l10n/generated/app_localizations.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -60,6 +65,102 @@ void main() {
       expect(navRail.unselectedIconTheme?.color, equals(const Color(0xFF64748B)));
       expect(navRail.selectedLabelTextStyle?.color, equals(theme.colorScheme.primary));
       expect(navRail.unselectedLabelTextStyle?.color, equals(const Color(0xFF64748B)));
+    });
+  });
+
+  group('Desktop Sidebar Persistence & Responsive Collapse', () {
+    GoRouter buildTestRouter(GlobalKey<NavigatorState> shellKey) {
+      return GoRouter(
+        initialLocation: AppRoutes.discover,
+        routes: [
+          ShellRoute(
+            navigatorKey: shellKey,
+            builder: (context, state, child) => MainShell(
+              shellChild: child,
+              currentPath: state.uri.path,
+              shellNavigatorKey: shellKey,
+            ),
+            routes: [
+              GoRoute(
+                parentNavigatorKey: shellKey,
+                path: AppRoutes.discover,
+                builder: (context, state) => Scaffold(
+                  body: Center(
+                    child: ElevatedButton(
+                      onPressed: () => context.push(AppRoutes.animeDetailRoute(42)),
+                      child: const Text('Open Anime Detail'),
+                    ),
+                  ),
+                ),
+              ),
+              GoRoute(
+                parentNavigatorKey: shellKey,
+                path: '/anime/:id',
+                builder: (context, state) => Scaffold(
+                  appBar: AppBar(title: Text('Anime ${state.pathParameters['id']}')),
+                  body: const Center(child: Text('Detail Body')),
+                ),
+              ),
+            ],
+          ),
+        ],
+      );
+    }
+
+    testWidgets('Sidebar stays visible on pushed detail route, supports collapse button, and auto-collapses when width shrinks',
+        (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final shellKey = GlobalKey<NavigatorState>(debugLabel: 'testShell');
+      final router = buildTestRouter(shellKey);
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: MaterialApp.router(
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            routerConfig: router,
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Sidebar is expanded on 1400px desktop
+      expect(find.text('Discover'), findsOneWidget);
+      expect(find.text('My List'), findsOneWidget);
+
+      // Push Anime Detail page -> sidebar must remain visible
+      await tester.tap(find.text('Open Anime Detail'));
+      await tester.pumpAndSettle();
+      expect(find.text('Detail Body'), findsOneWidget);
+      expect(find.text('Discover'), findsOneWidget);
+      expect(find.text('My List'), findsOneWidget);
+
+      // Manual collapse button shrinks sidebar to icon-only and shows expand button
+      await tester.tap(find.byTooltip('Collapse sidebar'));
+      await tester.pumpAndSettle();
+      expect(find.text('My List'), findsNothing);
+      expect(find.byTooltip('Expand sidebar'), findsOneWidget);
+
+      // Expand button restores full sidebar labels
+      await tester.tap(find.byTooltip('Expand sidebar'));
+      await tester.pumpAndSettle();
+      expect(find.text('My List'), findsOneWidget);
+
+      // Shrinking width to 1000px (< 1200px) auto-collapses sidebar while keeping it visible
+      tester.view.physicalSize = const Size(1000, 900);
+      await tester.pumpAndSettle();
+      expect(find.text('Detail Body'), findsOneWidget);
+      expect(find.text('My List'), findsNothing);
+
+      // Widening back to 1400px restores expanded sidebar automatically
+      tester.view.physicalSize = const Size(1400, 900);
+      await tester.pumpAndSettle();
+      expect(find.text('My List'), findsOneWidget);
     });
   });
 }

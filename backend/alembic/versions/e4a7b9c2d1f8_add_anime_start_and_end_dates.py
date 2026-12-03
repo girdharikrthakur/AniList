@@ -48,29 +48,54 @@ def upgrade() -> None:
     """))
 
     # 3. Fallback for anime without episode air dates using season & season_year
-    conn.execute(sa.text("""
-        UPDATE anime
-        SET start_date = CASE
-            WHEN season = 'WINTER' THEN printf('%04d-01-01', season_year)
-            WHEN season = 'SPRING' THEN printf('%04d-04-01', season_year)
-            WHEN season = 'SUMMER' THEN printf('%04d-07-01', season_year)
-            WHEN season = 'FALL' THEN printf('%04d-10-01', season_year)
-            ELSE printf('%04d-01-01', season_year)
-        END
-        WHERE start_date IS NULL AND season_year IS NOT NULL
-    """))
+    if conn.dialect.name == "sqlite":
+        conn.execute(sa.text("""
+            UPDATE anime
+            SET start_date = CASE
+                WHEN season = 'WINTER' THEN printf('%04d-01-01', season_year)
+                WHEN season = 'SPRING' THEN printf('%04d-04-01', season_year)
+                WHEN season = 'SUMMER' THEN printf('%04d-07-01', season_year)
+                WHEN season = 'FALL' THEN printf('%04d-10-01', season_year)
+                ELSE printf('%04d-01-01', season_year)
+            END
+            WHERE start_date IS NULL AND season_year IS NOT NULL
+        """))
 
-    conn.execute(sa.text("""
-        UPDATE anime
-        SET end_date = CASE
-            WHEN season = 'WINTER' THEN printf('%04d-03-31', season_year)
-            WHEN season = 'SPRING' THEN printf('%04d-06-30', season_year)
-            WHEN season = 'SUMMER' THEN printf('%04d-09-30', season_year)
-            WHEN season = 'FALL' THEN printf('%04d-12-31', season_year)
-            ELSE printf('%04d-12-31', season_year)
-        END
-        WHERE end_date IS NULL AND status = 'FINISHED' AND season_year IS NOT NULL
-    """))
+        conn.execute(sa.text("""
+            UPDATE anime
+            SET end_date = CASE
+                WHEN season = 'WINTER' THEN printf('%04d-03-31', season_year)
+                WHEN season = 'SPRING' THEN printf('%04d-06-30', season_year)
+                WHEN season = 'SUMMER' THEN printf('%04d-09-30', season_year)
+                WHEN season = 'FALL' THEN printf('%04d-12-31', season_year)
+                ELSE printf('%04d-12-31', season_year)
+            END
+            WHERE end_date IS NULL AND status = 'FINISHED' AND season_year IS NOT NULL
+        """))
+    else:
+        conn.execute(sa.text("""
+            UPDATE anime
+            SET start_date = CASE
+                WHEN season = 'WINTER' THEN MAKE_DATE(season_year, 1, 1)
+                WHEN season = 'SPRING' THEN MAKE_DATE(season_year, 4, 1)
+                WHEN season = 'SUMMER' THEN MAKE_DATE(season_year, 7, 1)
+                WHEN season = 'FALL' THEN MAKE_DATE(season_year, 10, 1)
+                ELSE MAKE_DATE(season_year, 1, 1)
+            END
+            WHERE start_date IS NULL AND season_year IS NOT NULL AND season_year BETWEEN 1900 AND 2200
+        """))
+
+        conn.execute(sa.text("""
+            UPDATE anime
+            SET end_date = CASE
+                WHEN season = 'WINTER' THEN MAKE_DATE(season_year, 3, 31)
+                WHEN season = 'SPRING' THEN MAKE_DATE(season_year, 6, 30)
+                WHEN season = 'SUMMER' THEN MAKE_DATE(season_year, 9, 30)
+                WHEN season = 'FALL' THEN MAKE_DATE(season_year, 12, 31)
+                ELSE MAKE_DATE(season_year, 12, 31)
+            END
+            WHERE end_date IS NULL AND status = 'FINISHED' AND season_year IS NOT NULL AND season_year BETWEEN 1900 AND 2200
+        """))
 
 
 def downgrade() -> None:

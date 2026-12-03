@@ -96,6 +96,7 @@ void main() {
       'theme_preset_id': 'cyan',
       'oled_mode': true,
       'font_family_id': 'jetbrains_mono',
+      'font_scale': 1.25,
       'title_language': 'English',
       'preferred_streaming': 'Netflix',
       'auto_play_trailers': true,
@@ -108,6 +109,7 @@ void main() {
     expect(prefs.themePresetId, equals('cyan'));
     expect(prefs.oledMode, isTrue);
     expect(prefs.fontFamilyId, equals('jetbrains_mono'));
+    expect(prefs.fontScale, equals(1.25));
     expect(prefs.titleLanguage, equals('English'));
     expect(prefs.preferredStreaming, equals('Netflix'));
     expect(prefs.autoPlayTrailers, isTrue);
@@ -117,7 +119,13 @@ void main() {
     final restored = UserPreferences.fromMap(prefs.toStorageMap());
     expect(restored.themePresetId, equals('cyan'));
     expect(restored.oledMode, isTrue);
+    expect(restored.fontScale, equals(1.25));
     expect(restored.titleLanguage, equals('English'));
+
+    final clampedHigh = UserPreferences.fromMap({'font_scale': 4.0});
+    final clampedLow = UserPreferences.fromMap({'font_scale': 0.2});
+    expect(clampedHigh.fontScale, equals(UserPreferences.maxFontScale));
+    expect(clampedLow.fontScale, equals(UserPreferences.minFontScale));
   });
 
   test('SearchFilter.hasFilters treats default popularity sort as no active filter', () {
@@ -174,18 +182,10 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(
-      find.descendant(of: find.byType(NavigationRail), matching: find.text('Overview')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: find.byType(NavigationRail), matching: find.text('Catalog')),
-      findsOneWidget,
-    );
-    expect(
-      find.descendant(of: find.byType(NavigationRail), matching: find.text('Users')),
-      findsNothing,
-    );
+    expect(find.text('Executive Overview'), findsWidgets);
+    expect(find.text('Analytics & BI'), findsOneWidget);
+    expect(find.text('Catalog Grid'), findsNothing);
+    expect(find.text('Users & Permissions'), findsNothing);
     expect(find.text('Create Anime'), findsNothing);
     expect(find.byTooltip('Add Custom Anime'), findsNothing);
   });

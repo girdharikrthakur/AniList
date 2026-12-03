@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   IconSearchMinimal,
@@ -23,10 +24,20 @@ import {
   IconCpu,
   IconDevice,
 } from '../components/MinimalistIcons';
+import { useConfirm } from '../components/ConfirmModal';
 import { adminApi } from '../lib/api';
+import {
+  parseUtcDate,
+  formatSmartDateTime,
+  formatRelativeTime,
+  formatPeakWindowWithLocal,
+  formatUtcAndLocalTooltip,
+} from '../lib/dateUtils';
 import { BulkActionBar } from '../components/BulkActionBar';
+import { CustomSelect } from '../components/CustomDropdown';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorStateCard } from '../components/ErrorStateCard';
+import { CountryBadge } from '../components/CountryBadge';
 import type {
   AdminUserItem,
   UserBehaviorInsights,
@@ -45,6 +56,7 @@ type MainAnalyticsTab = 'behavior' | 'ratings' | 'telemetry';
 
 export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, onNavigate }) => {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [mainTab, setMainTab] = useState<MainAnalyticsTab>('behavior');
 
   // ==========================================
@@ -54,7 +66,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
   const [roleFilter, setRoleFilter] = useState('');
   const [userPage, setUserPage] = useState(1);
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
-  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'timeline'>('profile');
+  const [activeSubTab, setActiveSubTab] = useState<'profile' | 'hardware' | 'timeline'>('profile');
   const [timelineFilter, setTimelineFilter] = useState<string>('ALL');
 
   // 1. Fetch user directory (available across all tabs for scoping)
@@ -199,6 +211,20 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
   const [rawPlatform, setRawPlatform] = useState('ALL');
   const [rawPage, setRawPage] = useState(1);
   const [inspectEventItem, setInspectEventItem] = useState<RawBehaviorEventItem | null>(null);
+  const [retentionDays, setRetentionDays] = useState<string>('90');
+  const [lastPurgeSummary, setLastPurgeSummary] = useState<string | null>(null);
+
+  const purgeTelemetryMut = useMutation({
+    mutationFn: (days: number) => adminApi.purgeExpiredTelemetry(days),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['admin-raw-events'] });
+      qc.invalidateQueries({ queryKey: ['admin-device-stats'] });
+      const msg = `Purged ${res.events_purged} behavior events and ${res.search_queries_purged} search logs older than ${res.retention_days} days`;
+      setLastPurgeSummary(msg);
+      onToast(msg);
+    },
+    onError: () => onToast('Failed to purge expired telemetry events.', 'err'),
+  });
 
   const rawEventsQuery = useQuery({
     queryKey: ['admin-raw-events', rawSearch, rawCategory, rawDeviceClass, rawPlatform, selectedUserId, rawPage],
@@ -212,21 +238,21 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
         page: rawPage,
         per_page: 25,
       }),
-    enabled: mainTab === 'telemetry',
+    enabled: mainTab === 'telemetry' || mainTab === 'behavior',
     refetchInterval: 8000,
   });
 
   const deviceStatsQuery = useQuery({
-    queryKey: ['admin-device-stats'],
-    queryFn: () => adminApi.getDeviceEnvironmentStats(30),
-    enabled: mainTab === 'telemetry',
+    queryKey: ['admin-device-stats', selectedUserId],
+    queryFn: () => adminApi.getDeviceEnvironmentStats(30, selectedUserId),
+    enabled: mainTab === 'telemetry' || mainTab === 'behavior',
     staleTime: 30_000,
   });
 
   const deviceTelemetryQuery = useQuery({
-    queryKey: ['admin-analytics-telemetry', 30],
-    queryFn: () => adminApi.getDeviceTelemetryAnalytics(30),
-    enabled: mainTab === 'telemetry',
+    queryKey: ['admin-analytics-telemetry', 30, selectedUserId],
+    queryFn: () => adminApi.getDeviceTelemetryAnalytics(30, selectedUserId),
+    enabled: mainTab === 'telemetry' || mainTab === 'behavior',
     staleTime: 30_000,
   });
 
@@ -253,6 +279,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
         viewport: (parsed.viewport || parsed.viewport_resolution) as string | undefined,
         dpr: (parsed.dpr || parsed.device_pixel_ratio) as number | undefined,
         hz: (parsed.refresh_rate_hz || parsed.refresh_rate) as number | undefined,
+        country: (parsed.country_code || parsed.country || parsed.locale_country) as string | undefined,
       };
     } catch {
       return null;
@@ -411,31 +438,31 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
             </button>
           )}
 
-          <div className="relative">
-            <select
-              value={selectedUserId ?? ''}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (!val) {
-                  setSelectedUserId(null);
-                  onToast('Viewing all user data.');
-                } else {
-                  const uid = Number(val);
-                  setSelectedUserId(uid);
-                  const u = usersList.find((item) => item.id === uid);
-                  onToast(`Scoped to ${u?.username || `User #${uid}`}.`);
-                }
-              }}
-              className="px-2.5 py-1 text-xs rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] text-slate-700 dark:text-slate-200 outline-none focus:border-orange-500 font-sans cursor-pointer"
-            >
-              <option value="">Switch Scope: All Users (Global)</option>
-              {usersList.map((u) => (
-                <option key={u.id} value={u.id}>
-                  {u.username} (#{u.id}) {u.role ? `[${u.role}]` : ''}
-                </option>
-              ))}
-            </select>
-          </div>
+          <CustomSelect
+            value={selectedUserId != null ? String(selectedUserId) : ''}
+            onChange={(val) => {
+              if (!val) {
+                setSelectedUserId(null);
+                onToast('Viewing all user data.');
+              } else {
+                const uid = Number(val);
+                setSelectedUserId(uid);
+                const u = usersList.find((item) => item.id === uid);
+                onToast(`Scoped to ${u?.username || `User #${uid}`}.`);
+              }
+            }}
+            searchable={true}
+            align="right"
+            className="min-w-[230px]"
+            options={[
+              { value: '', label: 'Switch Scope: All Users (Global)' },
+              ...usersList.map((u) => ({
+                value: String(u.id),
+                label: `${u.username} (#${u.id})`,
+                hint: u.role ? `Role: ${u.role}` : undefined,
+              })),
+            ]}
+          />
         </div>
       </div>
 
@@ -443,7 +470,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
       {/* SECTION 1: Behavioral Profiles & User Taste Radar         */}
       {/* ========================================================= */}
       {mainTab === 'behavior' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start animate-tab-enter gpu-layer">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start animate-tab-enter">
           {/* Left Column: User Directory Selector (4 cols on lg) */}
           <div className="lg:col-span-4 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
             <div className="flex items-center justify-between">
@@ -558,10 +585,11 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                           {u.username.slice(0, 2).toUpperCase()}
                         </div>
                         <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
+                          <div className="flex items-center gap-1.5 flex-wrap">
                             <span className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
                               {u.username}
                             </span>
+                            <CountryBadge countryCode={u.country_code} />
                             <span className="text-[10px] font-mono text-slate-400 shrink-0">
                               #{u.id}
                             </span>
@@ -637,7 +665,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2">
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 pt-2">
                   <div className="p-3.5 rounded-lg border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02]">
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Audience Size</span>
                     <div className="text-xl font-bold text-slate-900 dark:text-white font-mono mt-0.5">
@@ -659,13 +687,74 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                     <div className="text-xl font-bold text-sky-500 font-mono mt-0.5">
                       {deviceTelemetryQuery.data?.total_unique_devices ?? 0}
                     </div>
-                    <p className="text-[11px] text-slate-400 mt-0.5">Fingerprinted devices</p>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Fingerprinted physical devices</p>
+                  </div>
+
+                  <div className="p-3.5 rounded-lg border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02]">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">Fleet Active Sessions</span>
+                    <div className="text-xl font-bold text-emerald-500 font-mono mt-0.5">
+                      {deviceStatsQuery.data?.total_events_sample ?? 0}
+                    </div>
+                    <p className="text-[11px] text-slate-400 mt-0.5">Sampled interaction events</p>
+                  </div>
+                </div>
+
+                {/* Global Hardware Fleet & Distribution Preview */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
+                  <div className="p-4 rounded-xl border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02] space-y-2.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <IconLayers className="h-3.5 w-3.5 text-purple-500" />
+                        Client OS &amp; Platform Split
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400">Active Fleet</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {Object.entries(deviceStatsQuery.data?.platform_breakdown ?? {}).slice(0, 4).map(([plat, count]) => {
+                        const total = Math.max(1, deviceStatsQuery.data?.total_events_sample ?? 1);
+                        const pct = Math.round((count / total) * 100);
+                        return (
+                          <div key={plat} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 dark:border-white/5 last:border-0">
+                            <span className="font-semibold capitalize text-slate-800 dark:text-slate-200">{plat}</span>
+                            <span className="font-mono text-slate-400 text-[11px]">{count} ({pct}%)</span>
+                          </div>
+                        );
+                      })}
+                      {Object.keys(deviceStatsQuery.data?.platform_breakdown ?? {}).length === 0 && (
+                        <p className="text-xs text-slate-400 py-2">Collecting client platform telemetry...</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="p-4 rounded-xl border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02] space-y-2.5">
+                    <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center justify-between">
+                      <span className="flex items-center gap-1.5">
+                        <IconFilm className="h-3.5 w-3.5 text-sky-500" />
+                        Device Class Distribution
+                      </span>
+                      <span className="font-mono text-[10px] text-slate-400">Screen Form-Factors</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      {Object.entries(deviceStatsQuery.data?.device_breakdown ?? {}).slice(0, 4).map(([dev, count]) => {
+                        const total = Math.max(1, deviceStatsQuery.data?.total_events_sample ?? 1);
+                        const pct = Math.round((count / total) * 100);
+                        return (
+                          <div key={dev} className="flex items-center justify-between text-xs py-1 border-b border-slate-100 dark:border-white/5 last:border-0">
+                            <span className="font-semibold capitalize text-slate-800 dark:text-slate-200">{dev}</span>
+                            <span className="font-mono text-slate-400 text-[11px]">{count} ({pct}%)</span>
+                          </div>
+                        );
+                      })}
+                      {Object.keys(deviceStatsQuery.data?.device_breakdown ?? {}).length === 0 && (
+                        <p className="text-xs text-slate-400 py-2">Collecting device form-factor signals...</p>
+                      )}
+                    </div>
                   </div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-orange-500/[0.05] border border-orange-500/20 text-xs text-slate-600 dark:text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <p>
-                    Select an individual user from the <strong>Audience Directory</strong> to inspect their personal calibrated taste profile, watch dwell times, and chronological activity audit stream.
+                    Select an individual user from the <strong>Audience Directory</strong> to inspect their personal calibrated taste profile, watch dwell times, hardware traits, and chronological activity audit stream.
                   </p>
                   <div className="flex items-center gap-2 shrink-0">
                     <button
@@ -694,10 +783,13 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                       {(insights?.username || selectedUser?.username || 'U').slice(0, 2).toUpperCase()}
                     </div>
                     <div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
                           {insights?.username || selectedUser?.username || `User #${selectedUserId}`}
                         </h3>
+                        {selectedUser?.country_code && (
+                          <CountryBadge countryCode={selectedUser.country_code} showName />
+                        )}
                         <span className="font-mono text-[10px] text-slate-400 bg-slate-100 dark:bg-white/5 px-1.5 py-0.5 rounded">
                           #{selectedUserId}
                         </span>
@@ -757,6 +849,17 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                       </button>
                       <button
                         type="button"
+                        onClick={() => setActiveSubTab('hardware')}
+                        className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
+                          activeSubTab === 'hardware'
+                            ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs'
+                            : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                        }`}
+                      >
+                        Hardware &amp; Devices ({deviceTelemetryQuery.data?.total_unique_devices ?? 0})
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setActiveSubTab('timeline')}
                         className={`px-3 py-1 rounded-md text-xs font-semibold transition ${
                           activeSubTab === 'timeline'
@@ -772,7 +875,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
 
                 {/* SubTab 1: Taste & Behavioral Profile */}
                 {activeSubTab === 'profile' && (
-                  <div className="space-y-4 animate-tab-enter gpu-layer">
+                  <div className="space-y-4 animate-tab-enter">
                     {insightsQuery.isLoading ? (
                       <div className="p-12 text-center text-xs text-slate-400">
                         <IconRefresh className="h-5 w-5 animate-spin mx-auto text-orange-500 mb-2" />
@@ -815,16 +918,24 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                             <p className="text-[10px] text-slate-400">Primary client platform</p>
                           </div>
 
-                          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
-                            <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
-                              <IconTarget className="h-3.5 w-3.5 text-amber-500" />
-                              <span>Peak Activity</span>
-                            </div>
-                            <div className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate mt-1">
-                              {insights?.peak_window_label || 'Variable Hours'}
-                            </div>
-                            <p className="text-[10px] text-slate-400">Highest engagement slot</p>
-                          </div>
+                          {(() => {
+                            const peak = formatPeakWindowWithLocal(insights?.peak_hour_utc);
+                            return (
+                              <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 shadow-xs">
+                                <div className="flex items-center gap-1.5 text-xs text-slate-500 mb-1">
+                                  <IconTarget className="h-3.5 w-3.5 text-amber-500" />
+                                  <span>Peak Activity</span>
+                                </div>
+                                <div
+                                  className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate mt-1"
+                                  title={peak.combined}
+                                >
+                                  {peak.combined}
+                                </div>
+                                <p className="text-[10px] text-slate-400">Highest engagement slot</p>
+                              </div>
+                            );
+                          })()}
                         </div>
 
                         {/* Genre Affinities Card */}
@@ -904,9 +1015,166 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                   </div>
                 )}
 
-                {/* SubTab 2: Chronological Activity Timeline */}
+                {/* SubTab 2: Hardware & Device Fleet */}
+                {activeSubTab === 'hardware' && (
+                  <div className="space-y-4 animate-tab-enter">
+                    {/* User Hardware Fleet Spotlight */}
+                    <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                        <div className="flex items-center gap-2">
+                          <IconCpu className="h-4 w-4 text-orange-500" />
+                          <h4 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
+                            Physical Devices &amp; Hardware Fingerprints
+                          </h4>
+                          <span className="rounded-full bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20 px-2 py-0.5 text-[10px] font-mono font-bold">
+                            {deviceTelemetryQuery.data?.total_unique_devices ?? 0} Detected
+                          </span>
+                        </div>
+                      </div>
+
+                      {deviceTelemetryQuery.isLoading ? (
+                        <div className="py-8 text-center text-xs text-slate-400">
+                          <IconRefresh className="h-4 w-4 animate-spin mx-auto text-orange-500 mb-2" />
+                          Reading physical hardware descriptors...
+                        </div>
+                      ) : (deviceTelemetryQuery.data?.device_fleet?.length ?? 0) === 0 ? (
+                        <div className="py-6 text-center text-xs text-slate-400 bg-slate-50/50 dark:bg-white/[0.01] rounded-lg border border-slate-200/60 dark:border-white/5">
+                          No distinct hardware fingerprints recorded for this user yet. Standard HTTP user-agent applied.
+                        </div>
+                      ) : (
+                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-1">
+                          {(deviceTelemetryQuery.data?.device_fleet ?? []).map((item) => (
+                            <div
+                              key={item.fingerprint}
+                              className="p-3.5 rounded-xl border border-slate-200/80 dark:border-white/[0.06] bg-slate-50/50 dark:bg-white/[0.02] flex flex-col justify-between gap-2.5"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="flex items-center gap-1.5 min-w-0">
+                                  <IconDevice className="h-4 w-4 text-orange-500 shrink-0" />
+                                  <span
+                                    title={item.fingerprint}
+                                    className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate max-w-[150px]"
+                                  >
+                                    {item.fingerprint}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleCopyFingerprint(item.fingerprint)}
+                                    title="Copy fingerprint"
+                                    className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition cursor-pointer"
+                                  >
+                                    {copiedFp === item.fingerprint ? (
+                                      <IconCheck size={12} className="text-emerald-500" />
+                                    ) : (
+                                      <IconCopy size={12} />
+                                    )}
+                                  </button>
+                                </div>
+                                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 font-bold uppercase">
+                                  {item.platform_os}
+                                </span>
+                              </div>
+
+                              <div className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                                {item.device_model}
+                              </div>
+
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 pt-2 border-t border-slate-100 dark:border-white/5 font-mono text-[10px] text-center">
+                                <div className="rounded bg-white dark:bg-white/5 p-1 border border-slate-100 dark:border-white/5">
+                                  <div className="text-slate-400 text-[9px]">CPU</div>
+                                  <div className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                                    {item.cpu_cores ? `${item.cpu_cores} Cores` : '—'}
+                                  </div>
+                                </div>
+                                <div className="rounded bg-white dark:bg-white/5 p-1 border border-slate-100 dark:border-white/5">
+                                  <div className="text-slate-400 text-[9px]">RAM</div>
+                                  <div className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                                    {item.total_ram || '—'}
+                                  </div>
+                                </div>
+                                <div className="rounded bg-white dark:bg-white/5 p-1 border border-slate-100 dark:border-white/5">
+                                  <div className="text-slate-400 text-[9px]">Viewport</div>
+                                  <div className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                                    {item.viewport_resolution || '—'}
+                                  </div>
+                                </div>
+                                <div className="rounded bg-white dark:bg-white/5 p-1 border border-slate-100 dark:border-white/5">
+                                  <div className="text-slate-400 text-[9px]">Refresh</div>
+                                  <div className="font-bold text-slate-800 dark:text-slate-200 mt-0.5">
+                                    {item.refresh_rate_hz ? `${item.refresh_rate_hz}Hz` : '60Hz'}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Breakdown Graphs for User */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* Device Class Breakdown */}
+                      <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+                        <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                          <IconFilm className="h-3.5 w-3.5 text-sky-500" />
+                          User Device Class Distribution
+                        </div>
+                        <div className="space-y-2">
+                          {Object.entries(deviceStatsQuery.data?.device_breakdown ?? {}).map(([dev, count]) => {
+                            const total = Math.max(1, deviceStatsQuery.data?.total_events_sample ?? 1);
+                            const pct = Math.round((count / total) * 100);
+                            return (
+                              <div key={dev} className="space-y-1">
+                                <div className="flex justify-between text-xs">
+                                  <span className="font-semibold capitalize text-slate-800 dark:text-slate-200">{dev}</span>
+                                  <span className="font-mono text-slate-400 text-[11px]">{count} ({pct}%)</span>
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.05] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-gradient-to-r from-sky-500 to-blue-500"
+                                    style={{ width: `${Math.min(100, Math.max(5, pct))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      {/* Platform / OS Breakdown */}
+                      <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
+                        <div className="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400 flex items-center gap-1.5">
+                          <IconLayers className="h-3.5 w-3.5 text-purple-500" />
+                          Client Platforms &amp; Environments
+                        </div>
+                        <div className="space-y-2">
+                          {Object.entries(deviceStatsQuery.data?.platform_breakdown ?? {}).map(([plat, count]) => {
+                            const total = Math.max(1, deviceStatsQuery.data?.total_events_sample ?? 1);
+                            const pct = Math.round((count / total) * 100);
+                            return (
+                              <div key={plat} className="space-y-1">
+                                <div className="flex justify-between text-xs">
+                                  <span className="font-semibold capitalize text-slate-800 dark:text-slate-200">{plat}</span>
+                                  <span className="font-mono text-slate-400 text-[11px]">{count} ({pct}%)</span>
+                                </div>
+                                <div className="h-1.5 w-full rounded-full bg-slate-100 dark:bg-white/[0.05] overflow-hidden">
+                                  <div
+                                    className="h-full rounded-full bg-gradient-to-r from-purple-500 to-indigo-500"
+                                    style={{ width: `${Math.min(100, Math.max(5, pct))}%` }}
+                                  />
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {/* SubTab 3: Chronological Activity Timeline */}
                 {activeSubTab === 'timeline' && (
-                  <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3 animate-tab-enter gpu-layer">
+                  <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3 animate-tab-enter">
                     <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-white/10 pb-3">
                       <div className="flex flex-wrap gap-1 text-[11px]">
                         {[
@@ -975,8 +1243,11 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                                   <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                                     {ev.event_name.replace(/_/g, ' ')}
                                   </span>
-                                  <span className="text-[11px] font-mono text-slate-400 shrink-0">
-                                    {new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
+                                  <span
+                                    title={formatUtcAndLocalTooltip(ev.created_at)}
+                                    className="text-[11px] font-mono text-slate-400 shrink-0"
+                                  >
+                                    {formatSmartDateTime(ev.created_at, { showSeconds: true, includeRelative: true })}
                                   </span>
                                 </div>
 
@@ -996,7 +1267,6 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                                     </span>
                                   )}
                                   {ev.device_class && <span>{ev.device_class}</span>}
-                                  <span>{new Date(ev.created_at).toLocaleDateString()}</span>
                                 </div>
 
                                 {ev.properties_json && (
@@ -1022,7 +1292,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
       {/* SECTION 2: Community Ratings Feed & Moderation Suite      */}
       {/* ========================================================= */}
       {mainTab === 'ratings' && (
-        <div className="space-y-4 animate-tab-enter gpu-layer">
+        <div className="space-y-4 animate-tab-enter">
           {/* Active User Scope Banner for Ratings & Reviews */}
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -1270,14 +1540,27 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                               {scoreVal}/10
                             </span>
                           </td>
-                          <td className="px-4 py-3 text-slate-400 font-mono text-[11px] whitespace-nowrap">
-                            {new Date(r.created_at).toLocaleString()}
+                          <td className="px-4 py-3 whitespace-nowrap text-[11px]">
+                            <div title={formatUtcAndLocalTooltip(r.created_at)} className="flex flex-col">
+                              <span className="text-slate-700 dark:text-slate-300 font-sans font-medium">
+                                {formatSmartDateTime(r.created_at)}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {formatRelativeTime(r.created_at)}
+                              </span>
+                            </div>
                           </td>
                           <td className="px-4 py-3 text-right">
                             <button
                               type="button"
-                              onClick={() => {
-                                if (window.confirm(`Delete rating by ${r.username}?`)) {
+                              onClick={async () => {
+                                const ok = await confirm({
+                                  title: 'Delete Rating?',
+                                  message: `Delete rating submitted by ${r.username}?`,
+                                  confirmLabel: 'Delete Rating',
+                                  variant: 'danger',
+                                });
+                                if (ok) {
                                   deleteRatingMut.mutate(r.id);
                                 }
                               }}
@@ -1328,7 +1611,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
       {/* SECTION 3: Device & Raw Telemetry Explorer                */}
       {/* ========================================================= */}
       {mainTab === 'telemetry' && (
-        <div className="space-y-5 animate-tab-enter gpu-layer">
+        <div className="space-y-5 animate-tab-enter">
           {/* Active User Scope Banner for Device & Raw Telemetry */}
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3.5 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
             <div className="flex items-center gap-3">
@@ -1383,6 +1666,44 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                 <span>View All Users &amp; Guests</span>
               </button>
             )}
+          </div>
+
+          {/* Telemetry Retention & Database Purge Policy */}
+          <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="text-xs font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <IconTrash className="h-3.5 w-3.5 text-orange-500" />
+                Telemetry Retention &amp; Storage Cleanup
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                {lastPurgeSummary || 'Prune historical raw behavior events and search query logs older than the selected retention window.'}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <CustomSelect
+                value={retentionDays}
+                onChange={setRetentionDays}
+                options={[
+                  { value: '7', label: 'Keep last 7 days' },
+                  { value: '30', label: 'Keep last 30 days' },
+                  { value: '60', label: 'Keep last 60 days' },
+                  { value: '90', label: 'Keep last 90 days' },
+                  { value: '180', label: 'Keep last 180 days' },
+                  { value: '365', label: 'Keep last 365 days' },
+                ]}
+                size="sm"
+                className="w-44"
+              />
+              <button
+                type="button"
+                disabled={purgeTelemetryMut.isPending}
+                onClick={() => purgeTelemetryMut.mutate(Number(retentionDays) || 90)}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 hover:bg-rose-500 disabled:opacity-50 text-white px-3 py-1.5 text-xs font-semibold transition cursor-pointer"
+              >
+                <IconTrash className="h-3.5 w-3.5" />
+                <span>{purgeTelemetryMut.isPending ? 'Purging...' : 'Purge Expired Logs'}</span>
+              </button>
+            </div>
           </div>
 
           {/* Graphical Summary Cards: Hardware & Environments */}
@@ -1477,11 +1798,14 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                   const count = counts[String(hr)] ?? 0;
                   const maxVal = Math.max(1, ...Object.values(counts));
                   const heightPct = Math.max(8, Math.round((count / maxVal) * 100));
+                  const now = new Date();
+                  const localDate = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), hr, 0, 0));
+                  const localStr = localDate.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', hour12: true });
                   return (
                     <div
                       key={hr}
                       className="flex-1 flex flex-col items-center gap-0.5 group relative"
-                      title={`${hr}:00 UTC - ${count} events`}
+                      title={`${localStr} Local (${hr}:00 UTC) • ${count} events`}
                     >
                       <div
                         className="w-full rounded-xs bg-amber-500/80 hover:bg-amber-400 transition"
@@ -1505,7 +1829,7 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
           {/* Hardware Fleet & Fingerprints Spotlight */}
           <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <IconCpu className="h-4 w-4 text-orange-500" />
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-800 dark:text-slate-200">
                   Detected Hardware Fleet &amp; Device Fingerprints
@@ -1513,6 +1837,11 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                 <span className="rounded-full bg-orange-500/10 text-orange-600 dark:text-orange-400 border border-orange-500/20 px-2 py-0.5 text-[10px] font-mono font-bold">
                   {deviceTelemetryQuery.data?.total_unique_devices ?? 0} Devices
                 </span>
+                {selectedUserId != null && (
+                  <span className="rounded-full bg-blue-500/10 text-blue-600 dark:text-blue-400 border border-blue-500/20 px-2 py-0.5 text-[10px] font-mono font-semibold">
+                    Scoped to User #{selectedUserId}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-2">
                 <span className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -1731,19 +2060,27 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                       const effectiveFp = hw?.fingerprint || e.device_id;
                       return (
                         <tr key={e.id} className="hover:bg-slate-50 dark:hover:bg-white/[0.02] transition">
-                          <td className="px-4 py-2.5 text-slate-400 whitespace-nowrap text-[11px]">
-                            {new Date(e.created_at).toLocaleTimeString([], {
-                              hour: '2-digit',
-                              minute: '2-digit',
-                              second: '2-digit',
-                            })}
+                          <td className="px-4 py-2.5 whitespace-nowrap text-[11px]">
+                            <div title={formatUtcAndLocalTooltip(e.created_at)} className="flex flex-col">
+                              <span className="font-semibold text-slate-700 dark:text-slate-200">
+                                {formatSmartDateTime(e.created_at, { showSeconds: true })}
+                              </span>
+                              <span className="text-[10px] text-slate-400 font-mono">
+                                {formatRelativeTime(e.created_at)}
+                              </span>
+                            </div>
                           </td>
                           <td className="px-4 py-2.5">
                             {e.username ? (
                               <div className="space-y-0.5">
-                                <span className="font-bold text-orange-600 dark:text-orange-400 font-sans block">
-                                  {e.username}
-                                </span>
+                                <div className="flex items-center gap-1.5 flex-wrap">
+                                  <span className="font-bold text-orange-600 dark:text-orange-400 font-sans">
+                                    {e.username}
+                                  </span>
+                                  {hw?.country && (
+                                    <CountryBadge countryCode={hw.country} />
+                                  )}
+                                </div>
                                 {effectiveFp && (
                                   <div className="flex items-center gap-1">
                                     <span
@@ -1885,9 +2222,15 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
           </div>
 
           {/* Raw Event JSON Inspector Modal */}
-          {inspectEventItem && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-modal-backdrop gpu-layer">
-              <div className="w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] shadow-2xl overflow-hidden animate-dialog-enter">
+          {inspectEventItem && createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-modal-backdrop"
+              onClick={() => setInspectEventItem(null)}
+            >
+              <div
+                className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200/80 dark:border-white/10 overflow-hidden animate-dialog-enter"
+                onClick={(e) => e.stopPropagation()}
+              >
                 <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-5 py-3.5">
                   <div className="flex items-center gap-2 font-bold text-sm">
                     <IconZap className="h-4 w-4 text-orange-500" />
@@ -1912,7 +2255,10 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-[11px]">
                           <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
                             <span className="text-slate-400 block text-[10px]">Actor</span>
-                            <span className="font-semibold">{inspectEventItem.username || 'Guest'}</span>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="font-semibold">{inspectEventItem.username || 'Guest'}</span>
+                              {hw?.country && <CountryBadge countryCode={hw.country} />}
+                            </div>
                           </div>
                           <div className="p-2 rounded-lg bg-slate-50 dark:bg-white/[0.02] border border-slate-200 dark:border-white/10">
                             <span className="text-slate-400 block text-[10px]">Device Class</span>
@@ -1991,7 +2337,8 @@ export const UserAnalyticsPage: React.FC<UserAnalyticsPageProps> = ({ onToast, o
                   </button>
                 </div>
               </div>
-            </div>
+            </div>,
+            document.body
           )}
         </div>
       )}

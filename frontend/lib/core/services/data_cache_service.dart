@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:developer' as developer;
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
@@ -60,12 +61,41 @@ class DataCacheService {
   static const _metaUserKey = 'sync_meta_user_timestamp';
   static const _envelopeMarker = '__anitrack_envelope';
 
+  /// Upper bound for ephemeral catalog cache entries (detail/episodes/suggestions)
+  /// so mobile disk storage and Hive key scans stay bounded over long-term use.
+  @visibleForTesting
+  static const int maxEphemeralCatalogEntries = 120;
+
+  static bool _isPinnedCatalogKey(String key) {
+    return key.startsWith('discover_bundle_') ||
+        key == 'public_system_flags' ||
+        key == 'search_quick_index' ||
+        key == 'search_discovery_metadata' ||
+        key == 'search_available_genres' ||
+        key == 'search_available_tags' ||
+        key == 'pinned_recently_viewed_anime_v1';
+  }
+
   final Box? _animeBoxOverride;
   final Box? _communityBoxOverride;
   final Box? _watchlistBoxOverride;
   final Box? _settingsBoxOverride;
 
   SyncTimestampSnapshot _inMemoryTimestamps = const SyncTimestampSnapshot();
+  final Map<String, Future<dynamic>> _inFlightNetworkFetches = {};
+
+  Future<dynamic> _coalesceFetch(
+    String flightKey,
+    Future<dynamic> Function() networkFetch,
+  ) {
+    final existing = _inFlightNetworkFetches[flightKey];
+    if (existing != null) return existing;
+    final future = networkFetch().whenComplete(() {
+      _inFlightNetworkFetches.remove(flightKey);
+    });
+    _inFlightNetworkFetches[flightKey] = future;
+    return future;
+  }
 
   DataCacheService({
     Box? animeBox,
@@ -225,8 +255,43 @@ class DataCacheService {
 
     try {
       await box.put(key, jsonEncode(envelope));
+      if (domain == CacheDomain.catalog && !_isPinnedCatalogKey(key)) {
+        await pruneCatalogCacheIfNeeded();
+      }
     } catch (e) {
       developer.log('Cache write failed for $key: $e', name: 'AniTrack.Cache');
+    }
+  }
+
+  /// Evicts oldest ephemeral catalog entries when exceeding [maxEphemeralCatalogEntries].
+  Future<void> pruneCatalogCacheIfNeeded({
+    int maxEntries = maxEphemeralCatalogEntries,
+  }) async {
+    final box = _boxForDomain(CacheDomain.catalog);
+    if (box == null) return;
+
+    final ephemeralKeys = <({String key, String cachedAt})>[];
+    for (final rawKey in box.keys) {
+      final key = rawKey.toString();
+      if (_isPinnedCatalogKey(key)) continue;
+      String cachedAt = '';
+      try {
+        final raw = box.get(rawKey);
+        final decoded = raw is String ? jsonDecode(raw) : raw;
+        if (decoded is Map && decoded['cached_at'] is String) {
+          cachedAt = decoded['cached_at'] as String;
+        }
+      } catch (_) {}
+      ephemeralKeys.add((key: key, cachedAt: cachedAt));
+    }
+
+    if (ephemeralKeys.length <= maxEntries) return;
+    ephemeralKeys.sort((a, b) => a.cachedAt.compareTo(b.cachedAt));
+    final toRemoveCount = ephemeralKeys.length - maxEntries;
+    for (var i = 0; i < toRemoveCount; i++) {
+      try {
+        await box.delete(ephemeralKeys[i].key);
+      } catch (_) {}
     }
   }
 
@@ -273,6 +338,8 @@ class DataCacheService {
     bool Function(dynamic rawJson)? shouldCacheNetworkJson,
     T Function()? offlineFallback,
     bool forceRefresh = false,
+    bool staleWhileRevalidate = false,
+    void Function()? onBackgroundUpdated,
   }) async {
     final env = forceRefresh ? null : readEnvelope(domain, key);
     T? staleCandidate;
@@ -290,8 +357,31 @@ class DataCacheService {
       } catch (_) {}
     }
 
+    final flightKey = '${domain.wireName}:$key';
+
+    if (staleWhileRevalidate && staleCandidate != null && !forceRefresh) {
+      if (!_inFlightNetworkFetches.containsKey(flightKey)) {
+        unawaited(() async {
+          try {
+            final freshRaw = await _coalesceFetch(flightKey, networkFetch);
+            final freshParsed = await parser(freshRaw);
+            final valid = isValidCache == null || isValidCache(freshParsed);
+            final shouldCache =
+                shouldCacheNetworkJson == null || shouldCacheNetworkJson(freshRaw);
+            if (valid && shouldCache) {
+              await writeEnvelope(domain, key, freshRaw);
+              if (_inMemoryTimestamps.forDomain(domain) != null) {
+                onBackgroundUpdated?.call();
+              }
+            }
+          } catch (_) {}
+        }());
+      }
+      return staleCandidate;
+    }
+
     try {
-      final freshRaw = await networkFetch();
+      final freshRaw = await _coalesceFetch(flightKey, networkFetch);
       final freshParsed = await parser(freshRaw);
       final shouldCache =
           shouldCacheNetworkJson == null || shouldCacheNetworkJson(freshRaw);
@@ -361,6 +451,46 @@ class DataCacheService {
     }
     return byId.values.toList();
   }
+
+  static const _recentlyViewedKey = 'pinned_recently_viewed_anime_v1';
+  static const int maxRecentlyViewed = 30;
+
+  /// Persists an ordered list of recently viewed anime summaries in Hive for offline access.
+  Future<void> recordRecentlyViewed(Map<String, dynamic> animeJson) async {
+    final box = _boxForDomain(CacheDomain.catalog);
+    if (box == null) return;
+    final id = animeJson['id'];
+    if (id is! int || id <= 0) return;
+    try {
+      final current = readRecentlyViewedMaps()
+          .where((item) => item['id'] != id)
+          .toList();
+      final next = [animeJson, ...current].take(maxRecentlyViewed).toList();
+      await box.put(_recentlyViewedKey, jsonEncode(next));
+    } catch (e) {
+      developer.log('Failed recording recently viewed anime: $e', name: 'AniTrack.Cache');
+    }
+  }
+
+  List<Map<String, dynamic>> readRecentlyViewedMaps() {
+    final box = _boxForDomain(CacheDomain.catalog);
+    if (box == null) return const [];
+    final raw = box.get(_recentlyViewedKey);
+    if (raw == null) return const [];
+    try {
+      final decoded = raw is String ? jsonDecode(raw) : raw;
+      if (decoded is! List) return const [];
+      return decoded
+          .whereType<Map>()
+          .map((e) => Map<String, dynamic>.from(e))
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> clearRecentlyViewed() =>
+      deleteKey(CacheDomain.catalog, _recentlyViewedKey);
 }
 
 final dataCacheServiceProvider = Provider<DataCacheService>((ref) {

@@ -51,8 +51,14 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
-  // Ensure window placement is saved whenever window closes or user finishes resize/drag
-  if (message == WM_CLOSE || message == WM_DESTROY || message == WM_EXITSIZEMOVE) {
+  // Track interactive resize/move so WM_SIZE skips registry writes per pixel,
+  // and save once when closing or when resize/move finishes.
+  if (message == WM_ENTERSIZEMOVE) {
+    in_size_move_ = true;
+  } else if (message == WM_EXITSIZEMOVE) {
+    in_size_move_ = false;
+    SaveWindowPlacement();
+  } else if (message == WM_CLOSE) {
     SaveWindowPlacement();
   }
 

@@ -5,6 +5,7 @@ import time
 from typing import Any, Dict, List, Optional
 import httpx
 from app.services.sync.http_pool import http_pool
+from app.services.sync.request_manager import RequestPriority, upstream_request_manager
 from app.services.sync.source_logger import SourceLogger
 
 logger = logging.getLogger(__name__)
@@ -19,6 +20,32 @@ class IMDbClient:
             "Accept": "application/json, text/plain, */*",
             "Accept-Language": "en-US,en;q=0.9",
         }
+
+    async def _get(
+        self,
+        url: str,
+        params: Optional[Dict[str, Any]] = None,
+        action: str = "imdb_get",
+        item_identifier: Optional[str] = None,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> httpx.Response:
+        client = http_pool.get_client(
+            "imdb", timeout=8.0, headers=self.headers, follow_redirects=True
+        )
+
+        async def _dispatch() -> httpx.Response:
+            r = await client.get(url, params=params)
+            if r.status_code == 429:
+                r.raise_for_status()
+            return r
+
+        return await upstream_request_manager.execute(
+            "imdb",
+            _dispatch,
+            priority=priority,
+            dedupe_key=item_identifier,
+            action_name=action,
+        )
 
     async def get_imdb_details(self, title: str, year: Optional[int] = None) -> Dict[str, Any]:
         """Fetch IMDb rating, vote count, ID, and photo stills for an anime title."""
@@ -53,7 +80,12 @@ class IMDbClient:
             params = {"t": clean_title, "apikey": "trilogy"}
             if year:
                 params["y"] = str(year)
-            omdb_res = await client.get("https://www.omdbapi.com/", params=params)
+            omdb_res = await self._get(
+                "https://www.omdbapi.com/",
+                params=params,
+                action="get_omdb_rating",
+                item_identifier=clean_title,
+            )
             latency_omdb = (time.monotonic() - t_omdb) * 1000
             if omdb_res.status_code == 200:
                 breaker.record_success()
@@ -86,10 +118,11 @@ class IMDbClient:
                     )
                 else:
                     err_msg = data.get("Error", "Movie not found in OMDb")
+                    # A title not existing on OMDb is a normal catalog not-found result, not a gateway/server failure
                     SourceLogger.fire_and_forget(
                         "imdb",
                         "omdb_query",
-                        "FAILED",
+                        "NOT_FOUND",
                         http_status=200,
                         latency_ms=latency_omdb,
                         item_identifier=clean_title,
@@ -135,7 +168,11 @@ class IMDbClient:
         try:
             slug = "".join(c for c in clean_title.lower() if c.isalnum() or c == " ").strip().replace(" ", "_")
             suggest_url = f"https://v3.sg.media-imdb.com/suggestion/x/{slug}.json"
-            sug_res = await client.get(suggest_url)
+            sug_res = await self._get(
+                suggest_url,
+                action="get_imdb_stills",
+                item_identifier=slug,
+            )
             latency_sug = (time.monotonic() - t_sug) * 1000
             if sug_res.status_code == 200:
                 breaker.record_success()

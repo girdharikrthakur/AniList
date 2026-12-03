@@ -7,13 +7,10 @@ import {
   createColumnHelper,
 } from '@tanstack/react-table';
 import {
-  IconSearchMinimal,
   IconPlus,
   IconDownload,
   IconWrench,
   IconImageOff,
-  IconChevronLeft,
-  IconChevronRight,
   IconSliders,
   IconExternalLink,
   IconLayoutGrid,
@@ -25,14 +22,17 @@ import {
   IconRefresh,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
+import { extractErrorMessage } from '../lib/errorUtils';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { CustomSelect } from '../components/CustomDropdown';
+import { AppButton, AppPagination, AppSearchField } from '../components/ui';
 import { Tooltip } from '../components/CustomTooltip';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorStateCard } from '../components/ErrorStateCard';
 import type { AdminAnimeRow } from '../types/admin';
 
 interface CatalogPageProps {
+  currentUserRole?: string;
   onInspectAnime: (id: number) => void;
   onCreateAnime: () => void;
   onBulkImport: () => void;
@@ -42,15 +42,18 @@ interface CatalogPageProps {
 
 const FILTER_TABS = [
   { id: 'all', label: 'All Titles' },
-  { id: 'custom', label: 'Custom Entries' },
-  { id: 'missing_cover', label: 'Missing Cover' },
-  { id: 'missing_banner', label: 'Missing Banner' },
+  { id: 'trending', label: 'Trending' },
+  { id: 'custom', label: 'Custom' },
+  { id: 'missing_cover', label: 'No Cover' },
+  { id: 'missing_banner', label: 'No Banner' },
   { id: 'releasing', label: 'Releasing' },
   { id: 'finished', label: 'Finished' },
+  { id: 'trash', label: 'Trash' },
 ];
 
 const SORT_OPTIONS = [
   { id: 'updated_desc', label: 'Recently Updated' },
+  { id: 'trending_desc', label: 'Trending Rank' },
   { id: 'popularity_desc', label: 'Most Popular' },
   { id: 'score_desc', label: 'Highest Score' },
   { id: 'year_desc', label: 'Newest Year' },
@@ -60,6 +63,7 @@ const SORT_OPTIONS = [
 const columnHelper = createColumnHelper<AdminAnimeRow>();
 
 export const CatalogPage: React.FC<CatalogPageProps> = ({
+  currentUserRole,
   onInspectAnime,
   onCreateAnime,
   onBulkImport,
@@ -67,9 +71,27 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
   onToast,
 }) => {
   const qc = useQueryClient();
+  const canWrite =
+    !currentUserRole ||
+    currentUserRole === 'super_admin' ||
+    currentUserRole === 'admin' ||
+    currentUserRole === 'catalog_editor';
+  const canDelete = currentUserRole === 'admin' || currentUserRole === 'super_admin';
+
+  const syncTagsMutation = useMutation({
+    mutationFn: () => adminApi.syncCatalogTags(),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      onToast?.(`Synced ${res.synced_count} micro-trope tags from AniList.`, 'ok');
+    },
+    onError: (err: unknown) => {
+      onToast?.(extractErrorMessage(err, 'Failed to sync AniList tag taxonomy'), 'err');
+    },
+  });
   const [search, setSearch] = useState('');
   const [debouncedSearch, setDebouncedSearch] = useState('');
   const [filterBy, setFilterBy] = useState('all');
+  const [genreFilter, setGenreFilter] = useState('');
   const [sortBy, setSortBy] = useState('updated_desc');
   const [page, setPage] = useState(1);
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
@@ -93,6 +115,38 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     setScrollMode(mode);
     localStorage.setItem('anitrack_catalog_scroll_mode', mode);
   };
+
+  const handleSortChange = (val: string) => {
+    setSortBy(val);
+    setPage(1);
+    if (scrollMode === 'infinite') {
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
+    } else {
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+    }
+  };
+
+  const handleGenreChange = (val: string) => {
+    setGenreFilter(val);
+    setPage(1);
+  };
+
+  const { data: genresList = [] } = useQuery({
+    queryKey: ['admin-catalog-genres'],
+    queryFn: adminApi.listGenres,
+    staleTime: 60_000,
+  });
+
+  const genreOptions = useMemo(
+    () => [
+      { value: '', label: 'All Genres' },
+      ...genresList.map((g) => ({
+        value: g.genre,
+        label: `${g.genre} (${g.count})`,
+      })),
+    ],
+    [genresList]
+  );
 
   useEffect(() => {
     const handleScroll = () => {
@@ -118,11 +172,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     refetch: refetchPaged,
     isFetching: isPagedFetching,
   } = useQuery({
-    queryKey: ['admin-catalog', debouncedSearch, filterBy, sortBy, page],
+    queryKey: ['admin-catalog', debouncedSearch, filterBy, genreFilter, sortBy, page],
     queryFn: () =>
       adminApi.listAnime({
         q: debouncedSearch || undefined,
         filter_by: filterBy,
+        genre: genreFilter || undefined,
         sort_by: sortBy,
         page,
         per_page: 20,
@@ -142,11 +197,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     isFetchingNextPage,
     isFetching: isInfiniteFetching,
   } = useInfiniteQuery({
-    queryKey: ['admin-catalog-infinite', debouncedSearch, filterBy, sortBy],
+    queryKey: ['admin-catalog-infinite', debouncedSearch, filterBy, genreFilter, sortBy],
     queryFn: ({ pageParam = 1 }) =>
       adminApi.listAnime({
         q: debouncedSearch || undefined,
         filter_by: filterBy,
+        genre: genreFilter || undefined,
         sort_by: sortBy,
         page: pageParam as number,
         per_page: 24,
@@ -218,9 +274,21 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
       onToast?.(res.message);
     },
     onError: (err: unknown) => {
-      const msg =
-        (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail ||
-        'Bulk delete failed';
+      const msg = extractErrorMessage(err, 'Bulk delete failed');
+      onToast?.(msg, 'err');
+    },
+  });
+
+  const restoreMut = useMutation({
+    mutationFn: (id: number) => adminApi.restoreAnime(id),
+    onSuccess: (restored) => {
+      qc.invalidateQueries({ queryKey: ['admin-catalog'] });
+      qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
+      qc.invalidateQueries({ queryKey: ['admin-dashboard'] });
+      onToast?.(`Restored "${restored.title_romaji || `#${restored.id}`}" from Recycle Bin.`);
+    },
+    onError: (err: unknown) => {
+      const msg = extractErrorMessage(err, 'Failed to restore anime');
       onToast?.(msg, 'err');
     },
   });
@@ -351,18 +419,24 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
         header: 'Score / Pop',
         cell: (info) => {
           const row = info.row.original;
+          const normalizedScore =
+            row.avg_score != null
+              ? row.avg_score > 10
+                ? row.avg_score / 10
+                : row.avg_score
+              : null;
           return (
             <div className="text-xs font-mono">
               <span
                 className={`font-semibold ${
-                  (row.avg_score ?? 0) >= 80
+                  (normalizedScore ?? 0) >= 8
                     ? 'text-emerald-500'
-                    : (row.avg_score ?? 0) >= 65
+                    : (normalizedScore ?? 0) >= 6.5
                     ? 'text-amber-500'
                     : 'text-slate-400'
                 }`}
               >
-                {row.avg_score ? `${row.avg_score}%` : 'N/A'}
+                {normalizedScore != null ? `${normalizedScore.toFixed(1)}/10` : 'N/A'}
               </span>
               <div className="text-[10px] text-slate-400">
                 {(row.popularity ?? 0).toLocaleString()} users
@@ -405,21 +479,38 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
       columnHelper.display({
         id: 'actions',
         header: '',
-        cell: (info) => (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              onInspectAnime(info.row.original.id);
-            }}
-            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-2.5 py-1 text-[11px] font-medium hover:bg-orange-600 hover:text-white hover:border-orange-600 transition"
-          >
-            <span>Inspect</span>
-            <IconExternalLink className="h-3 w-3" />
-          </button>
-        ),
+        cell: (info) => {
+          const row = info.row.original;
+          const isDeleted = filterBy === 'trash' || Boolean(row.is_deleted);
+          return isDeleted ? (
+            <button
+              disabled={restoreMut.isPending || !canDelete}
+              onClick={(e) => {
+                e.stopPropagation();
+                restoreMut.mutate(row.id);
+              }}
+              title="Restore this title from the Recycle Bin"
+              className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 px-2.5 py-1 text-[11px] font-medium transition cursor-pointer disabled:opacity-40"
+            >
+              <span>Restore</span>
+              <IconRefresh className={`h-3 w-3 ${restoreMut.isPending ? 'animate-spin' : ''}`} />
+            </button>
+          ) : (
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                onInspectAnime(row.id);
+              }}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-2.5 py-1 text-[11px] font-medium hover:bg-orange-600 hover:text-white hover:border-orange-600 transition cursor-pointer"
+            >
+              <span>Inspect</span>
+              <IconExternalLink className="h-3 w-3" />
+            </button>
+          );
+        },
       }),
     ],
-    [onInspectAnime, selectedIds, allPageSelected]
+    [onInspectAnime, selectedIds, allPageSelected, filterBy, canDelete, restoreMut]
   );
 
   const table = useReactTable({
@@ -430,167 +521,212 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h2 className="text-xl font-bold tracking-tight">Catalog Data Grid</h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Click any title to open the Slide-Over Inspector Drawer (metadata, episodes, streaming links).
-          </p>
+      {/* Sticky Header & Filter Controls Area */}
+      <div className="glass-surface-overlay sticky top-14 z-20 -mt-3 sm:-mt-4 lg:-mt-6 -mx-3 sm:-mx-4 lg:-mx-6 px-3 sm:px-4 lg:px-6 pt-3 sm:pt-4 lg:pt-4 pb-3 space-y-3 border-b border-slate-200/70 dark:border-white/[0.08] transition-colors">
+        {/* Toolbar Header (Title & Main Action Buttons) */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-xl font-bold tracking-tight">Catalog Data Grid</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Click any title to open the Slide-Over Inspector Drawer (metadata, episodes, streaming links).
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-center gap-2 w-full sm:w-auto">
+            {canWrite && (
+              <Tooltip content="Sync canonical micro-trope tags from AniList MediaTagCollection" side="bottom">
+                <AppButton
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  fullWidth
+                  disabled={syncTagsMutation.isPending}
+                  onClick={() => syncTagsMutation.mutate()}
+                  leftIcon={
+                    <IconRefresh
+                      className={`h-3.5 w-3.5 text-indigo-500 ${
+                        syncTagsMutation.isPending ? 'animate-spin' : ''
+                      }`}
+                    />
+                  }
+                >
+                  {syncTagsMutation.isPending ? 'Syncing Tags...' : 'Sync Tags'}
+                </AppButton>
+              </Tooltip>
+            )}
+            <Tooltip content="Audit and repair missing banners, covers, and links" side="bottom">
+              <AppButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                fullWidth
+                onClick={onRepairAssets}
+                leftIcon={<IconWrench className="h-3.5 w-3.5 text-orange-500" />}
+              >
+                Repair Assets
+              </AppButton>
+            </Tooltip>
+            <Tooltip content="Import catalog records from AniList, MAL, or CSV" side="bottom">
+              <AppButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                fullWidth
+                onClick={onBulkImport}
+                leftIcon={<IconDownload className="h-3.5 w-3.5 text-sky-500" />}
+              >
+                Bulk Import
+              </AppButton>
+            </Tooltip>
+            <Tooltip content="Manually create a new custom anime record" side="bottom">
+              <AppButton
+                type="button"
+                variant="primary"
+                size="sm"
+                fullWidth
+                onClick={onCreateAnime}
+                leftIcon={<IconPlus className="h-3.5 w-3.5" />}
+              >
+                Create Custom
+              </AppButton>
+            </Tooltip>
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 items-center gap-2 w-full sm:w-auto">
-          <Tooltip content="Audit and repair missing banners, covers, and links" side="bottom">
-            <button
-              onClick={onRepairAssets}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] px-3 py-2 sm:py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-white/5 transition"
-            >
-              <IconWrench className="h-3.5 w-3.5 text-orange-500" />
-              Repair Assets
-            </button>
-          </Tooltip>
-          <Tooltip content="Import catalog records from AniList, MAL, or CSV" side="bottom">
-            <button
-              onClick={onBulkImport}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] px-3 py-2 sm:py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-white/5 transition"
-            >
-              <IconDownload className="h-3.5 w-3.5 text-sky-500" />
-              Bulk Import
-            </button>
-          </Tooltip>
-          <Tooltip content="Manually create a new custom anime record" side="bottom">
-            <button
-              onClick={onCreateAnime}
-              className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white px-3.5 py-2 sm:py-1.5 text-xs font-semibold shadow-xs transition"
-            >
-              <IconPlus className="h-3.5 w-3.5" />
-              Create Custom
-            </button>
-          </Tooltip>
-        </div>
-      </div>
+        {/* Filters & Search Toolbar — unified 32px row */}
+        <div className="glass-nested-plain rounded-xl border border-slate-200/80 dark:border-white/10 p-2 sm:p-2.5 flex flex-wrap xl:flex-nowrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 overflow-x-auto no-scrollbar min-w-0 flex-1">
+            {FILTER_TABS.map((t) => (
+              <button
+                key={t.id}
+                type="button"
+                onClick={() => {
+                  setFilterBy(t.id);
+                  setPage(1);
+                }}
+                className={`app-control-sm shrink-0 rounded-lg px-2.5 text-xs font-medium transition inline-flex items-center cursor-pointer ${
+                  filterBy === t.id
+                    ? 'bg-orange-600 text-white shadow-xs font-semibold'
+                    : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
+                }`}
+              >
+                {t.label}
+              </button>
+            ))}
+          </div>
 
-      {/* Filters & Search */}
-      <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-3 flex flex-col md:flex-row md:items-center justify-between gap-3">
-        <div className="flex items-center gap-1.5 overflow-x-auto pb-1 md:pb-0 w-full md:w-auto">
-          {FILTER_TABS.map((t) => (
-            <button
-              key={t.id}
-              onClick={() => {
-                setFilterBy(t.id);
-                setPage(1);
-              }}
-              className={`shrink-0 rounded-lg px-2.5 py-1.5 text-xs font-medium transition ${
-                filterBy === t.id
-                  ? 'bg-orange-600 text-white shadow-xs font-semibold'
-                  : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-white/5'
-              }`}
-            >
-              {t.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
-          <div className="relative flex-1 sm:flex-initial">
-            <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
-            <input
+          <div className="flex items-center gap-1.5 shrink-0 flex-wrap sm:flex-nowrap">
+            <AppSearchField
+              controlSize="sm"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search title, AniList/MAL ID..."
-              className="rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] pl-8 pr-3 py-1.5 text-xs w-full sm:w-56 outline-none focus:border-orange-500"
+              onClear={search ? () => setSearch('') : undefined}
+              placeholder="Search catalog..."
+              containerClassName="w-36 sm:w-40 lg:w-44"
             />
-          </div>
 
-          <div className="flex items-center gap-1.5">
-            <span className="text-[11px] text-slate-400 hidden sm:inline">Sort:</span>
-            <CustomSelect
-              value={sortBy}
-              onChange={(val) => {
-                setSortBy(val);
-                setPage(1);
-              }}
-              options={SORT_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label }))}
-              placement="auto"
-              size="sm"
-              className="w-44"
-            />
-          </div>
+            <div className="flex items-center">
+              <CustomSelect
+                value={genreFilter}
+                onChange={handleGenreChange}
+                options={genreOptions}
+                placeholder="All Genres"
+                placement="bottom"
+                align="right"
+                size="sm"
+                className="w-36 sm:w-40"
+              />
+            </div>
 
-          {/* Scroll Mode Toggle (Pagination / Infinite) */}
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-0.5 shrink-0">
-            <Tooltip content="Classic Page-by-Page View" side="top">
-              <button
-                type="button"
-                onClick={() => handleSetScrollMode('pagination')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition ${
-                  scrollMode === 'pagination'
-                    ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <IconLayers className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Pages</span>
-              </button>
-            </Tooltip>
-            <Tooltip content="Continuous Infinite Scroll Stream" side="top">
-              <button
-                type="button"
-                onClick={() => handleSetScrollMode('infinite')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition ${
-                  scrollMode === 'infinite'
-                    ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <IconInfinity className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Infinite</span>
-              </button>
-            </Tooltip>
-          </div>
+            <div className="flex items-center">
+              <CustomSelect
+                value={sortBy}
+                onChange={handleSortChange}
+                options={SORT_OPTIONS.map((opt) => ({ value: opt.id, label: opt.label }))}
+                placement="bottom"
+                align="right"
+                size="sm"
+                className="w-36"
+              />
+            </div>
 
-          {/* View Mode Toggle (Table / Grid) */}
-          <div className="inline-flex items-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-0.5 shrink-0">
-            <Tooltip content="Dense Table Data View" side="top">
-              <button
-                type="button"
-                onClick={() => handleSetViewMode('table')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition ${
-                  viewMode === 'table'
-                    ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <IconTable className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Table</span>
-              </button>
-            </Tooltip>
-            <Tooltip content="Visual Poster Grid View" side="top">
-              <button
-                type="button"
-                onClick={() => handleSetViewMode('grid')}
-                className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 sm:py-1 rounded-md text-xs font-medium transition ${
-                  viewMode === 'grid'
-                    ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
-                    : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
-                }`}
-              >
-                <IconLayoutGrid className="h-3.5 w-3.5" />
-                <span className="hidden sm:inline">Grid</span>
-              </button>
-            </Tooltip>
+            {/* Scroll Mode Toggle (Pagination / Infinite) */}
+            <div className="app-control-sm inline-flex items-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-white/[0.03] p-0.5 shrink-0">
+              <Tooltip content="Classic Page-by-Page View" side="top">
+                <button
+                  type="button"
+                  onClick={() => handleSetScrollMode('pagination')}
+                  className={`inline-flex h-full items-center gap-1 px-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                    scrollMode === 'pagination'
+                      ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <IconLayers className="h-3.5 w-3.5" />
+                  <span className="hidden 2xl:inline">Pages</span>
+                </button>
+              </Tooltip>
+              <Tooltip content="Continuous Infinite Scroll Stream" side="top">
+                <button
+                  type="button"
+                  onClick={() => handleSetScrollMode('infinite')}
+                  className={`inline-flex h-full items-center gap-1 px-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                    scrollMode === 'infinite'
+                      ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <IconInfinity className="h-3.5 w-3.5" />
+                  <span className="hidden 2xl:inline">Infinite</span>
+                </button>
+              </Tooltip>
+            </div>
+
+            {/* View Mode Toggle (Table / Grid) */}
+            <div className="app-control-sm inline-flex items-center rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50/80 dark:bg-white/[0.03] p-0.5 shrink-0">
+              <Tooltip content="Dense Table Data View" side="top">
+                <button
+                  type="button"
+                  onClick={() => handleSetViewMode('table')}
+                  className={`inline-flex h-full items-center gap-1 px-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                    viewMode === 'table'
+                      ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <IconTable className="h-3.5 w-3.5" />
+                  <span className="hidden 2xl:inline">Table</span>
+                </button>
+              </Tooltip>
+              <Tooltip content="Visual Poster Grid View" side="top">
+                <button
+                  type="button"
+                  onClick={() => handleSetViewMode('grid')}
+                  className={`inline-flex h-full items-center gap-1 px-2 rounded-md text-xs font-medium transition cursor-pointer ${
+                    viewMode === 'grid'
+                      ? 'bg-white dark:bg-[#1c2436] text-orange-600 dark:text-orange-400 shadow-xs font-semibold'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <IconLayoutGrid className="h-3.5 w-3.5" />
+                  <span className="hidden 2xl:inline">Grid</span>
+                </button>
+              </Tooltip>
+            </div>
           </div>
         </div>
-      </div>
 
-      {/* Bulk Action Bar */}
-      <BulkActionBar
-        selectedCount={selectedIds.size}
-        entityLabel="anime title(s)"
-        onClear={() => setSelectedIds(new Set())}
-        onBulkDelete={() => bulkDeleteMut.mutate(Array.from(selectedIds))}
-        isDeleting={bulkDeleteMut.isPending}
-      />
+        {/* Bulk Action Bar */}
+        <BulkActionBar
+          selectedCount={selectedIds.size}
+          entityLabel="anime title(s)"
+          onClear={() => setSelectedIds(new Set())}
+          onBulkDelete={() => bulkDeleteMut.mutate(Array.from(selectedIds))}
+          isDeleting={bulkDeleteMut.isPending}
+          deleteDisabled={!canDelete}
+          deleteDisabledReason="Admin / Super Admin role required"
+        />
+      </div>
 
       {/* Main Content: Table or Grid */}
       {viewMode === 'grid' ? (
@@ -625,14 +761,21 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
           ) : (
             <>
               <div
-                key={scrollMode === 'pagination' ? page : 'infinite'}
-                className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 2xl:grid-cols-10 gap-2.5 sm:gap-3 animate-table-swap gpu-layer"
+                key={scrollMode === 'pagination' ? `${filterBy}-${sortBy}-${page}` : `${filterBy}-${sortBy}-infinite`}
+                className={`grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 xl:grid-cols-8 2xl:grid-cols-10 gap-2.5 sm:gap-3 animate-table-swap gpu-layer ${
+                  isFetching ? 'opacity-70 transition-opacity' : 'transition-opacity'
+                }`}
               >
                 {items.map((anime) => {
                   const isSelected = selectedIds.has(anime.id);
                   const hasCover = Boolean(anime.cover_image_large);
                   const title = anime.title_english || anime.title_romaji || 'Untitled';
-                  const score = anime.avg_score;
+                  const score =
+                    anime.avg_score != null
+                      ? anime.avg_score > 10
+                        ? anime.avg_score / 10
+                        : anime.avg_score
+                      : null;
                   return (
                     <div
                       key={anime.id}
@@ -695,14 +838,14 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                           <div className="absolute bottom-1.5 right-1.5 z-10">
                             <span
                               className={`rounded px-1.5 py-0.5 text-[9px] font-mono font-bold backdrop-blur-xs shadow-xs ${
-                                score >= 80
+                                score >= 8.0
                                   ? 'bg-emerald-500/90 text-white'
-                                  : score >= 65
+                                  : score >= 6.5
                                   ? 'bg-amber-500/90 text-white'
                                   : 'bg-black/75 text-slate-300'
                               }`}
                             >
-                              {score}%
+                              {score.toFixed(1)}
                             </span>
                           </div>
                         )}
@@ -725,9 +868,24 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
 
                         <div className="mt-1.5 pt-1.5 border-t border-slate-200/80 dark:border-white/5 flex items-center justify-between text-[9px] text-slate-400">
                           <span className="font-mono">#{anime.id}</span>
-                          <span className="capitalize text-slate-500 dark:text-slate-400 truncate max-w-[70px]">
-                            {anime.status?.toLowerCase().replace('_', ' ') || ''}
-                          </span>
+                          {(filterBy === 'trash' || anime.is_deleted) ? (
+                            <button
+                              disabled={restoreMut.isPending || !canDelete}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                restoreMut.mutate(anime.id);
+                              }}
+                              className="inline-flex items-center gap-1 rounded bg-emerald-500/10 hover:bg-emerald-500/20 text-emerald-600 dark:text-emerald-400 border border-emerald-500/30 px-1.5 py-0.5 font-semibold transition cursor-pointer disabled:opacity-40"
+                              title="Restore title from Recycle Bin"
+                            >
+                              <span>Restore</span>
+                              <IconRefresh className={`h-2.5 w-2.5 ${restoreMut.isPending ? 'animate-spin' : ''}`} />
+                            </button>
+                          ) : (
+                            <span className="capitalize text-slate-500 dark:text-slate-400 truncate max-w-[70px]">
+                              {anime.status?.toLowerCase().replace('_', ' ') || ''}
+                            </span>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -779,30 +937,15 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 </div>
               ) : (
                 /* Grid Pagination Footer */
-                <div className="border-t border-slate-200 dark:border-white/10 mt-4 pt-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-500 dark:text-slate-400">
-                  <div className="text-center sm:text-left">
-                    Showing page <span className="font-semibold text-slate-800 dark:text-slate-200">{currentPage}</span>{' '}
-                    of <span className="font-semibold text-slate-800 dark:text-slate-200">{totalPages}</span> (
-                    <span className="tabular-nums">{totalTitles.toLocaleString()}</span> total titles
-                    {isFetching ? ' · updating...' : ''})
-                  </div>
-                  <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-                    <button
-                      disabled={page <= 1}
-                      onClick={() => setPage((p) => Math.max(1, p - 1))}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-                    >
-                      <IconChevronLeft className="h-3.5 w-3.5" /> Prev
-                    </button>
-                    <button
-                      disabled={page >= totalPages}
-                      onClick={() => setPage((p) => p + 1)}
-                      className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-                    >
-                      Next <IconChevronRight className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                </div>
+                <AppPagination
+                  page={currentPage}
+                  totalPages={totalPages}
+                  totalItems={totalTitles}
+                  itemLabel="titles"
+                  isUpdating={isFetching}
+                  onPageChange={(next) => setPage(next)}
+                  className="mt-4"
+                />
               )}
             </>
           )}
@@ -829,8 +972,10 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 ))}
               </thead>
               <tbody
-                key={scrollMode === 'pagination' ? page : 'infinite-table'}
-                className="divide-y divide-slate-100 dark:divide-white/5 text-sm animate-table-swap gpu-layer"
+                key={scrollMode === 'pagination' ? `${filterBy}-${sortBy}-${page}` : `${filterBy}-${sortBy}-infinite-table`}
+                className={`divide-y divide-slate-100 dark:divide-white/5 text-sm animate-table-swap gpu-layer ${
+                  isFetching ? 'opacity-70 transition-opacity' : 'transition-opacity'
+                }`}
               >
                 {isError ? (
                   <tr>
@@ -916,30 +1061,15 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
               )}
             </div>
           ) : (
-            <div className="border-t border-slate-200 dark:border-white/10 px-4 py-3 flex flex-col sm:flex-row items-center justify-between gap-2.5 text-xs text-slate-500 dark:text-slate-400">
-              <div className="text-center sm:text-left">
-                Showing page <span className="font-semibold text-slate-800 dark:text-slate-200">{currentPage}</span>{' '}
-                of <span className="font-semibold text-slate-800 dark:text-slate-200">{totalPages}</span> (
-                <span className="tabular-nums">{totalTitles.toLocaleString()}</span> total titles
-                {isFetching ? ' · updating...' : ''})
-              </div>
-              <div className="flex items-center gap-2 w-full sm:w-auto justify-between sm:justify-end">
-                <button
-                  disabled={page <= 1}
-                  onClick={() => setPage((p) => Math.max(1, p - 1))}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-                >
-                  <IconChevronLeft className="h-3.5 w-3.5" /> Prev
-                </button>
-                <button
-                  disabled={page >= totalPages}
-                  onClick={() => setPage((p) => p + 1)}
-                  className="inline-flex items-center justify-center gap-1 rounded-lg border border-slate-200 dark:border-white/10 px-3 py-1.5 disabled:opacity-40 hover:bg-slate-100 dark:hover:bg-white/5 flex-1 sm:flex-initial transition"
-                >
-                  Next <IconChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
+            <AppPagination
+              page={currentPage}
+              totalPages={totalPages}
+              totalItems={totalTitles}
+              itemLabel="titles"
+              isUpdating={isFetching}
+              onPageChange={(next) => setPage(next)}
+              className="px-4 py-2.5"
+            />
           )}
         </div>
       )}

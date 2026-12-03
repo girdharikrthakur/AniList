@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class GenreChip extends StatelessWidget {
   final String label;
@@ -17,17 +18,10 @@ class GenreChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isDark = theme.brightness == Brightness.dark;
 
-    final unselectedBg = isDark
-        ? colorScheme.surfaceContainerHighest.withValues(alpha: 0.6)
-        : const Color(0xFFF1F5F9);
-    final unselectedBorder = isDark
-        ? colorScheme.outlineVariant.withValues(alpha: 0.4)
-        : const Color(0xFFE2E8F0);
-    final unselectedText = isDark
-        ? colorScheme.onSurfaceVariant
-        : const Color(0xFF334155);
+    final unselectedBg = AppSurfaces.cardFill(context);
+    final unselectedBorder = AppSurfaces.borderColor(context);
+    final unselectedText = colorScheme.onSurfaceVariant;
 
     return Material(
       color: Colors.transparent,

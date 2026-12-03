@@ -141,4 +141,26 @@ void main() {
     expect(tester.getTopLeft(genreInGrid('Sports')).dy, closeTo(r2Y, 0.5));
     expect(tester.getTopLeft(genreInGrid('Adventure')).dy, closeTo(r3Y, 0.5));
   });
+
+  testWidgets('Search bar accepts long anime titles (>60 chars) and caps typing at 200 chars',
+      (tester) async {
+    await pumpSearchScreen(tester, const Size(1400, 900));
+
+    final searchFieldFinder = find.byType(TextField);
+    expect(searchFieldFinder, findsOneWidget);
+
+    const longTitle = 'Full Clearing Another World under a Goddess with Zero Believers';
+    await tester.enterText(searchFieldFinder, longTitle);
+    await tester.pump();
+    final tfAfterTitle = tester.widget<TextField>(searchFieldFinder);
+    expect(tfAfterTitle.controller!.text, equals(longTitle));
+    expect(tfAfterTitle.controller!.text.length, equals(63));
+
+    final overLimit = 'A' * 250;
+    await tester.enterText(searchFieldFinder, overLimit);
+    await tester.pump();
+    final tfAfterCap = tester.widget<TextField>(searchFieldFinder);
+    expect(tfAfterCap.controller!.text.length, equals(SearchNotifier.maxQueryLength));
+    expect(SearchNotifier.normalizeQuery(overLimit).length, equals(SearchNotifier.maxQueryLength));
+  });
 }

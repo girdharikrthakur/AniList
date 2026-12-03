@@ -102,7 +102,10 @@ async def test_auth_lifecycle():
         )
         assert res_pw.status_code == 200
 
-        # 10. Login with new password
+        # 10. Verify pre-change access token is immediately revoked and login with new password works
+        res_old_me = await client.get("/api/v1/auth/me", headers=update_headers)
+        assert res_old_me.status_code == 401
+
         res_new_login = await client.post(
             "/api/v1/auth/login",
             json={
@@ -111,12 +114,16 @@ async def test_auth_lifecycle():
             },
         )
         assert res_new_login.status_code == 200
+        new_login_data = res_new_login.json()
+        post_change_headers = {
+            "Authorization": f"Bearer {new_login_data['access_token']}"
+        }
 
-        # 11. Logout (revokes refresh token)
+        # 11. Logout (revokes post-change refresh token)
         res_logout = await client.post(
             "/api/v1/auth/logout",
-            json={"refresh_token": new_refresh_token},
-            headers=update_headers,
+            json={"refresh_token": new_login_data["refresh_token"]},
+            headers=post_change_headers,
         )
         assert res_logout.status_code == 204
 
@@ -317,6 +324,7 @@ async def test_user_preferences_persistence_and_cloud_sync():
                 "theme_preset_id": "cyan",
                 "oled_mode": False,
                 "font_family_id": "outfit",
+                "app_locale": "ja",
                 "title_language": "English",
                 "preferred_streaming": "Netflix",
                 "auto_play_trailers": True,
@@ -330,6 +338,7 @@ async def test_user_preferences_persistence_and_cloud_sync():
         assert updated["preferences"]["theme_mode"] == "light"
         assert updated["preferences"]["theme_preset_id"] == "cyan"
         assert updated["preferences"]["font_family_id"] == "outfit"
+        assert updated["preferences"]["app_locale"] == "ja"
         assert updated["preferences"]["title_language"] == "English"
         assert updated["preferences"]["auto_play_trailers"] is True
         assert updated["preferences"]["taste_seed_axes"] == [
@@ -343,6 +352,7 @@ async def test_user_preferences_persistence_and_cloud_sync():
         assert res_me.status_code == 200
         assert res_me.json()["preferences"]["theme_mode"] == "light"
         assert res_me.json()["preferences"]["theme_preset_id"] == "cyan"
+        assert res_me.json()["preferences"]["app_locale"] == "ja"
 
 
 @pytest.mark.asyncio
@@ -419,3 +429,207 @@ async def test_availability_checks():
         )
         assert res_e_invalid.status_code == 200
         assert res_e_invalid.json()["available"] is False
+
+
+@pytest.mark.asyncio
+async def test_auth_me_handles_cached_user_without_phone_verified():
+    from app.core.cache import cache_service
+    from app.dependencies import _hydrate_cached_user, _serialize_user_auth, _user_cache_key
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        unique_id = uuid.uuid4().hex[:8]
+        email = f"cache_{unique_id}@anitrack.com"
+        username = f"cache_{unique_id}"
+        password = "AnimePassword123!"
+
+        res_reg = await client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "username": username, "password": password},
+        )
+        assert res_reg.status_code == 201
+        reg_data = res_reg.json()
+        user_id = reg_data["user"]["id"]
+        token = reg_data["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        # Inject a legacy cached auth projection missing phone_verified & country_code
+        async with async_session_factory() as db:
+            db_user = (await db.execute(select(User).where(User.id == user_id))).scalar_one()
+            serialized = _serialize_user_auth(db_user)
+            assert "phone_verified" in serialized
+            legacy_cached = dict(serialized)
+            legacy_cached.pop("phone_verified", None)
+            legacy_cached.pop("country_code", None)
+
+        hydrated_legacy = _hydrate_cached_user(legacy_cached)
+        assert hydrated_legacy.phone_verified is False
+
+        await cache_service.set_json(_user_cache_key(user_id), legacy_cached, ttl_seconds=60)
+        res_me_legacy = await client.get("/api/v1/auth/me", headers=headers)
+        assert res_me_legacy.status_code == 200, res_me_legacy.text
+        assert res_me_legacy.json()["phone_verified"] is False
+
+        # Re-populate via normal cache path and verify subsequent /me hits stay valid
+        await cache_service.delete(_user_cache_key(user_id))
+        res_me_miss = await client.get("/api/v1/auth/me", headers=headers)
+        assert res_me_miss.status_code == 200
+        res_me_hit = await client.get("/api/v1/auth/me", headers=headers)
+        assert res_me_hit.status_code == 200
+        assert res_me_hit.json()["phone_verified"] is False
+
+
+@pytest.mark.asyncio
+async def test_register_rejects_case_insensitive_username_and_space_padded_password():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        unique_id = uuid.uuid4().hex[:8]
+        base_username = f"OtakuHero_{unique_id}"
+
+        res_ok = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"case1_{unique_id}@anitrack.com",
+                "username": base_username,
+                "password": "ValidPassword1!",
+            },
+        )
+        assert res_ok.status_code == 201, res_ok.text
+
+        # Case-insensitive duplicate username must be rejected
+        res_dup = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"case2_{unique_id}@anitrack.com",
+                "username": base_username.lower(),
+                "password": "ValidPassword1!",
+            },
+        )
+        assert res_dup.status_code == 409
+        assert "already exists" in res_dup.json()["detail"].lower()
+
+        # Leading/trailing whitespace in password must be rejected (422) rather than stripped
+        res_space_pw = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"space_{unique_id}@anitrack.com",
+                "username": f"space_{unique_id}",
+                "password": " ValidPassword1! ",
+            },
+        )
+        assert res_space_pw.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_unverified_login_otp_and_change_password_revokes_access_token(monkeypatch):
+    from unittest.mock import AsyncMock
+    from app.services.auth_service import _hash_otp
+
+    monkeypatch.setattr(
+        "app.services.admin_service.AdminService.get_auth_email_raw_config",
+        AsyncMock(
+            return_value={
+                "require_verification_to_login": True,
+                "allow_dev_simulation": True,
+                "provider": "smtp",
+            }
+        ),
+    )
+
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        unique_id = uuid.uuid4().hex[:8]
+        email = f"verifygate_{unique_id}@anitrack.com"
+        username = f"vgate_{unique_id}"
+        password = "OldPassword123!"
+        new_password = "NewPassword456!"
+
+        res_reg = await client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "username": username, "password": password},
+        )
+        assert res_reg.status_code == 201, res_reg.text
+        user_id = res_reg.json()["user"]["id"]
+
+        # Login must fail with 403 while email is unverified
+        res_login_blocked = await client.post(
+            "/api/v1/auth/login",
+            json={"email": email, "password": password},
+        )
+        assert res_login_blocked.status_code == 403
+        assert "verification is required" in res_login_blocked.json()["detail"].lower()
+
+        # Immediate resend hits cooldown (429), then after cooldown window resend succeeds
+        res_resend_cooldown = await client.post(
+            "/api/v1/auth/email/resend-unverified",
+            json={"email": email, "password": password},
+        )
+        assert res_resend_cooldown.status_code == 429
+
+        async with async_session_factory() as db:
+            prev_otps = (
+                await db.execute(
+                    select(EmailOTP).where(
+                        EmailOTP.user_id == user_id,
+                        EmailOTP.purpose == "email_verification",
+                    )
+                )
+            ).scalars().all()
+            for row in prev_otps:
+                row.created_at = datetime.utcnow() - timedelta(minutes=2)
+            await db.commit()
+
+        # Pre-login resend OTP works with credentials once cooldown elapsed
+        res_resend = await client.post(
+            "/api/v1/auth/email/resend-unverified",
+            json={"email": email, "password": password},
+        )
+        assert res_resend.status_code == 200, res_resend.text
+
+        # Find the active email_verification OTP hash
+        async with async_session_factory() as db:
+            otp_stmt = (
+                select(EmailOTP)
+                .where(
+                    EmailOTP.user_id == user_id,
+                    EmailOTP.purpose == "email_verification",
+                    EmailOTP.consumed_at.is_(None),
+                )
+                .order_by(EmailOTP.id.desc())
+            )
+            otp_record = (await db.execute(otp_stmt)).scalar_one()
+            found_code = None
+            for candidate in range(1_000_000):
+                c_str = f"{candidate:06d}"
+                if _hash_otp(user_id, email, "email_verification", c_str) == otp_record.code_hash:
+                    found_code = c_str
+                    break
+            assert found_code is not None
+
+        # Pre-login verify-unverified verifies the user and returns active tokens
+        res_verify = await client.post(
+            "/api/v1/auth/email/verify-unverified",
+            json={"email": email, "password": password, "code": found_code},
+        )
+        assert res_verify.status_code == 200, res_verify.text
+        tokens = res_verify.json()
+        assert tokens["user"]["is_verified"] is True
+        old_access = tokens["access_token"]
+        headers = {"Authorization": f"Bearer {old_access}"}
+
+        # Token works before password change
+        assert (await client.get("/api/v1/auth/me", headers=headers)).status_code == 200
+
+        # Password change revokes old access tokens immediately
+        res_change = await client.post(
+            "/api/v1/auth/change-password",
+            headers=headers,
+            json={"current_password": password, "new_password": new_password},
+        )
+        assert res_change.status_code == 200, res_change.text
+
+        res_old_me = await client.get("/api/v1/auth/me", headers=headers)
+        assert res_old_me.status_code == 401

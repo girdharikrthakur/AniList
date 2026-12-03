@@ -1,8 +1,12 @@
 import React, { useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../lib/api';
+import { extractErrorMessage } from '../lib/errorUtils';
 import type { AdminUserReportItem } from '../types/admin';
 import type { NavSection } from '../components/CommandPalette';
+import { ErrorStateCard } from '../components/ErrorStateCard';
+import { CustomSelect } from '../components/CustomDropdown';
 import {
   IconFlag,
   IconCheckCircle,
@@ -11,14 +15,17 @@ import {
   IconSearchMinimal,
   IconX,
   IconCheck,
+  IconChevronLeft,
+  IconChevronRight,
 } from '../components/MinimalistIcons';
 
 interface ReportsPageProps {
   onToast: (msg: string, tone: 'ok' | 'err') => void;
   onNavigate?: (tab: NavSection) => void;
+  onInspectAnime?: (animeId: number) => void;
 }
 
-export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate }) => {
+export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate, onInspectAnime }) => {
   const queryClient = useQueryClient();
   const [categoryFilter, setCategoryFilter] = useState<string>('');
   const [statusFilter, setStatusFilter] = useState<string>('');
@@ -33,7 +40,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
   const [adminNotes, setAdminNotes] = useState<string>('');
   const [resolutionSummary, setResolutionSummary] = useState<string>('');
 
-  const { data, isLoading, refetch } = useQuery({
+  const { data, isLoading, isError, refetch } = useQuery({
     queryKey: ['admin_reports', categoryFilter, statusFilter, severityFilter, searchQuery, page],
     queryFn: () =>
       adminApi.listReports({
@@ -71,8 +78,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
       queryClient.invalidateQueries({ queryKey: ['admin_reports'] });
       setSelectedReport(updated);
     },
-    onError: (err: any) => {
-      onToast(`Update failed: ${err.message || 'Unknown error'}`, 'err');
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Failed to update report ticket.'), 'err');
     },
   });
 
@@ -218,54 +225,60 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
         </div>
 
         {/* Category Filter */}
-        <select
+        <CustomSelect
           value={categoryFilter}
-          onChange={(e) => {
-            setCategoryFilter(e.target.value);
+          onChange={(val) => {
+            setCategoryFilter(val);
             setPage(1);
           }}
-          className="px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-        >
-          <option value="">All Categories</option>
-          <option value="ui_ux">UI / UX Glitches</option>
-          <option value="data_error">Data Correction</option>
-          <option value="bug">App Bugs / Crashes</option>
-          <option value="content_violation">Moderation</option>
-          <option value="feature_request">Suggestions</option>
-        </select>
+          className="min-w-[160px]"
+          ariaLabel="Category filter"
+          options={[
+            { value: '', label: 'All Categories' },
+            { value: 'ui_ux', label: 'UI / UX Glitches' },
+            { value: 'data_error', label: 'Data Correction' },
+            { value: 'bug', label: 'App Bugs / Crashes' },
+            { value: 'content_violation', label: 'Moderation' },
+            { value: 'feature_request', label: 'Suggestions' },
+          ]}
+        />
 
         {/* Status Filter */}
-        <select
+        <CustomSelect
           value={statusFilter}
-          onChange={(e) => {
-            setStatusFilter(e.target.value);
+          onChange={(val) => {
+            setStatusFilter(val);
             setPage(1);
           }}
-          className="px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-        >
-          <option value="">All Statuses</option>
-          <option value="open">Open</option>
-          <option value="investigating">Investigating / In Review</option>
-          <option value="resolved">Resolved</option>
-          <option value="duplicate">Duplicate</option>
-          <option value="rejected">Rejected</option>
-        </select>
+          className="min-w-[165px]"
+          ariaLabel="Status filter"
+          options={[
+            { value: '', label: 'All Statuses' },
+            { value: 'open', label: 'Open' },
+            { value: 'investigating', label: 'Investigating / In Review' },
+            { value: 'resolved', label: 'Resolved' },
+            { value: 'duplicate', label: 'Duplicate' },
+            { value: 'rejected', label: 'Rejected' },
+          ]}
+        />
 
         {/* Severity Filter */}
-        <select
+        <CustomSelect
           value={severityFilter}
-          onChange={(e) => {
-            setSeverityFilter(e.target.value);
+          onChange={(val) => {
+            setSeverityFilter(val);
             setPage(1);
           }}
-          className="px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100 focus:outline-none focus:ring-1 focus:ring-indigo-500"
-        >
-          <option value="">All Severities</option>
-          <option value="critical">Critical</option>
-          <option value="high">High</option>
-          <option value="medium">Medium</option>
-          <option value="low">Low</option>
-        </select>
+          className="min-w-[140px]"
+          ariaLabel="Severity filter"
+          options={[
+            { value: '', label: 'All Severities' },
+            { value: 'critical', label: 'Critical' },
+            { value: 'high', label: 'High' },
+            { value: 'medium', label: 'Medium' },
+            { value: 'low', label: 'Low' },
+          ]}
+        />
       </div>
 
       {/* Reports Table */}
@@ -285,7 +298,17 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
               </tr>
             </thead>
             <tbody className="divide-y divide-zinc-200 dark:divide-zinc-800 text-zinc-800 dark:text-zinc-200">
-              {isLoading ? (
+              {isError ? (
+                <tr>
+                  <td colSpan={8} className="p-6">
+                    <ErrorStateCard
+                      title="Issue Reports Unavailable"
+                      message="Failed to load user reports and diagnostic tickets from the server."
+                      onRetry={() => refetch()}
+                    />
+                  </td>
+                </tr>
+              ) : isLoading ? (
                 <tr>
                   <td colSpan={8} className="py-12 text-center text-zinc-400">
                     Loading reports...
@@ -367,12 +390,52 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
             </tbody>
           </table>
         </div>
+
+        {/* Pagination Controls */}
+        {data && (() => {
+          const totalPages = Math.max(1, Math.ceil(data.total / Math.max(1, data.per_page || 20)));
+          if (totalPages <= 1 && page <= 1) return null;
+          return (
+            <div className="px-4 py-3 border-t border-zinc-200 dark:border-zinc-800 flex items-center justify-between text-xs text-zinc-500 dark:text-zinc-400">
+              <div>
+                Page <span className="font-semibold text-zinc-900 dark:text-zinc-100">{data.page}</span> of{' '}
+                <span className="font-semibold text-zinc-900 dark:text-zinc-100">{totalPages}</span> ({data.total} tickets)
+              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  <IconChevronLeft className="w-3.5 h-3.5" />
+                  Prev
+                </button>
+                <button
+                  type="button"
+                  disabled={page >= totalPages}
+                  onClick={() => setPage((p) => p + 1)}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed transition"
+                >
+                  Next
+                  <IconChevronRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          );
+        })()}
       </div>
 
       {/* Report Inspector Drawer */}
-      {selectedReport && (
-        <div className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm transition-opacity">
-          <div className="w-full max-w-xl bg-white dark:bg-zinc-900 h-full shadow-2xl border-l border-zinc-200 dark:border-zinc-800 flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
+      {selectedReport && createPortal(
+        <div
+          className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm transition-opacity"
+          onClick={() => setSelectedReport(null)}
+        >
+          <div
+            className="glass-surface-overlay w-full max-w-xl h-full border-l border-slate-200/80 dark:border-white/10 flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
+            onClick={(e) => e.stopPropagation()}
+          >
             {/* Drawer Header */}
             <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between bg-zinc-50 dark:bg-zinc-800/40">
               <div>
@@ -471,13 +534,24 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
                   {selectedReport.target_id && (
                     <div className="flex items-center justify-between">
                       <div>Target: {selectedReport.target_type}:{selectedReport.target_id}</div>
-                      {onNavigate && selectedReport.target_type === 'anime' && (
+                      {selectedReport.target_type === 'anime' && (
                         <button
                           type="button"
-                          onClick={() => onNavigate('catalog')}
+                          onClick={() => {
+                            const numericId = Number(selectedReport.target_id);
+                            if (onInspectAnime && !Number.isNaN(numericId) && numericId > 0) {
+                              setSelectedReport(null);
+                              onInspectAnime(numericId);
+                            } else if (onNavigate) {
+                              setSelectedReport(null);
+                              onNavigate('catalog');
+                            }
+                          }}
                           className="text-orange-500 hover:underline font-semibold cursor-pointer"
                         >
-                          View Catalog &rarr;
+                          {onInspectAnime && !Number.isNaN(Number(selectedReport.target_id))
+                            ? 'Inspect Target Anime →'
+                            : 'View Catalog →'}
                         </button>
                       )}
                     </div>
@@ -507,33 +581,37 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
                     <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                       Update Status
                     </label>
-                    <select
+                    <CustomSelect
                       value={editStatus}
-                      onChange={(e) => setEditStatus(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100"
-                    >
-                      <option value="open">Open</option>
-                      <option value="investigating">Investigating</option>
-                      <option value="in_review">In Review</option>
-                      <option value="resolved">Resolved</option>
-                      <option value="duplicate">Duplicate</option>
-                      <option value="rejected">Rejected</option>
-                    </select>
+                      onChange={setEditStatus}
+                      className="w-full"
+                      size="md"
+                      options={[
+                        { value: 'open', label: 'Open' },
+                        { value: 'investigating', label: 'Investigating' },
+                        { value: 'in_review', label: 'In Review' },
+                        { value: 'resolved', label: 'Resolved' },
+                        { value: 'duplicate', label: 'Duplicate' },
+                        { value: 'rejected', label: 'Rejected' },
+                      ]}
+                    />
                   </div>
                   <div>
                     <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                       Severity Tier
                     </label>
-                    <select
+                    <CustomSelect
                       value={editSeverity}
-                      onChange={(e) => setEditSeverity(e.target.value)}
-                      className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100"
-                    >
-                      <option value="low">Low</option>
-                      <option value="medium">Medium</option>
-                      <option value="high">High</option>
-                      <option value="critical">Critical</option>
-                    </select>
+                      onChange={setEditSeverity}
+                      className="w-full"
+                      size="md"
+                      options={[
+                        { value: 'low', label: 'Low' },
+                        { value: 'medium', label: 'Medium' },
+                        { value: 'high', label: 'High' },
+                        { value: 'critical', label: 'Critical' },
+                      ]}
+                    />
                   </div>
                 </div>
 
@@ -583,7 +661,8 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate })
               </button>
             </div>
           </div>
-        </div>
+        </div>,
+        document.body
       )}
     </div>
   );

@@ -1,9 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import {
-  Menu,
-  X,
-} from 'lucide-react';
 import {
   IconDashboard,
   IconAnalytics,
@@ -21,37 +18,88 @@ import {
   IconCheckCircle,
   IconXCircle,
   IconX,
+  IconMenu,
   IconFlag,
   IconSettings,
   IconTarget,
+  IconContentStudio,
+  IconActivity,
+  IconShield,
+  IconChevronLeft,
+  IconChevronRight,
+  IconPalette,
+  IconServer,
+  IconTrophy,
 } from './components/MinimalistIcons';
 import {
   adminApi,
   fetchCurrentAdmin,
   getStoredToken,
   setStoredToken,
+  getStoredRefreshToken,
+  refreshAdminToken,
+  logoutAdmin,
   isTokenExpired,
   setOnUnauthorizedHandler,
 } from './lib/api';
 import type { UserProfile } from './types/admin';
+import { canAccessTab, hasPermission } from './lib/rbac';
 import { CommandPalette, type NavSection } from './components/CommandPalette';
 import { AnimeInspectorDrawer } from './components/AnimeInspectorDrawer';
 import { BulkImportModal, CreateAnimeModal } from './components/CatalogModals';
+import { CatalogReverifyModal } from './components/CatalogReverifyModal';
 import { AdminErrorBoundary } from './components/AdminErrorBoundary';
 import { ServerOfflineBanner } from './components/ServerOfflineBanner';
+import { ThemeCustomizerProvider, useThemeCustomizer } from './context/ThemeCustomizerContext';
+import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
+import { ConfirmProvider } from './components/ConfirmModal';
+
 import { LoginPage } from './pages/LoginPage';
 import { OverviewPage } from './pages/OverviewPage';
 import { AnalyticsPage } from './pages/AnalyticsPage';
 import { CatalogPage } from './pages/CatalogPage';
 import { DiscoverCustomizerPage } from './pages/DiscoverCustomizerPage';
 import { CurationsPage } from './pages/CurationsPage';
+import { TournamentsConsole } from './components/TournamentsConsole';
 import { UsersRatingsPage } from './pages/UsersRatingsPage';
 import { UserAnalyticsPage } from './pages/UserAnalyticsPage';
 import { SyncTelemetryPage } from './pages/SyncTelemetryPage';
+import { ServicesStatusPage } from './pages/ServicesStatusPage';
+import { ApiTelemetryPage } from './pages/ApiTelemetryPage';
+import { SecurityIncidentsPage } from './pages/SecurityIncidentsPage';
 import { AuditPage } from './pages/AuditPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { PostsStudioPage } from './pages/PostsStudioPage';
+import { ContentStudioPage } from './pages/ContentStudioPage';
 import { ReportsPage } from './pages/ReportsPage';
+
+function TabPanelGuard({
+  tabKey,
+  title,
+  active,
+  retrySeed,
+  onRetry,
+  children,
+}: {
+  tabKey: NavSection;
+  title: string;
+  active: boolean;
+  retrySeed: number;
+  onRetry: (tab: NavSection) => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className={active ? 'block' : 'hidden'}>
+      <AdminErrorBoundary
+        key={`${tabKey}-${retrySeed}`}
+        fallbackTitle={`${title} Error`}
+        onReset={() => onRetry(tabKey)}
+      >
+        {children}
+      </AdminErrorBoundary>
+    </div>
+  );
+}
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -74,11 +122,16 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'catalog', label: 'Catalog Grid', icon: IconCatalog },
   { id: 'discover', label: 'Discover Rails & Shelves', icon: IconSliders },
   { id: 'curations', label: 'Spotlights & Pins', icon: IconSpotlights },
+  { id: 'tournaments', label: 'Tournaments', icon: IconTrophy },
   { id: 'posts', label: 'Feed & Post Studio', icon: IconPosts },
+  { id: 'content-studio', label: 'Content Studio', icon: IconContentStudio },
   { id: 'users', label: 'Users & Permissions', icon: IconUsers },
   { id: 'user-analytics', label: 'User & Telemetry Analytics', icon: IconTarget },
   { id: 'reports', label: 'Issue Reports', icon: IconFlag },
   { id: 'sync', label: 'Sync & Backups', icon: IconSync },
+  { id: 'services', label: 'Services Status', icon: IconServer },
+  { id: 'api-telemetry', label: 'API Gateway Telemetry', icon: IconActivity },
+  { id: 'security-incidents', label: 'Security Incident Flow', icon: IconShield },
   { id: 'audit', label: 'Audit Logs & Telemetry', icon: IconAudit },
   { id: 'settings', label: 'System Settings', icon: IconSettings },
 ];
@@ -89,11 +142,16 @@ const VALID_TABS: NavSection[] = [
   'catalog',
   'discover',
   'curations',
+  'tournaments',
   'posts',
+  'content-studio',
   'users',
   'user-analytics',
   'reports',
   'sync',
+  'services',
+  'api-telemetry',
+  'security-incidents',
   'audit',
   'settings',
 ];
@@ -103,6 +161,17 @@ function getInitialTab(): NavSection {
   if (VALID_TABS.includes(hash)) return hash;
   const saved = localStorage.getItem('anitrack_admin_active_tab') as NavSection;
   if (VALID_TABS.includes(saved)) return saved;
+  try {
+    const rawTheme = localStorage.getItem('anitrack_admin_workspace_theme');
+    if (rawTheme) {
+      const parsed = JSON.parse(rawTheme);
+      if (parsed?.defaultTab && VALID_TABS.includes(parsed.defaultTab)) {
+        return parsed.defaultTab as NavSection;
+      }
+    }
+  } catch {
+    // Ignore storage errors
+  }
   return 'overview';
 }
 
@@ -110,6 +179,15 @@ const AdminShell: React.FC = () => {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
   const [activeTab, setActiveTabState] = useState<NavSection>(getInitialTab);
+  const [settingsSubTabRequest, setSettingsSubTabRequest] = useState<{
+    subTab: string;
+    nonce: number;
+  } | null>(null);
+  const [tabRetrySeeds, setTabRetrySeeds] = useState<Partial<Record<NavSection, number>>>({});
+
+  const retryTabSection = useCallback((tab: NavSection) => {
+    setTabRetrySeeds((prev) => ({ ...prev, [tab]: (prev[tab] ?? 0) + 1 }));
+  }, []);
 
   const setActiveTab = useCallback((tab: NavSection) => {
     setActiveTabState(tab);
@@ -118,6 +196,16 @@ const AdminShell: React.FC = () => {
     }
     localStorage.setItem('anitrack_admin_active_tab', tab);
   }, []);
+
+  const navigateWithSubTab = useCallback(
+    (tab: NavSection, subTab?: string) => {
+      if (subTab && tab === 'settings') {
+        setSettingsSubTabRequest({ subTab, nonce: Date.now() });
+      }
+      setActiveTab(tab);
+    },
+    [setActiveTab]
+  );
 
   useEffect(() => {
     if (!window.location.hash || window.location.hash.replace('#', '') !== activeTab) {
@@ -135,28 +223,75 @@ const AdminShell: React.FC = () => {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, [activeTab]);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [mobileNavOpen, setMobileNavOpen] = useState(false);
-  const [inspectAnimeId, setInspectAnimeId] = useState<number | null>(null);
-  const [createOpen, setCreateOpen] = useState(false);
-  const [bulkOpen, setBulkOpen] = useState(false);
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
-  const [isDark, setIsDark] = useState(() => {
-    const saved = localStorage.getItem('anitrack_admin_theme');
-    return saved ? saved === 'dark' : true;
-  });
+  const [visitedTabs, setVisitedTabs] = useState<Set<NavSection>>(() => new Set([activeTab]));
 
   useEffect(() => {
-    const root = document.documentElement;
-    const meta = document.querySelector('meta[name="color-scheme"]');
-    if (isDark) {
-      root.classList.add('dark');
-      if (meta) meta.setAttribute('content', 'dark');
-    } else {
-      root.classList.remove('dark');
-      if (meta) meta.setAttribute('content', 'light');
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev;
+      const next = new Set(prev);
+      next.add(activeTab);
+      return next;
+    });
+  }, [activeTab]);
+  const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('anitrack_admin_sidebar_collapsed') === 'true';
+    } catch {
+      return false;
     }
-    localStorage.setItem('anitrack_admin_theme', isDark ? 'dark' : 'light');
-  }, [isDark]);
+  });
+
+  const toggleSidebar = useCallback(() => {
+    setSidebarCollapsed((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('anitrack_admin_sidebar_collapsed', String(next));
+      } catch {
+        // Ignore storage exceptions
+      }
+      return next;
+    });
+  }, []);
+  const [inspectAnimeId, setInspectAnimeId] = useState<number | null>(null);
+  const [telemetryFilterQuery, setTelemetryFilterQuery] = useState<string | undefined>(undefined);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [bulkOpen, setBulkOpen] = useState(false);
+  const [reverifyOpen, setReverifyOpen] = useState(false);
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const {
+    config,
+    isCustomizerOpen,
+    setIsCustomizerOpen,
+    toggleQuickThemeMode,
+  } = useThemeCustomizer();
+
+  const [systemPrefersDark, setSystemPrefersDark] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(prefers-color-scheme: dark)').matches
+      : true
+  );
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => setSystemPrefersDark(e.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const isDark =
+    config.mode === 'dark' ||
+    config.mode === 'oled' ||
+    (config.mode === 'system' && systemPrefersDark);
+
+  useEffect(() => {
+    if (!user) return;
+    if (!canAccessTab(user, activeTab)) {
+      const firstAllowed = NAV_ITEMS.find((item) => canAccessTab(user, item.id))?.id || 'overview';
+      setActiveTab(firstAllowed);
+    }
+  }, [user, activeTab, setActiveTab]);
 
   const removeToast = useCallback((id: number) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -183,7 +318,7 @@ const AdminShell: React.FC = () => {
 
   const handleLogout = useCallback(
     (reason?: string | unknown) => {
-      setStoredToken(null);
+      logoutAdmin();
       setUser(null);
       queryClient.clear();
       if (typeof reason === 'string' && reason.trim().length > 0) {
@@ -199,37 +334,81 @@ const AdminShell: React.FC = () => {
       handleLogout(message);
     });
 
-    // 2. Validate current stored token
+    // 2. Validate current stored token or refresh silently
     const token = getStoredToken();
-    if (!token || isTokenExpired(token)) {
-      if (token) setStoredToken(null);
+    const refreshToken = getStoredRefreshToken();
+
+    const initAuth = async () => {
+      if (!token && !refreshToken) {
+        setBooting(false);
+        return;
+      }
+
+      if (token && !isTokenExpired(token)) {
+        try {
+          const u = await fetchCurrentAdmin();
+          setUser(u);
+          setBooting(false);
+          return;
+        } catch {
+          // If token fetch failed, attempt silent refresh below
+        }
+      }
+
+      // If token expired or failed, try silent refresh
+      if (refreshToken) {
+        const newToken = await refreshAdminToken();
+        if (newToken) {
+          try {
+            const u = await fetchCurrentAdmin();
+            setUser(u);
+            setBooting(false);
+            return;
+          } catch {
+            // Refresh succeeded but user fetch failed
+          }
+        }
+      }
+
+      handleLogout();
       setBooting(false);
-      return;
-    }
+    };
 
-    fetchCurrentAdmin()
-      .then((u) => setUser(u))
-      .catch(() => {
-        setStoredToken(null);
-        setUser(null);
-      })
-      .finally(() => setBooting(false));
+    initAuth();
 
-    // 3. Proactive session expiration check on visibility change (tab focus)
+    // 3. Proactive session maintenance on visibility change (tab focus)
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
         const currentToken = getStoredToken();
         if (currentToken && isTokenExpired(currentToken)) {
-          handleLogout('Your session has expired. Please sign in again.');
+          const rToken = getStoredRefreshToken();
+          if (rToken) {
+            refreshAdminToken().then((newToken) => {
+              if (!newToken) {
+                handleLogout('Your session has expired. Please sign in again.');
+              }
+            });
+          } else {
+            handleLogout('Your session has expired. Please sign in again.');
+          }
         }
       }
     };
 
-    // 4. Periodic background session expiration check (every 30 seconds)
+    // 4. Periodic background session check & refresh (every 30 seconds)
     const interval = setInterval(() => {
       const currentToken = getStoredToken();
       if (currentToken && isTokenExpired(currentToken)) {
-        handleLogout('Your session has expired. Please sign in again.');
+        const rToken = getStoredRefreshToken();
+        if (rToken) {
+          refreshAdminToken().then((newToken) => {
+            if (!newToken) {
+              handleLogout('Your session has expired. Please sign in again.');
+            }
+          });
+        } else {
+          handleLogout('Your session has expired. Please sign in again.');
+        }
       }
     }, 30000);
 
@@ -253,6 +432,26 @@ const AdminShell: React.FC = () => {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
+  // Lock body scroll and listen for Escape key when mobile navigation is open
+  useEffect(() => {
+    if (!mobileNavOpen) return;
+
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMobileNavOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = originalOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [mobileNavOpen]);
+
   const handleTriggerSync = async (job: 'all' | 'trending' | 'airing' | 'metadata') => {
     try {
       const res = await adminApi.triggerSync(job);
@@ -264,20 +463,13 @@ const AdminShell: React.FC = () => {
     }
   };
 
-  const handleRepairAssets = async () => {
-    try {
-      const res = await adminApi.repairMissingAssets(15);
-      queryClient.invalidateQueries({ queryKey: ['admin-analytics-overview'] });
-      queryClient.invalidateQueries({ queryKey: ['admin-catalog'] });
-      pushToast(`Asset repair scanned ${res.scanned} titles, healed ${res.repaired}.`);
-    } catch {
-      pushToast('Asset repair request failed', 'err');
-    }
+  const handleRepairAssets = () => {
+    setReverifyOpen(true);
   };
 
   if (booting) {
     return (
-      <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] flex items-center justify-center text-sm text-slate-400">
+      <div className="min-h-screen bg-transparent flex items-center justify-center text-sm text-slate-400">
         Initializing AniTrack Control Plane...
       </div>
     );
@@ -288,136 +480,233 @@ const AdminShell: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 dark:bg-[#090d14] text-slate-900 dark:text-slate-100 flex">
-      {/* Persistent Left Sidebar */}
-      <aside className="w-60 shrink-0 border-r border-slate-200/80 dark:border-white/[0.08] bg-white dark:bg-[#0f141f] hidden md:flex flex-col sticky top-0 h-screen z-30">
-        <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center gap-2.5">
-          <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 text-white flex items-center justify-center shadow-sm shadow-orange-500/25">
-            <span className="font-black text-xs tracking-tighter">AT</span>
-          </div>
-          <div>
-            <div className="text-sm font-bold leading-none tracking-tight">AniTrack</div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-orange-600 dark:text-orange-400 mt-0.5">
-              Enterprise Admin
+    <div className="min-h-screen bg-transparent text-slate-900 dark:text-slate-100 flex">
+      {/* Persistent Left Sidebar (visible on lg screens >= 1024px) */}
+      <aside
+        className={`glass-surface-overlay shrink-0 border-r border-slate-200/80 dark:border-white/[0.08] hidden lg:flex flex-col sticky top-0 h-screen z-30 transition-all duration-300 ease-in-out ${
+          sidebarCollapsed ? 'w-[72px]' : 'w-60'
+        }`}
+      >
+        <div
+          className={`h-14 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center ${
+            sidebarCollapsed ? 'px-2 justify-center' : 'px-4 justify-between'
+          }`}
+        >
+          {!sidebarCollapsed ? (
+            <>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <img
+                  src={`${import.meta.env.BASE_URL}logo.png`}
+                  alt="AniTrack"
+                  className="h-8 w-8 object-contain shrink-0 drop-shadow-sm"
+                />
+                <div className="min-w-0">
+                  <div className="text-sm font-bold leading-none tracking-tight truncate">AniTrack</div>
+                  <div className="text-[10px] font-semibold uppercase tracking-wider text-orange-600 dark:text-orange-400 mt-0.5 truncate">
+                    Enterprise Admin
+                  </div>
+                </div>
+              </div>
+              <button
+                onClick={toggleSidebar}
+                className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] p-1.5 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition shrink-0"
+                title="Collapse sidebar"
+                aria-label="Collapse sidebar"
+              >
+                <IconChevronLeft size={16} />
+              </button>
+            </>
+          ) : (
+            <div className="flex items-center justify-center w-full">
+              <img
+                src={`${import.meta.env.BASE_URL}logo.png`}
+                alt="AniTrack"
+                className="h-8 w-8 object-contain drop-shadow-sm"
+              />
             </div>
-          </div>
+          )}
         </div>
 
-        <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-          {NAV_ITEMS.map((item) => {
+        <nav className={`flex-1 space-y-1 overflow-y-auto overflow-x-hidden stable-scrollbar-gutter ${sidebarCollapsed ? 'p-2' : 'p-3'}`}>
+          {NAV_ITEMS.filter((item) => canAccessTab(user, item.id)).map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
               <button
                 key={item.id}
                 onClick={() => setActiveTab(item.id)}
-                className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition-all ${
+                title={sidebarCollapsed ? item.label : undefined}
+                className={`w-full flex items-center rounded-xl text-xs font-medium transition-all ${
+                  sidebarCollapsed ? 'justify-center p-2.5' : 'gap-2.5 px-3 py-2'
+                } ${
                   active
                     ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30 font-semibold shadow-xs'
                     : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.04]'
                 }`}
               >
-                <Icon size={16} className={`shrink-0 ${active ? 'text-orange-600 dark:text-orange-400' : 'text-slate-400'}`} />
-                <span>{item.label}</span>
+                <Icon size={18} className={`shrink-0 ${active ? 'text-orange-600 dark:text-orange-400' : 'text-slate-400'}`} />
+                {!sidebarCollapsed && <span className="truncate">{item.label}</span>}
               </button>
             );
           })}
         </nav>
 
-        <div className="p-3 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
-          <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] px-3 py-2">
-            <div className="text-xs font-semibold truncate text-slate-800 dark:text-slate-200">{user.username}</div>
-            <div className="text-[10px] font-mono text-orange-600 dark:text-orange-400 uppercase tracking-wider">{user.role}</div>
-          </div>
-          <button
-            onClick={() => handleLogout()}
-            className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 hover:border-rose-500/30 transition"
-          >
-            <IconLogOut className="h-3.5 w-3.5" /> Sign Out
-          </button>
-        </div>
-      </aside>
-
-      {/* Mobile Slide-Over Sidebar Drawer */}
-      {mobileNavOpen && (
-        <div className="fixed inset-0 z-40 md:hidden flex">
-          <div
-            className="fixed inset-0 bg-black/60 backdrop-blur-xs"
-            onClick={() => setMobileNavOpen(false)}
-          />
-          <aside className="relative z-10 w-64 max-w-[80vw] bg-white dark:bg-[#0f141f] border-r border-slate-200/80 dark:border-white/[0.08] flex flex-col h-full">
-            <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between">
-              <div className="flex items-center gap-2.5">
-                <div className="h-8 w-8 rounded-xl bg-gradient-to-br from-orange-500 to-orange-600 text-white flex items-center justify-center shadow-sm">
-                  <span className="font-black text-xs tracking-tighter">AT</span>
+        <div className={`border-t border-slate-200/80 dark:border-white/[0.08] space-y-2 ${sidebarCollapsed ? 'p-2 flex flex-col items-center' : 'p-3'}`}>
+          {!sidebarCollapsed ? (
+            <>
+              <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] px-3 py-2 flex items-center gap-2.5">
+                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Admin Avatar" className="w-8 h-8 rounded-full object-contain bg-slate-100 dark:bg-white/5 border border-slate-200/60 dark:border-white/10 p-0.5 shrink-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-semibold truncate text-slate-800 dark:text-slate-200">{user.username}</div>
+                  <div className="text-[10px] font-mono text-orange-600 dark:text-orange-400 uppercase tracking-wider">{user.role}</div>
                 </div>
-                <div className="text-sm font-bold leading-none">AniTrack Admin</div>
-              </div>
-              <button
-                onClick={() => setMobileNavOpen(false)}
-                className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 dark:hover:bg-white/5"
-                aria-label="Close navigation"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <nav className="flex-1 p-3 space-y-1 overflow-y-auto">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => {
-                      setActiveTab(item.id);
-                      setMobileNavOpen(false);
-                    }}
-                    className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2 text-xs font-medium transition ${
-                      active
-                        ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30 font-semibold shadow-xs'
-                        : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5'
-                    }`}
-                  >
-                    <Icon size={16} className={`shrink-0 ${active ? 'text-orange-600 dark:text-orange-400' : 'text-slate-400'}`} />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
-            <div className="p-3 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2">
-              <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] px-3 py-2">
-                <div className="text-xs font-semibold truncate text-slate-800 dark:text-slate-200">{user.username}</div>
-                <div className="text-[10px] font-mono text-orange-600 dark:text-orange-400 uppercase">{user.role}</div>
               </div>
               <button
                 onClick={() => handleLogout()}
-                className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 transition"
+                className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] py-1.5 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 hover:border-rose-500/30 transition"
               >
                 <IconLogOut className="h-3.5 w-3.5" /> Sign Out
               </button>
-            </div>
-          </aside>
+            </>
+          ) : (
+            <>
+              <div className="p-1" title={`${user.username} (${user.role})`}>
+                <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Admin Avatar" className="w-8 h-8 rounded-full object-contain bg-slate-100 dark:bg-white/5 border border-slate-200/60 dark:border-white/10 p-0.5" />
+              </div>
+              <button
+                onClick={() => handleLogout()}
+                className="p-2 w-full rounded-xl border border-slate-200/80 dark:border-white/[0.08] text-slate-600 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 hover:border-rose-500/30 transition flex items-center justify-center"
+                title="Sign Out"
+                aria-label="Sign Out"
+              >
+                <IconLogOut className="h-4 w-4" />
+              </button>
+            </>
+          )}
         </div>
-      )}
+      </aside>
+
+      {/* Viewport-Portalled Mobile Slide-Over Sidebar Drawer */}
+      {mobileNavOpen &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[100] lg:hidden flex"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Navigation drawer"
+          >
+            {/* Backdrop with click-to-close */}
+            <div
+              className="fixed inset-0 bg-black/60 backdrop-blur-xs animate-fade-in-backdrop transition-opacity"
+              onClick={() => setMobileNavOpen(false)}
+            />
+
+            {/* Slide Drawer */}
+            <aside className="glass-surface-overlay relative z-10 w-72 max-w-[85vw] border-r border-slate-200/80 dark:border-white/[0.08] flex flex-col h-full animate-drawer-slide-in">
+              <div className="h-14 px-4 border-b border-slate-200/80 dark:border-white/[0.08] flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <img
+                    src={`${import.meta.env.BASE_URL}logo.png`}
+                    alt="AniTrack"
+                    className="h-8 w-8 object-contain shrink-0 drop-shadow-sm"
+                  />
+                  <div>
+                    <div className="text-sm font-bold leading-none tracking-tight">AniTrack</div>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider text-orange-600 dark:text-orange-400 mt-0.5">
+                      Enterprise Admin
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setMobileNavOpen(false)}
+                  className="rounded-xl p-2 text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition"
+                  aria-label="Close navigation"
+                >
+                  <IconX size={16} />
+                </button>
+              </div>
+
+              <nav className="flex-1 p-3 space-y-1 overflow-y-auto stable-scrollbar-gutter">
+                {NAV_ITEMS.filter((item) => canAccessTab(user, item.id)).map((item) => {
+                  const Icon = item.icon;
+                  const active = activeTab === item.id;
+                  return (
+                    <button
+                      key={item.id}
+                      onClick={() => {
+                        setActiveTab(item.id);
+                        setMobileNavOpen(false);
+                      }}
+                      className={`w-full flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-xs font-medium transition-all ${
+                        active
+                          ? 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border border-orange-500/30 font-semibold shadow-xs'
+                          : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/[0.04]'
+                      }`}
+                    >
+                      <Icon
+                        size={18}
+                        className={`shrink-0 ${
+                          active ? 'text-orange-600 dark:text-orange-400' : 'text-slate-400'
+                        }`}
+                      />
+                      <span>{item.label}</span>
+                    </button>
+                  );
+                })}
+              </nav>
+
+              <div className="p-3 border-t border-slate-200/80 dark:border-white/[0.08] space-y-2 shrink-0">
+                <div className="rounded-xl bg-slate-50 dark:bg-white/[0.03] border border-slate-200/80 dark:border-white/[0.08] px-3 py-2 flex items-center gap-2.5">
+                  <img src={`${import.meta.env.BASE_URL}logo.png`} alt="Admin Avatar" className="w-8 h-8 rounded-full object-contain bg-slate-100 dark:bg-white/5 border border-slate-200/60 dark:border-white/10 p-0.5 shrink-0" />
+                  <div className="min-w-0 flex-1">
+                    <div className="text-xs font-semibold truncate text-slate-800 dark:text-slate-200">
+                      {user.username}
+                    </div>
+                    <div className="text-[10px] font-mono text-orange-600 dark:text-orange-400 uppercase tracking-wider">
+                      {user.role}
+                    </div>
+                  </div>
+                </div>
+                <button
+                  onClick={() => handleLogout()}
+                  className="w-full flex items-center justify-center gap-1.5 rounded-xl border border-slate-200/80 dark:border-white/[0.08] py-2 text-xs font-medium text-slate-600 dark:text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 hover:border-rose-500/30 transition"
+                >
+                  <IconLogOut className="h-3.5 w-3.5" /> Sign Out
+                </button>
+              </div>
+            </aside>
+          </div>,
+          document.body
+        )}
 
       {/* Main Content Workspace */}
-      <div className="flex-1 min-w-0 flex flex-col overflow-x-hidden">
+      <div className="flex-1 min-w-0 flex flex-col overflow-x-clip">
         {/* Top Command Header */}
-        <header className="h-14 shrink-0 border-b border-slate-200/80 dark:border-white/[0.08] bg-white/90 dark:bg-[#0f141f]/90 backdrop-blur-md px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-20">
-          <div className="flex items-center gap-2 sm:gap-2.5 md:hidden min-w-0 max-w-[60vw]">
+        <header className="glass-surface-overlay h-14 shrink-0 border-b border-slate-200/80 dark:border-white/[0.08] px-3 sm:px-4 lg:px-6 flex items-center justify-between gap-2 sm:gap-3 sticky top-0 z-30">
+          <div className="flex items-center gap-2 sm:gap-2.5 lg:hidden min-w-0 max-w-[60vw]">
             <button
+              type="button"
               onClick={() => setMobileNavOpen(true)}
-              className="shrink-0 rounded-xl border border-slate-200/80 dark:border-white/[0.08] p-1.5 hover:bg-slate-100 dark:hover:bg-white/5 transition"
-              aria-label="Open menu"
+              className="app-control-sm w-8 shrink-0 rounded-[10px] border border-slate-200/80 dark:border-white/[0.08] text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition flex items-center justify-center cursor-pointer"
+              aria-label="Open navigation menu"
             >
-              <Menu className="h-4 w-4" />
+              <IconMenu size={16} />
             </button>
             <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
               {NAV_ITEMS.find((i) => i.id === activeTab)?.label}
             </span>
           </div>
 
-          <div className="hidden md:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+          <div className="hidden lg:flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400">
+            <button
+              type="button"
+              onClick={toggleSidebar}
+              className="app-control-sm w-8 inline-flex items-center justify-center rounded-[10px] border border-slate-200/80 dark:border-white/[0.08] text-slate-500 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition mr-1 cursor-pointer"
+              title={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+              aria-label={sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar"}
+            >
+              {sidebarCollapsed ? <IconChevronRight size={14} /> : <IconChevronLeft size={14} />}
+            </button>
             <span>Control Plane</span>
             <span>/</span>
             <span className="font-semibold text-slate-900 dark:text-slate-100">
@@ -427,8 +716,9 @@ const AdminShell: React.FC = () => {
 
           <div className="flex items-center gap-1.5 sm:gap-2">
             <button
+              type="button"
               onClick={() => setPaletteOpen(true)}
-              className="inline-flex items-center gap-1.5 sm:gap-2 rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-slate-50 dark:bg-white/[0.03] px-2.5 sm:px-3 py-1.5 text-xs text-slate-500 dark:text-slate-400 hover:border-orange-500/50 transition"
+              className="app-control-sm inline-flex items-center gap-1.5 sm:gap-2 rounded-[10px] border border-slate-200/80 dark:border-white/[0.08] bg-slate-50/80 dark:bg-white/[0.03] px-2.5 sm:px-3 text-xs text-slate-500 dark:text-slate-400 hover:border-orange-500/50 transition cursor-pointer"
               aria-label="Quick Command"
             >
               <IconCommand size={14} className="shrink-0" />
@@ -439,92 +729,289 @@ const AdminShell: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setIsDark((d) => !d)}
+              type="button"
+              onClick={toggleQuickThemeMode}
               title="Toggle Light / Dark Theme"
-              className="rounded-xl border border-slate-200/80 dark:border-white/[0.08] p-1.5 hover:bg-slate-100 dark:hover:bg-white/5 transition shrink-0"
+              className="app-control-sm w-8 inline-flex items-center justify-center rounded-[10px] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/5 transition shrink-0 cursor-pointer"
+              aria-label="Toggle Theme Mode"
             >
               {isDark ? <IconSun className="h-4 w-4 text-amber-400" /> : <IconMoon className="h-4 w-4 text-orange-500" />}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsCustomizerOpen(true)}
+              title="Workspace & Theme Studio"
+              className="app-control-sm w-8 inline-flex items-center justify-center rounded-[10px] border border-slate-200/80 dark:border-white/[0.08] hover:bg-slate-100 dark:hover:bg-white/5 text-slate-600 dark:text-slate-300 hover:text-orange-500 dark:hover:text-orange-400 transition shrink-0 cursor-pointer"
+              aria-label="Customize Workspace and Theme"
+            >
+              <IconPalette size={16} />
             </button>
           </div>
         </header>
 
         {/* Active View */}
         <main
-          key={activeTab}
-          className="flex-1 p-3 sm:p-4 lg:p-6 max-w-[1600px] w-full mx-auto animate-page-enter gpu-layer"
+          className={`flex-1 p-3 sm:p-4 lg:p-6 w-full mx-auto transition-[max-width] duration-200 ${
+            config.contentWidth === 'full' ? 'max-w-none' : 'max-w-[1600px]'
+          }`}
         >
-          <AdminErrorBoundary fallbackTitle="Section Error">
-            {activeTab === 'overview' && (
+          {visitedTabs.has('overview') && canAccessTab(user, 'overview') && (
+            <TabPanelGuard
+              tabKey="overview"
+              title="Executive Overview"
+              active={activeTab === 'overview'}
+              retrySeed={tabRetrySeeds.overview ?? 0}
+              onRetry={retryTabSection}
+            >
               <OverviewPage
                 onNavigate={setActiveTab}
                 onCreateAnime={() => setCreateOpen(true)}
                 onBulkImport={() => setBulkOpen(true)}
                 onRepairAssets={handleRepairAssets}
+                canWriteCatalog={hasPermission(user, 'catalog:write')}
+                canSync={hasPermission(user, 'sync:trigger')}
               />
-            )}
-            {activeTab === 'analytics' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('analytics') && canAccessTab(user, 'analytics') && (
+            <TabPanelGuard
+              tabKey="analytics"
+              title="Analytics & BI"
+              active={activeTab === 'analytics'}
+              retrySeed={tabRetrySeeds.analytics ?? 0}
+              onRetry={retryTabSection}
+            >
               <AnalyticsPage
                 onToast={pushToast}
                 onNavigate={setActiveTab}
               />
-            )}
-            {activeTab === 'catalog' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('catalog') && canAccessTab(user, 'catalog') && (
+            <TabPanelGuard
+              tabKey="catalog"
+              title="Catalog Grid"
+              active={activeTab === 'catalog'}
+              retrySeed={tabRetrySeeds.catalog ?? 0}
+              onRetry={retryTabSection}
+            >
               <CatalogPage
+                currentUserRole={user.role}
                 onInspectAnime={(id) => setInspectAnimeId(id)}
                 onCreateAnime={() => setCreateOpen(true)}
                 onBulkImport={() => setBulkOpen(true)}
                 onRepairAssets={handleRepairAssets}
                 onToast={pushToast}
               />
-            )}
-            {activeTab === 'discover' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('discover') && canAccessTab(user, 'discover') && (
+            <TabPanelGuard
+              tabKey="discover"
+              title="Discover Rails & Shelves"
+              active={activeTab === 'discover'}
+              retrySeed={tabRetrySeeds.discover ?? 0}
+              onRetry={retryTabSection}
+            >
               <DiscoverCustomizerPage
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
-            )}
-            {activeTab === 'curations' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('curations') && canAccessTab(user, 'curations') && (
+            <TabPanelGuard
+              tabKey="curations"
+              title="Spotlights & Pins"
+              active={activeTab === 'curations'}
+              retrySeed={tabRetrySeeds.curations ?? 0}
+              onRetry={retryTabSection}
+            >
               <CurationsPage
+                currentUserRole={user.role}
                 onToast={pushToast}
                 onInspectAnime={(id) => setInspectAnimeId(id)}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
-            )}
-            {activeTab === 'posts' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('tournaments') && canAccessTab(user, 'tournaments') && (
+            <TabPanelGuard
+              tabKey="tournaments"
+              title="Tournaments"
+              active={activeTab === 'tournaments'}
+              retrySeed={tabRetrySeeds.tournaments ?? 0}
+              onRetry={retryTabSection}
+            >
+              <TournamentsConsole
+                onToast={pushToast}
+                canManage={user.role === 'admin' || user.role === 'super_admin'}
+              />
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('posts') && canAccessTab(user, 'posts') && (
+            <TabPanelGuard
+              tabKey="posts"
+              title="Feed & Post Studio"
+              active={activeTab === 'posts'}
+              retrySeed={tabRetrySeeds.posts ?? 0}
+              onRetry={retryTabSection}
+            >
               <PostsStudioPage
+                currentUser={user}
+                currentUserRole={user.role}
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
-            )}
-            {activeTab === 'users' && (
-              <UsersRatingsPage currentUserId={user.id} onToast={pushToast} />
-            )}
-            {activeTab === 'user-analytics' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('content-studio') && canAccessTab(user, 'content-studio') && (
+            <TabPanelGuard
+              tabKey="content-studio"
+              title="Content Studio"
+              active={activeTab === 'content-studio'}
+              retrySeed={tabRetrySeeds['content-studio'] ?? 0}
+              onRetry={retryTabSection}
+            >
+              <ContentStudioPage
+                onToast={pushToast}
+                onNavigate={(tab) => setActiveTab(tab as NavSection)}
+              />
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('users') && canAccessTab(user, 'users') && (
+            <TabPanelGuard
+              tabKey="users"
+              title="Users & Permissions"
+              active={activeTab === 'users'}
+              retrySeed={tabRetrySeeds.users ?? 0}
+              onRetry={retryTabSection}
+            >
+              <UsersRatingsPage
+                currentUserId={user.id}
+                canManageUsers={hasPermission(user, 'users:manage')}
+                onToast={pushToast}
+              />
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('user-analytics') && canAccessTab(user, 'user-analytics') && (
+            <TabPanelGuard
+              tabKey="user-analytics"
+              title="User & Telemetry Analytics"
+              active={activeTab === 'user-analytics'}
+              retrySeed={tabRetrySeeds['user-analytics'] ?? 0}
+              onRetry={retryTabSection}
+            >
               <UserAnalyticsPage
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
-            )}
-            {activeTab === 'reports' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('reports') && canAccessTab(user, 'reports') && (
+            <TabPanelGuard
+              tabKey="reports"
+              title="Issue Reports"
+              active={activeTab === 'reports'}
+              retrySeed={tabRetrySeeds.reports ?? 0}
+              onRetry={retryTabSection}
+            >
               <ReportsPage
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
+                onInspectAnime={(id) => setInspectAnimeId(id)}
               />
-            )}
-            {activeTab === 'sync' && <SyncTelemetryPage onToast={pushToast} />}
-            {activeTab === 'audit' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('sync') && canAccessTab(user, 'sync') && (
+            <TabPanelGuard
+              tabKey="sync"
+              title="Sync & Backups"
+              active={activeTab === 'sync'}
+              retrySeed={tabRetrySeeds.sync ?? 0}
+              onRetry={retryTabSection}
+            >
+              <SyncTelemetryPage onToast={pushToast} />
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('services') && canAccessTab(user, 'services') && (
+            <TabPanelGuard
+              tabKey="services"
+              title="Services Status"
+              active={activeTab === 'services'}
+              retrySeed={tabRetrySeeds.services ?? 0}
+              onRetry={retryTabSection}
+            >
+              <ServicesStatusPage
+                onToast={pushToast}
+                onNavigate={navigateWithSubTab}
+                canRunProbes={hasPermission(user, 'settings:write')}
+              />
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('api-telemetry') && canAccessTab(user, 'api-telemetry') && (
+            <TabPanelGuard
+              tabKey="api-telemetry"
+              title="API Gateway Telemetry"
+              active={activeTab === 'api-telemetry'}
+              retrySeed={tabRetrySeeds['api-telemetry'] ?? 0}
+              onRetry={retryTabSection}
+            >
+              <ApiTelemetryPage
+                onToast={pushToast}
+                onNavigateToSecurity={() => setActiveTab('security-incidents')}
+                initialSearch={telemetryFilterQuery}
+              />
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('security-incidents') && canAccessTab(user, 'security-incidents') && (
+            <TabPanelGuard
+              tabKey="security-incidents"
+              title="Security Incident Flow"
+              active={activeTab === 'security-incidents'}
+              retrySeed={tabRetrySeeds['security-incidents'] ?? 0}
+              onRetry={retryTabSection}
+            >
+              <SecurityIncidentsPage
+                onToast={pushToast}
+                onNavigateToTelemetry={(filterQuery) => {
+                  setTelemetryFilterQuery(filterQuery || '');
+                  setActiveTab('api-telemetry');
+                }}
+              />
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('audit') && canAccessTab(user, 'audit') && (
+            <TabPanelGuard
+              tabKey="audit"
+              title="Audit Logs & Telemetry"
+              active={activeTab === 'audit'}
+              retrySeed={tabRetrySeeds.audit ?? 0}
+              onRetry={retryTabSection}
+            >
               <AuditPage
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
-            )}
-            {activeTab === 'settings' && (
+            </TabPanelGuard>
+          )}
+          {visitedTabs.has('settings') && canAccessTab(user, 'settings') && (
+            <TabPanelGuard
+              tabKey="settings"
+              title="System Settings"
+              active={activeTab === 'settings'}
+              retrySeed={tabRetrySeeds.settings ?? 0}
+              onRetry={retryTabSection}
+            >
               <SettingsPage
+                currentUser={user}
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
+                requestedSubTab={settingsSubTabRequest}
               />
-            )}
-          </AdminErrorBoundary>
+            </TabPanelGuard>
+          )}
         </main>
       </div>
 
@@ -532,13 +1019,22 @@ const AdminShell: React.FC = () => {
       <CommandPalette
         open={paletteOpen}
         onOpenChange={setPaletteOpen}
-        onNavigate={setActiveTab}
-        onToggleTheme={() => setIsDark((d) => !d)}
+        onNavigate={(tab) => {
+          if (canAccessTab(user, tab)) setActiveTab(tab);
+        }}
+        onToggleTheme={toggleQuickThemeMode}
+        onOpenCustomizer={() => setIsCustomizerOpen(true)}
         isDark={isDark}
         onCreateAnime={() => setCreateOpen(true)}
         onBulkImport={() => setBulkOpen(true)}
         onTriggerSync={() => handleTriggerSync('all')}
         onRepairAssets={handleRepairAssets}
+      />
+
+      <ThemeCustomizerModal
+        open={isCustomizerOpen}
+        onClose={() => setIsCustomizerOpen(false)}
+        onToast={pushToast}
       />
 
       <AnimeInspectorDrawer
@@ -557,6 +1053,13 @@ const AdminShell: React.FC = () => {
         open={bulkOpen}
         onClose={() => setBulkOpen(false)}
         onToast={pushToast}
+      />
+
+      <CatalogReverifyModal
+        open={reverifyOpen}
+        onClose={() => setReverifyOpen(false)}
+        onOpen={() => setReverifyOpen(true)}
+        onToast={(msg, type) => pushToast(msg, type === 'error' ? 'err' : 'ok')}
       />
 
       {/* Toast Stack */}
@@ -603,8 +1106,12 @@ export function App() {
   return (
     <AdminErrorBoundary>
       <QueryClientProvider client={queryClient}>
-        <ServerOfflineBanner />
-        <AdminShell />
+        <ThemeCustomizerProvider>
+          <ConfirmProvider>
+            <ServerOfflineBanner />
+            <AdminShell />
+          </ConfirmProvider>
+        </ThemeCustomizerProvider>
       </QueryClientProvider>
     </AdminErrorBoundary>
   );

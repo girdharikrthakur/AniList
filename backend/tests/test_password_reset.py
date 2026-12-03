@@ -37,6 +37,20 @@ async def test_password_reset_flow(monkeypatch):
             await db.refresh(user)
             user_id = user.id
 
+        # 1b. Issue pre-reset session token
+        res_pre_login = await client.post(
+            "/api/v1/auth/login",
+            json={"email": test_email, "password": initial_pw},
+        )
+        assert res_pre_login.status_code == 200
+        pre_reset_access_token = res_pre_login.json()["access_token"]
+        assert (
+            await client.get(
+                "/api/v1/auth/me",
+                headers={"Authorization": f"Bearer {pre_reset_access_token}"},
+            )
+        ).status_code == 200
+
         # 2. Anti-enumeration: request for non-existent email still returns 200
         res_nonexistent = await client.post(
             "/api/v1/auth/password-reset/request",
@@ -114,7 +128,14 @@ async def test_password_reset_flow(monkeypatch):
         )
         assert res_old_login.status_code == 401
 
-        # 10. Verify new password logs in successfully
+        # 10. Verify pre-reset access token can no longer access /auth/me (immediate revocation)
+        res_stale_me = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {pre_reset_access_token}"},
+        )
+        assert res_stale_me.status_code == 401
+
+        # 11. Verify new password logs in successfully
         res_new_login = await client.post(
             "/api/v1/auth/login",
             json={"email": test_email, "password": new_pw},
@@ -124,3 +145,10 @@ async def test_password_reset_flow(monkeypatch):
         assert "access_token" in data
         assert data["user"]["email"] == test_email
         assert data["user"]["is_verified"] is True
+
+        # New token after reset works cleanly
+        res_new_me = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {data['access_token']}"},
+        )
+        assert res_new_me.status_code == 200

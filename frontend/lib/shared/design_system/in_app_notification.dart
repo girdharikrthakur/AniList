@@ -4,7 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/router/app_router.dart' show rootNavigatorKey;
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 /// Notification status types supported by the Dynamic Pill notification system.
 enum InAppNotificationType {
@@ -428,38 +430,28 @@ class _PillNotificationState extends State<_PillNotificationOverlay>
                 .toColor()
             : accent);
 
-    final surfaceColor = isDark
-        ? const Color(0xEB131620)
-        : const Color(0xF5FFFFFF);
+    final glassEnabled = AniSurfaceStyle.isGlassEnabled(context);
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(100),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
-          decoration: BoxDecoration(
-            color: surfaceColor,
-            borderRadius: BorderRadius.circular(100),
-            border: Border.all(
-              color: accent.withValues(alpha: isDark ? 0.42 : 0.35),
-              width: 1.0,
-            ),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: isDark ? 0.45 : 0.12),
-                blurRadius: 20,
-                offset: const Offset(0, 6),
-              ),
-              BoxShadow(
-                color: accent.withValues(alpha: 0.18),
-                blurRadius: 14,
-                spreadRadius: -2,
-                offset: const Offset(0, 2),
-              ),
-            ],
+    final pillBody = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+      decoration: BoxDecoration(
+        gradient: AppSurfaces.cardGradient(
+          context,
+          tier: GlassSurfaceTier.overlay,
+          accentColor: accent,
+        ),
+        borderRadius: BorderRadius.circular(100),
+        border: Border.all(
+          color: AppSurfaces.borderColor(
+            context,
+            tier: GlassSurfaceTier.overlay,
+            accentColor: accent,
           ),
-          child: Row(
+          width: 1,
+        ),
+        boxShadow: AppShadows.elevation2(context, accentColor: accent),
+      ),
+      child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
               // Leading Icon / Spinner
@@ -575,8 +567,19 @@ class _PillNotificationState extends State<_PillNotificationOverlay>
               ),
             ],
           ),
-        ),
-      ),
+        );
+
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(100),
+      child: glassEnabled
+          ? BackdropFilter(
+              filter: ImageFilter.blur(
+                sigmaX: AppSurfaces.overlayBlurSigma,
+                sigmaY: AppSurfaces.overlayBlurSigma,
+              ),
+              child: pillBody,
+            )
+          : pillBody,
     );
   }
 }

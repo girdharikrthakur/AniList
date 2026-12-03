@@ -1,12 +1,19 @@
 import 'dart:ui' as ui;
+import 'package:cached_network_image/cached_network_image.dart';
+import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/anime_catalog_picker_dialog.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 enum StudioCardTheme {
   cyberpunk(
@@ -78,14 +85,15 @@ class CreatorStudioCardExporter extends ConsumerStatefulWidget {
       );
     }
 
-    return showDialog(
+    return showAniDialog<void>(
       context: context,
       barrierColor: Colors.black.withValues(alpha: 0.8),
+      blurSigma: 14.0,
       builder: (context) => Dialog(
         insetPadding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
         backgroundColor: Colors.transparent,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1000, maxHeight: 820),
+          constraints: const BoxConstraints(maxWidth: 1080, maxHeight: 840),
           child: ClipRRect(
             borderRadius: BorderRadius.circular(20),
             child: CreatorStudioCardExporter(initialAnime: anime),
@@ -131,8 +139,11 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
   void initState() {
     super.initState();
     _selectedAnime = widget.initialAnime;
+    final currentUser = ref.read(currentUserProvider);
     _headlineController = TextEditingController(text: 'Peak Fiction of the Season');
-    _creatorHandleController = TextEditingController(text: '@AniTrackOfficial');
+    _creatorHandleController = TextEditingController(
+      text: currentUser != null ? '@${currentUser.username}' : '@AniTrackMember',
+    );
   }
 
   @override
@@ -142,7 +153,11 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
     super.dispose();
   }
 
-  Future<void> _exportPngCard() async {
+  Future<void> _exportPngCard(AnimeModel? anime) async {
+    if (anime == null) {
+      InAppNotification.warning(context, 'Select an anime before exporting.');
+      return;
+    }
     setState(() => _isExporting = true);
     try {
       final boundary = _cardBoundaryKey.currentContext?.findRenderObject() as RenderRepaintBoundary?;
@@ -153,19 +168,39 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
       if (byteData == null) return;
 
       final bytes = byteData.buffer.asUint8List();
-      debugPrint('Generated Creator Studio card snapshot: ${bytes.length} bytes');
+      final slug = anime.displayTitle
+          .toLowerCase()
+          .replaceAll(RegExp(r'[^a-z0-9]+'), '_')
+          .replaceAll(RegExp(r'^_+|_+$'), '');
+      final safeName = '${slug.isEmpty ? 'anime' : slug}_social_card.png';
 
-      if (mounted) {
+      final savedPath = await FilePicker.saveFile(
+        dialogTitle: 'Save Social Card PNG',
+        fileName: safeName,
+        type: FileType.custom,
+        allowedExtensions: const ['png'],
+        bytes: bytes,
+      );
+
+      if (!mounted) return;
+      if (kIsWeb) {
         InAppNotification.success(
           context,
-          'Rendered high-res $_aspectRatioMode social card (${bytes.length ~/ 1024} KB)',
+          'Downloaded $_aspectRatioMode card (${bytes.length ~/ 1024} KB)',
         );
+      } else if (savedPath != null && savedPath.isNotEmpty) {
+        InAppNotification.success(
+          context,
+          'Saved $_aspectRatioMode card (${bytes.length ~/ 1024} KB)',
+        );
+      } else {
+        InAppNotification.info(context, 'Export canceled.');
       }
-    } catch (e) {
+    } catch (_) {
       if (mounted) {
         InAppNotification.error(
           context,
-          'Export failed: $e',
+          'Export failed. Please check file permissions and try again.',
         );
       }
     } finally {
@@ -176,6 +211,7 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     final bundle = ref.watch(discoverBundleProvider).valueOrNull;
 
     final animeList = <AnimeModel>[];
@@ -185,18 +221,16 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
         if (!animeList.any((item) => item.id == a.id)) animeList.add(a);
       }
     }
-    if (_selectedAnime == null && animeList.isNotEmpty) {
-      _selectedAnime = animeList.first;
-    }
 
-    final currentAnime = _selectedAnime;
+    final currentAnime = _selectedAnime ?? (animeList.isNotEmpty ? animeList.first : null);
     final isMobile = MediaQuery.of(context).size.width < 768;
 
     if (isMobile) {
       return Scaffold(
-        backgroundColor: const Color(0xFF0C0D14),
+        backgroundColor: theme.scaffoldBackgroundColor,
         appBar: AppBar(
-          backgroundColor: const Color(0xFF12131D),
+          backgroundColor: Colors.transparent,
+          surfaceTintColor: Colors.transparent,
           elevation: 0,
           title: const Text('Social Card Studio', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
           leading: IconButton(
@@ -211,7 +245,7 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
                 label: 'Export',
                 icon: Symbols.download,
                 isLoading: _isExporting,
-                onPressed: _exportPngCard,
+                onPressed: _isExporting ? null : () => _exportPngCard(currentAnime),
               ),
             ),
           ],
@@ -222,7 +256,7 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
               // Top Scaled Preview Canvas
               Container(
                 width: double.infinity,
-                color: const Color(0xFF08080E),
+                decoration: AppSurfaces.panelDecoration(context, radius: 0),
                 padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
                 child: Center(
                   child: FittedBox(
@@ -235,8 +269,7 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
                 ),
               ),
               // Bottom Controls
-              Container(
-                color: const Color(0xFF12131D),
+              Padding(
                 padding: const EdgeInsets.all(20),
                 child: _buildControls(theme, animeList, currentAnime),
               ),
@@ -248,67 +281,96 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
 
     // Desktop/Tablet Split Workstation
     return Scaffold(
-      backgroundColor: const Color(0xFF0C0D14),
-      appBar: AppBar(
-        backgroundColor: const Color(0xFF12131D),
-        elevation: 0,
-        title: const Row(
-          children: [
-            Icon(Symbols.palette, color: Color(0xFF818CF8), size: 22),
-            SizedBox(width: 10),
-            Text('Creator Studio: Social Card Exporter', style: TextStyle(fontSize: 16, fontWeight: FontWeight.bold)),
-          ],
-        ),
-        leading: IconButton(
-          icon: const Icon(Symbols.close),
-          onPressed: () => Navigator.of(context).pop(),
-        ),
-        actions: [
-          Padding(
-            padding: const EdgeInsets.only(right: 16),
-            child: AniButton(
-              size: AniButtonSize.small,
-              label: 'Export High-Res PNG',
-              icon: Symbols.download,
-              isLoading: _isExporting,
-              onPressed: _exportPngCard,
-            ),
-          ),
-        ],
-      ),
-      body: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      backgroundColor: theme.scaffoldBackgroundColor,
+      body: Column(
         children: [
-          // Left: Visual Preview Canvas
-          Expanded(
-            flex: 6,
-            child: Container(
-              color: const Color(0xFF08080E),
-              alignment: Alignment.center,
-              padding: const EdgeInsets.all(24),
-              child: Center(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: RepaintBoundary(
-                    key: _cardBoundaryKey,
-                    child: _buildVisualCard(currentAnime),
+          // Top Studio Header Bar (aligned with split panes below)
+          Container(
+            height: 58,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Expanded(
+                  child: Row(
+                    children: [
+                      IconButton(
+                        icon: const Icon(Symbols.close, size: 20),
+                        tooltip: 'Close',
+                        onPressed: () => Navigator.of(context).pop(),
+                      ),
+                      const SizedBox(width: 6),
+                      Container(
+                        padding: const EdgeInsets.all(6),
+                        decoration: BoxDecoration(
+                          color: cs.primary.withValues(alpha: 0.14),
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Icon(Symbols.palette, color: cs.primary, size: 17, fill: 1),
+                      ),
+                      const SizedBox(width: 10),
+                      const Flexible(
+                        child: Text(
+                          'Creator Studio: Social Card Exporter',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ),
+                const SizedBox(width: 12),
+                AniButton.primary(
+                  size: AniButtonSize.small,
+                  label: 'Export High-Res PNG',
+                  icon: Symbols.download,
+                  isLoading: _isExporting,
+                  onPressed: _isExporting ? null : () => _exportPngCard(currentAnime),
+                ),
+              ],
             ),
           ),
-          const VerticalDivider(width: 1, color: Color(0xFF222436)),
-          // Right: Studio Customization Controls
+          Divider(
+            height: 1,
+            thickness: 0.5,
+            color: cs.outlineVariant.withValues(alpha: 0.25),
+          ),
           Expanded(
-            flex: 5,
-            child: Container(
-              color: const Color(0xFF12131D),
-              child: ListView(
-                padding: const EdgeInsets.all(24),
-                children: [
-                  _buildControls(theme, animeList, currentAnime),
-                ],
-              ),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                // Left: Visual Preview Canvas
+                Expanded(
+                  flex: 6,
+                  child: Container(
+                    decoration: AppSurfaces.panelDecoration(context, radius: 0),
+                    alignment: Alignment.center,
+                    padding: const EdgeInsets.all(24),
+                    child: Center(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: RepaintBoundary(
+                          key: _cardBoundaryKey,
+                          child: _buildVisualCard(currentAnime),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                // Right: Studio Customization Controls
+                Expanded(
+                  flex: 5,
+                  child: GlassContainer(
+                    borderRadius: BorderRadius.zero,
+                    shadows: const [],
+                    child: SingleChildScrollView(
+                      padding: const EdgeInsets.all(16),
+                      child: _buildControls(theme, animeList, currentAnime),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ],
@@ -317,219 +379,434 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
   }
 
   Widget _buildControls(ThemeData theme, List<AnimeModel> animeList, AnimeModel? currentAnime) {
+    final cs = theme.colorScheme;
+    final aspectOptions = [
+      (value: '16:9', icon: Symbols.tv, label: '16:9 YT / X'),
+      (value: '1:1', icon: Symbols.crop_square, label: '1:1 Square'),
+      (value: '9:16', icon: Symbols.smartphone, label: '9:16 Reel'),
+    ];
+
     return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        // 1. Format & Aspect Ratio
-        _buildSectionHeader('Format & Aspect Ratio', Symbols.aspect_ratio),
-        const SizedBox(height: 10),
-        SegmentedButton<String>(
-          showSelectedIcon: false,
-          style: SegmentedButton.styleFrom(
-            backgroundColor: const Color(0xFF1A1C2B),
-            selectedBackgroundColor: const Color(0xFF6366F1),
-            selectedForegroundColor: Colors.white,
-            foregroundColor: Colors.white70,
-          ),
-          segments: const [
-            ButtonSegment(
-              value: '16:9',
-              icon: Icon(Symbols.tv, size: 16),
-              label: Text('16:9 YT / X'),
-            ),
-            ButtonSegment(
-              value: '1:1',
-              icon: Icon(Symbols.crop_square, size: 16),
-              label: Text('1:1 Square'),
-            ),
-            ButtonSegment(
-              value: '9:16',
-              icon: Icon(Symbols.smartphone, size: 16),
-              label: Text('9:16 Reel'),
-            ),
-          ],
-          selected: {_aspectRatioMode},
-          onSelectionChanged: (val) => setState(() => _aspectRatioMode = val.first),
-        ),
-        const SizedBox(height: 20),
-
-        // 2. Card Visual Theme
-        _buildSectionHeader('Card Visual Aesthetic', Symbols.palette),
-        const SizedBox(height: 10),
-        Wrap(
-          spacing: 8,
-          runSpacing: 8,
-          children: StudioCardTheme.values.map((t) {
-            final isSel = _selectedTheme == t;
-            return ChoiceChip(
-              avatar: Container(
-                width: 12,
-                height: 12,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(colors: t.primaryGradient),
-                  shape: BoxShape.circle,
-                ),
-              ),
-              label: Text(t.label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-              selected: isSel,
-              selectedColor: const Color(0xFF282B40),
-              backgroundColor: const Color(0xFF161724),
-              onSelected: (_) => setState(() => _selectedTheme = t),
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 20),
-
-        // 3. Anime Selection
-        _buildSectionHeader('Anime Selection', Symbols.movie),
-        const SizedBox(height: 10),
-        Container(
-          decoration: BoxDecoration(
-            color: const Color(0xFF1A1C2B),
-            borderRadius: BorderRadius.circular(12),
-            border: Border.all(color: const Color(0xFF2A2D40)),
-          ),
-          padding: const EdgeInsets.symmetric(horizontal: 14),
-          child: DropdownButtonHideUnderline(
-            child: DropdownButton<int>(
-              value: currentAnime?.id,
-              isExpanded: true,
-              dropdownColor: const Color(0xFF1A1C2B),
-              icon: const Icon(Symbols.arrow_drop_down, color: Colors.white70),
-              items: animeList.map((a) {
-                return DropdownMenuItem<int>(
-                  value: a.id,
-                  child: Text(
-                    a.displayTitle,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(color: Colors.white, fontSize: 13, fontWeight: FontWeight.w500),
-                  ),
-                );
-              }).toList(),
-              onChanged: (id) {
-                final matched = animeList.firstWhere((item) => item.id == id);
-                setState(() => _selectedAnime = matched);
-              },
-            ),
-          ),
-        ),
-        const SizedBox(height: 20),
-
-        // 4. Punchy Headline & Presets
-        _buildSectionHeader('Punchy Social Headline', Symbols.edit),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _headlineController,
-          style: const TextStyle(color: Colors.white, fontSize: 14, fontWeight: FontWeight.w600),
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: const Color(0xFF1A1C2B),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFF2A2D40)),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFF2A2D40)),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFF6366F1), width: 1.5),
-            ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          ),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 8),
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
+        // 1. Format & Aspect Ratio (3-column equal grid)
+        _buildControlSection(
+          theme,
+          title: 'Format & Aspect Ratio',
+          icon: Symbols.aspect_ratio,
           child: Row(
-            children: _headlinePresets.map((preset) {
-              return Padding(
-                padding: const EdgeInsets.only(right: 6),
-                child: ActionChip(
-                  label: Text(preset, style: const TextStyle(fontSize: 11)),
-                  backgroundColor: const Color(0xFF161724),
-                  onPressed: () {
-                    _headlineController.text = preset;
-                    setState(() {});
-                  },
+            children: [
+              for (int i = 0; i < aspectOptions.length; i++) ...[
+                if (i > 0) const SizedBox(width: 8),
+                Expanded(
+                  child: _buildSelectableTile(
+                    context: context,
+                    selected: _aspectRatioMode == aspectOptions[i].value,
+                    onTap: () => setState(() => _aspectRatioMode = aspectOptions[i].value),
+                    child: Row(
+                      mainAxisAlignment: MainAxisAlignment.center,
+                      children: [
+                        Icon(
+                          aspectOptions[i].icon,
+                          size: 15,
+                          color: _aspectRatioMode == aspectOptions[i].value
+                              ? cs.primary
+                              : cs.onSurfaceVariant,
+                        ),
+                        const SizedBox(width: 6),
+                        Flexible(
+                          child: Text(
+                            aspectOptions[i].label,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: _aspectRatioMode == aspectOptions[i].value
+                                  ? FontWeight.w700
+                                  : FontWeight.w600,
+                              color: _aspectRatioMode == aspectOptions[i].value
+                                  ? cs.primary
+                                  : cs.onSurface,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 2. Card Visual Aesthetic (2x2 uniform grid)
+        _buildControlSection(
+          theme,
+          title: 'Card Visual Aesthetic',
+          icon: Symbols.palette,
+          child: _buildUniformGrid(
+            columns: 2,
+            spacing: 8,
+            runSpacing: 8,
+            children: StudioCardTheme.values.map((t) {
+              final isSel = _selectedTheme == t;
+              return _buildSelectableTile(
+                context: context,
+                selected: isSel,
+                onTap: () => setState(() => _selectedTheme = t),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 11,
+                            height: 11,
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(colors: t.primaryGradient),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Flexible(
+                            child: Text(
+                              t.label,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: isSel ? FontWeight.w700 : FontWeight.w600,
+                                color: isSel ? cs.primary : cs.onSurface,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    if (isSel)
+                      Icon(Symbols.check_circle, size: 15, color: cs.primary, fill: 1),
+                  ],
                 ),
               );
             }).toList(),
           ),
         ),
-        const SizedBox(height: 20),
+        const SizedBox(height: 12),
 
-        // 5. Badge Stamp
-        _buildSectionHeader('Badge Stamp', Symbols.verified),
-        const SizedBox(height: 8),
-        Wrap(
-          spacing: 8,
-          runSpacing: 6,
-          children: _badgePresets.map((b) {
-            final isSel = _badgeStyle == b;
-            return ChoiceChip(
-              label: Text(b, style: const TextStyle(fontSize: 12)),
-              selected: isSel,
-              selectedColor: const Color(0xFF282B40),
-              backgroundColor: const Color(0xFF161724),
-              onSelected: (_) => setState(() => _badgeStyle = b),
-            );
-          }).toList(),
-        ),
-        const SizedBox(height: 20),
-
-        // 6. Creator Watermark & Extras
-        _buildSectionHeader('Watermark & Details', Symbols.branding_watermark),
-        const SizedBox(height: 8),
-        TextField(
-          controller: _creatorHandleController,
-          style: const TextStyle(color: Colors.white, fontSize: 13),
-          decoration: InputDecoration(
-            filled: true,
-            fillColor: const Color(0xFF1A1C2B),
-            prefixIcon: const Icon(Symbols.alternate_email, size: 18, color: Colors.white54),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFF2A2D40)),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: const BorderSide(color: Color(0xFF2A2D40)),
-            ),
-            contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+        // 3. Anime Selection
+        _buildControlSection(
+          theme,
+          title: 'Anime Selection',
+          icon: Symbols.movie,
+          trailing: AniButton.tonal(
+            size: AniButtonSize.small,
+            icon: Symbols.search,
+            label: 'Search Catalog',
+            onPressed: () async {
+              final picked = await AnimeCatalogPickerDialog.show(
+                context,
+                ref,
+                title: 'Choose Social Card Anime',
+                initialSuggestions: animeList.take(10).toList(),
+              );
+              if (picked != null && mounted) {
+                setState(() => _selectedAnime = picked);
+              }
+            },
           ),
-          onChanged: (_) => setState(() {}),
+          child: AniDropdown<int>(
+            value: currentAnime?.id,
+            width: double.infinity,
+            height: AppDimensions.controlMd,
+            isDense: true,
+            searchable: true,
+            prefixIcon: Symbols.movie_filter,
+            hint: 'Select an anime...',
+            items: animeList
+                .map(
+                  (a) => AniDropdownItem<int>(
+                    value: a.id,
+                    label: a.displayTitle,
+                  ),
+                )
+                .toList(),
+            onChanged: (id) {
+              final idx = animeList.indexWhere((item) => item.id == id);
+              if (idx != -1) {
+                setState(() => _selectedAnime = animeList[idx]);
+              }
+            },
+          ),
         ),
         const SizedBox(height: 12),
-        Row(
-          children: [
-            const Text('Show Community Star Rating', style: TextStyle(color: Colors.white70, fontSize: 13)),
-            const Spacer(),
-            Switch.adaptive(
-              value: _showRating,
-              onChanged: (val) => setState(() => _showRating = val),
-            ),
-          ],
+
+        // 4. Punchy Social Headline & Presets (2-column grid, zero horizontal clipping)
+        _buildControlSection(
+          theme,
+          title: 'Punchy Social Headline',
+          icon: Symbols.edit,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AniTextField(
+                controller: _headlineController,
+                hintText: 'Write a punchy headline...',
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 8),
+              _buildUniformGrid(
+                columns: 2,
+                spacing: 8,
+                runSpacing: 8,
+                children: _headlinePresets.map((preset) {
+                  final isSel = _headlineController.text == preset;
+                  return _buildSelectableTile(
+                    context: context,
+                    selected: isSel,
+                    onTap: () {
+                      _headlineController.text = preset;
+                      setState(() {});
+                    },
+                    child: Text(
+                      preset,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: isSel ? FontWeight.w700 : FontWeight.w500,
+                        color: isSel ? cs.primary : cs.onSurfaceVariant,
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 5. Badge Stamp (uniform grid)
+        _buildControlSection(
+          theme,
+          title: 'Badge Stamp',
+          icon: Symbols.verified,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _buildUniformGrid(
+                columns: 3,
+                spacing: 8,
+                runSpacing: 8,
+                children: _badgePresets.take(3).map((b) => _buildBadgeTile(cs, b)).toList(),
+              ),
+              if (_badgePresets.length > 3) ...[
+                const SizedBox(height: 8),
+                _buildUniformGrid(
+                  columns: 2,
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: _badgePresets.skip(3).map((b) => _buildBadgeTile(cs, b)).toList(),
+                ),
+              ],
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+
+        // 6. Watermark & Details
+        _buildControlSection(
+          theme,
+          title: 'Watermark & Details',
+          icon: Symbols.branding_watermark,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AniTextField(
+                controller: _creatorHandleController,
+                prefixIcon: Symbols.alternate_email,
+                hintText: '@YourHandle',
+                onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                decoration: AppSurfaces.panelDecoration(context, radius: 10),
+                child: Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Show Community Score Rating',
+                        style: TextStyle(
+                          color: cs.onSurfaceVariant,
+                          fontSize: 12,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Switch.adaptive(
+                      value: _showRating,
+                      onChanged: (val) => setState(() => _showRating = val),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ],
     );
   }
 
-  Widget _buildSectionHeader(String title, IconData icon) {
+  Widget _buildBadgeTile(ColorScheme cs, String label) {
+    final isSel = _badgeStyle == label;
+    return _buildSelectableTile(
+      context: context,
+      selected: isSel,
+      onTap: () => setState(() => _badgeStyle = label),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          if (isSel) ...[
+            Icon(Symbols.check, size: 13, color: cs.primary),
+            const SizedBox(width: 4),
+          ],
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: isSel ? FontWeight.w700 : FontWeight.w600,
+                color: isSel ? cs.primary : cs.onSurface,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildControlSection(
+    ThemeData theme, {
+    required String title,
+    required IconData icon,
+    Widget? trailing,
+    required Widget child,
+  }) {
+    final cs = theme.colorScheme;
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow.withValues(alpha: 0.48),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.2)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Expanded(child: _buildSectionHeader(theme, title, icon)),
+              if (trailing != null) ...[
+                const SizedBox(width: 8),
+                trailing,
+              ],
+            ],
+          ),
+          const SizedBox(height: 10),
+          child,
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUniformGrid({
+    required int columns,
+    required double spacing,
+    required double runSpacing,
+    required List<Widget> children,
+  }) {
+    final rows = <Widget>[];
+    for (int i = 0; i < children.length; i += columns) {
+      if (i > 0) rows.add(SizedBox(height: runSpacing));
+      final rowChildren = <Widget>[];
+      for (int c = 0; c < columns; c++) {
+        if (c > 0) rowChildren.add(SizedBox(width: spacing));
+        final idx = i + c;
+        if (idx < children.length) {
+          rowChildren.add(Expanded(child: children[idx]));
+        } else if (children.length > columns && i + columns > children.length) {
+          // If last row has only 1 odd item in a 2-col grid, let the item span cleanly
+          break;
+        }
+      }
+      rows.add(Row(children: rowChildren));
+    }
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: rows);
+  }
+
+  Widget _buildSelectableTile({
+    required BuildContext context,
+    required bool selected,
+    required VoidCallback onTap,
+    required Widget child,
+  }) {
+    final cs = Theme.of(context).colorScheme;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(10),
+        onTap: onTap,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+          decoration: selected
+              ? BoxDecoration(
+                  color: cs.primary.withValues(alpha: 0.14),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: cs.primary.withValues(alpha: 0.55)),
+                )
+              : AppSurfaces.panelDecoration(
+                  context,
+                  radius: 10,
+                  borderColor: cs.outlineVariant.withValues(alpha: 0.22),
+                ),
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  Widget _buildSectionHeader(ThemeData theme, String title, IconData icon) {
+    final cs = theme.colorScheme;
     return Row(
       children: [
-        Icon(icon, size: 16, color: const Color(0xFF818CF8)),
+        Container(
+          padding: const EdgeInsets.all(5),
+          decoration: BoxDecoration(
+            color: cs.primary.withValues(alpha: 0.14),
+            borderRadius: BorderRadius.circular(7),
+          ),
+          child: Icon(icon, size: 14, color: cs.primary, fill: 1),
+        ),
         const SizedBox(width: 8),
-        Text(
-          title,
-          style: const TextStyle(
-            color: Colors.white,
-            fontSize: 13,
-            fontWeight: FontWeight.bold,
-            letterSpacing: 0.3,
+        Flexible(
+          child: Text(
+            title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: cs.onSurface,
+              fontSize: 12.5,
+              fontWeight: FontWeight.w800,
+              letterSpacing: 0.2,
+            ),
           ),
         ),
       ],
@@ -563,7 +840,10 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
         ? anime.bannerImage!
         : (anime.coverImageLarge ?? '');
     final posterUrl = anime.coverImageMedium ?? anime.coverImageLarge ?? '';
-    final scoreStr = anime.avgScore != null ? '${(anime.avgScore!).toStringAsFixed(1)} / 10' : '8.8 / 10';
+    final normalizedScore = anime.avgScore != null
+        ? (anime.avgScore! > 10 ? anime.avgScore! / 10.0 : anime.avgScore!)
+        : null;
+    final scoreStr = normalizedScore != null ? '${normalizedScore.toStringAsFixed(1)} / 10' : 'NR';
     final seasonStr = anime.season != null && anime.seasonYear != null
         ? '${anime.season} ${anime.seasonYear}'
         : (anime.seasonYear != null ? '${anime.seasonYear}' : 'Simulcast');
@@ -575,19 +855,15 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
       decoration: BoxDecoration(
         color: _selectedTheme.cardBg,
         borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: _selectedTheme.borderColor.withValues(alpha: 0.35),
-          width: 1.5,
-        ),
         boxShadow: [
           BoxShadow(
-            color: _selectedTheme.borderColor.withValues(alpha: 0.2),
+            color: _selectedTheme.borderColor.withValues(alpha: 0.22),
             blurRadius: 28,
             spreadRadius: 1,
             offset: const Offset(0, 8),
           ),
           const BoxShadow(
-            color: Colors.black87,
+            color: Colors.black54,
             blurRadius: 20,
             offset: Offset(0, 6),
           ),
@@ -645,70 +921,78 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
                 Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                      decoration: BoxDecoration(
-                        gradient: LinearGradient(
-                          colors: _selectedTheme.primaryGradient,
-                        ),
-                        borderRadius: BorderRadius.circular(8),
-                        boxShadow: [
-                          BoxShadow(
-                            color: _selectedTheme.primaryGradient.first.withValues(alpha: 0.4),
-                            blurRadius: 8,
-                            offset: const Offset(0, 2),
+                    Flexible(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          gradient: LinearGradient(
+                            colors: _selectedTheme.primaryGradient,
                           ),
-                        ],
-                      ),
-                      child: Text(
-                        _badgeStyle.toUpperCase(),
-                        style: const TextStyle(
-                          color: Colors.white,
-                          fontSize: 11,
-                          fontWeight: FontWeight.w900,
-                          letterSpacing: 0.8,
+                          borderRadius: BorderRadius.circular(8),
+                          boxShadow: [
+                            BoxShadow(
+                              color: _selectedTheme.primaryGradient.first.withValues(alpha: 0.4),
+                              blurRadius: 8,
+                              offset: const Offset(0, 2),
+                            ),
+                          ],
+                        ),
+                        child: Text(
+                          _badgeStyle.toUpperCase(),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: Colors.white,
+                            fontSize: 11,
+                            fontWeight: FontWeight.w900,
+                            letterSpacing: 0.8,
+                          ),
                         ),
                       ),
                     ),
-
-                    Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (_showRating)
-                          Container(
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                            margin: const EdgeInsets.only(right: 8),
-                            decoration: BoxDecoration(
-                              color: Colors.black54,
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(color: Colors.amber.withValues(alpha: 0.5)),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (_showRating)
+                            Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              margin: const EdgeInsets.only(right: 6),
+                              decoration: BoxDecoration(
+                                color: Colors.black54,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                scoreStr,
+                                style: const TextStyle(
+                                  color: Color(0xFFFBBF24),
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w800,
+                                ),
+                              ),
                             ),
-                            child: Text(
-                              scoreStr,
-                              style: const TextStyle(
-                                color: Color(0xFFFBBF24),
-                                fontSize: 11,
-                                fontWeight: FontWeight.w800,
+                          Flexible(
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                              decoration: BoxDecoration(
+                                color: Colors.black45,
+                                borderRadius: BorderRadius.circular(6),
+                              ),
+                              child: Text(
+                                _creatorHandleController.text,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: Colors.white70,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
                               ),
                             ),
                           ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                          decoration: BoxDecoration(
-                            color: Colors.black45,
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(color: Colors.white24),
-                          ),
-                          child: Text(
-                            _creatorHandleController.text,
-                            style: const TextStyle(
-                              color: Colors.white70,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ),
-                      ],
+                        ],
+                      ),
                     ),
                   ],
                 ),
@@ -722,7 +1006,6 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
                     Container(
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: Colors.white30, width: 1.5),
                         boxShadow: const [
                           BoxShadow(
                             color: Colors.black87,
@@ -732,14 +1015,23 @@ class _CreatorStudioCardExporterState extends ConsumerState<CreatorStudioCardExp
                         ],
                       ),
                       child: ClipRRect(
-                        borderRadius: BorderRadius.circular(9),
+                        borderRadius: BorderRadius.circular(10),
                         child: SizedBox(
                           width: _aspectRatioMode == '9:16' ? 70 : 62,
                           height: _aspectRatioMode == '9:16' ? 98 : 88,
-                          child: CachedNetworkImage(
-                            imageUrl: posterUrl,
-                            fit: BoxFit.cover,
-                          ),
+                          child: posterUrl.isNotEmpty
+                              ? CachedNetworkImage(
+                                  imageUrl: posterUrl,
+                                  fit: BoxFit.cover,
+                                  errorWidget: (_, _, _) => Container(
+                                    color: _selectedTheme.cardBg,
+                                    child: const Icon(Symbols.movie, color: Colors.white54),
+                                  ),
+                                )
+                              : Container(
+                                  color: _selectedTheme.cardBg,
+                                  child: const Icon(Symbols.movie, color: Colors.white54),
+                                ),
                         ),
                       ),
                     ),

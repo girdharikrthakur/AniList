@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/features/profile/widgets/anime_wrapped_sheet.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
@@ -114,8 +115,12 @@ class UserBehaviorInsightsSheet extends ConsumerWidget {
                 icon: Symbols.insights,
                 label: 'View Full Anime Wrapped & Receipts',
                 onPressed: () {
-                  Navigator.of(context).pop();
-                  AnimeWrappedSheet.show(context);
+                  final rootNav = Navigator.of(context, rootNavigator: true);
+                  final rootCtx = rootNav.context;
+                  rootNav.maybePop();
+                  if (rootCtx.mounted) {
+                    AnimeWrappedSheet.show(rootCtx);
+                  }
                 },
               ),
 
@@ -148,7 +153,10 @@ class UserBehaviorInsightsSheet extends ConsumerWidget {
                       label: 'Privacy State',
                       value: insights.analyticsEnabled ? 'Active' : 'Paused',
                       icon: insights.analyticsEnabled ? Symbols.check_circle : Symbols.pause_circle,
-                      color: insights.analyticsEnabled ? Colors.green : Colors.orange,
+                      color: AppColors.adaptAccent(
+                        context,
+                        insights.analyticsEnabled ? Colors.green : Colors.orange,
+                      ),
                     ),
                   ),
                 ],
@@ -270,7 +278,7 @@ class UserBehaviorInsightsSheet extends ConsumerWidget {
                       if (!context.mounted) return;
                       if (ok) {
                         AniToast.success(context, 'Activity history wiped and taste reset.');
-                        Navigator.of(context).pop();
+                        Navigator.of(context, rootNavigator: true).maybePop();
                       } else {
                         AniToast.error(context, 'Failed to clear activity history.');
                       }

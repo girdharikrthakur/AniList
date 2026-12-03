@@ -6,9 +6,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.auth.jwt import decode_access_token
 from app.auth.permissions import resolve_user_permissions
+from app.config import settings
 from app.core.cache import cache_service
 from app.db.database import get_db
-from app.models.user import User
+from app.models.user import RefreshToken, User
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login")
 oauth2_scheme_optional = OAuth2PasswordBearer(tokenUrl="/api/v1/auth/login", auto_error=False)
@@ -34,6 +35,12 @@ def _serialize_user_auth(user: User) -> dict:
         ),
         "is_active": bool(user.is_active),
         "is_verified": bool(user.is_verified),
+        "is_two_factor_enabled": bool(user.is_two_factor_enabled),
+        "two_factor_method": user.two_factor_method or "totp",
+        "totp_secret_encrypted": user.totp_secret_encrypted,
+        "phone_number": user.phone_number,
+        "phone_verified": bool(user.phone_verified),
+        "country_code": user.country_code,
         "created_at": user.created_at.isoformat() if user.created_at else None,
         "updated_at": user.updated_at.isoformat() if user.updated_at else None,
     }
@@ -59,6 +66,12 @@ def _hydrate_cached_user(data: dict) -> User:
         preferences_updated_at=_dt(data.get("preferences_updated_at")),
         is_active=bool(data.get("is_active", True)),
         is_verified=bool(data.get("is_verified", False)),
+        is_two_factor_enabled=bool(data.get("is_two_factor_enabled", False)),
+        two_factor_method=data.get("two_factor_method") or "totp",
+        totp_secret_encrypted=data.get("totp_secret_encrypted"),
+        phone_number=data.get("phone_number"),
+        phone_verified=bool(data.get("phone_verified", False)),
+        country_code=data.get("country_code"),
         created_at=_dt(data.get("created_at")),
         updated_at=_dt(data.get("updated_at")),
     )
@@ -83,6 +96,105 @@ async def _load_user_cached(db: AsyncSession, user_id: int) -> Optional[User]:
             _serialize_user_auth(user),
             ttl_seconds=_USER_AUTH_CACHE_TTL_S,
         )
+    return user
+
+
+async def _validate_token_session(
+    db: AsyncSession,
+    user: User,
+    payload: dict,
+    *,
+    strict: bool,
+) -> Optional[User]:
+    """Validate sid-based global revocations, explicit logout revocations, and admin session locks."""
+    sid_str = payload.get("sid")
+    if sid_str:
+        try:
+            sid_num = int(sid_str)
+        except (TypeError, ValueError):
+            if strict:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid session identifier format.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return None
+
+        if await cache_service.get_raw(f"revoked_sid:{user.id}:{sid_num}") == "1":
+            if strict:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Session has been logged out. Please sign in again.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return None
+
+        min_sid_raw = await cache_service.get_raw(f"user_min_valid_sid:{user.id}")
+        if min_sid_raw is not None:
+            try:
+                if sid_num < int(min_sid_raw):
+                    if strict:
+                        raise HTTPException(
+                            status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Session has been invalidated. Please sign in again.",
+                            headers={"WWW-Authenticate": "Bearer"},
+                        )
+                    return None
+            except ValueError:
+                pass
+
+    ADMIN_STAFF_ROLES = {"super_admin", "admin", "moderator", "catalog_editor", "analyst"}
+    if user.role in ADMIN_STAFF_ROLES:
+        if not sid_str and settings.APP_ENV != "test":
+            if strict:
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Admin session identifier required. Please re-authenticate.",
+                    headers={"WWW-Authenticate": "Bearer"},
+                )
+            return None
+        if sid_str:
+            try:
+                sid = int(sid_str)
+                cache_key = f"admin_session_valid:{user.id}:{sid}"
+                is_valid = await cache_service.get_raw(cache_key)
+                if is_valid == "0":
+                    if strict:
+                        raise HTTPException(
+                            status_code=status.HTTP_401_UNAUTHORIZED,
+                            detail="Admin session expired: logged in from another device or concurrent session limit reached.",
+                            headers={"WWW-Authenticate": "Bearer"},
+                        )
+                    return None
+                elif is_valid != "1":
+                    res = await db.execute(
+                        select(RefreshToken).where(
+                            RefreshToken.id == sid,
+                            RefreshToken.user_id == user.id,
+                            RefreshToken.revoked.is_(False),
+                            RefreshToken.expires_at > datetime.utcnow(),
+                        )
+                    )
+                    token_rec = res.scalar_one_or_none()
+                    if not token_rec:
+                        await cache_service.set_raw(cache_key, "0", ttl_seconds=300)
+                        if strict:
+                            raise HTTPException(
+                                status_code=status.HTTP_401_UNAUTHORIZED,
+                                detail="Admin session expired: logged in from another device or concurrent session limit reached.",
+                                headers={"WWW-Authenticate": "Bearer"},
+                            )
+                        return None
+                    await cache_service.set_raw(cache_key, "1", ttl_seconds=120)
+            except ValueError:
+                if strict:
+                    raise HTTPException(
+                        status_code=status.HTTP_401_UNAUTHORIZED,
+                        detail="Invalid admin session identifier format.",
+                        headers={"WWW-Authenticate": "Bearer"},
+                    )
+                return None
+
     return user
 
 
@@ -120,7 +232,9 @@ async def get_current_user(
             detail="Inactive user account",
         )
 
-    return user
+    validated_user = await _validate_token_session(db, user, payload, strict=True)
+    assert validated_user is not None
+    return validated_user
 
 
 async def get_current_user_optional(
@@ -143,7 +257,7 @@ async def get_current_user_optional(
     user = await _load_user_cached(db, user_id)
     if user is None or not user.is_active:
         return None
-    return user
+    return await _validate_token_session(db, user, payload, strict=False)
 
 
 ADMIN_ROLES = {"admin", "super_admin", "catalog_editor", "moderator", "analyst"}
@@ -152,9 +266,8 @@ ADMIN_ROLES = {"admin", "super_admin", "catalog_editor", "moderator", "analyst"}
 async def require_admin(
     current_user: Annotated[User, Depends(get_current_user)],
 ) -> User:
-    """Dependency requiring user to have any administrative role or delegated permission."""
-    perms = resolve_user_permissions(current_user.role, current_user.custom_permissions_json)
-    if current_user.role not in ADMIN_ROLES and not perms:
+    """Dependency requiring user to hold an administrative staff role."""
+    if current_user.role not in ADMIN_ROLES:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Operation requires administrator privileges",

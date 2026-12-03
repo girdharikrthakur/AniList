@@ -225,3 +225,10 @@ async def test_admin_access_and_custom_anime_flow():
         # Trigger manual sync
         res_sync = await client.post("/api/v1/admin/sync/trigger", headers=admin_headers)
         assert res_sync.status_code == 202
+
+        # 10. Verify catalog sorting options (score_desc, popularity_desc, year_desc, title_asc, updated_desc)
+        for sort_key in ["score_desc", "popularity_desc", "year_desc", "title_asc", "updated_desc"]:
+            res_sort = await client.get(f"/api/v1/admin/anime?sort_by={sort_key}&per_page=5", headers=admin_headers)
+            assert res_sort.status_code == 200
+            assert "items" in res_sort.json()
+

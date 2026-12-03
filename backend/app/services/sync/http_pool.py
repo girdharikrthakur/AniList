@@ -11,48 +11,78 @@ _HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
 
 
 class CircuitBreaker:
-    """Lightweight async circuit breaker to isolate slow/throttled third-party APIs."""
+    """Lightweight async circuit breaker to isolate slow/throttled third-party APIs with exponential backoff."""
 
-    def __init__(self, name: str, failure_threshold: int = 5, reset_timeout_s: float = 30.0) -> None:
+    def __init__(
+        self,
+        name: str,
+        failure_threshold: int = 5,
+        reset_timeout_s: float = 30.0,
+        max_timeout_s: float = 300.0,
+    ) -> None:
         self.name = name
         self.failure_threshold = failure_threshold
         self.reset_timeout_s = reset_timeout_s
+        self.max_timeout_s = max_timeout_s
         self._failures = 0
+        self._consecutive_opens = 0
         self._opened_until = 0.0
+
+    @property
+    def state(self) -> str:
+        if self._opened_until <= 0.0:
+            return "CLOSED"
+        if time.monotonic() >= self._opened_until:
+            return "HALF_OPEN"
+        return "OPEN"
 
     @property
     def is_open(self) -> bool:
         if self._opened_until <= 0.0:
             return False
-        if time.monotonic() >= self._opened_until:
-            # Half-open trial window
-            self._opened_until = 0.0
-            self._failures = max(0, self.failure_threshold - 1)
-            return False
-        return True
+        return time.monotonic() < self._opened_until
 
     def record_success(self) -> None:
         self._failures = 0
+        self._consecutive_opens = 0
         self._opened_until = 0.0
 
-    def record_failure(self, status_code: Optional[int] = None) -> None:
+    def record_failure(self, status_code: Optional[int] = None, cooldown_s: Optional[float] = None) -> None:
         if status_code in (400, 404):
             # Resource not found or bad request does not indicate upstream outage/throttling
             return
+
+        now = time.monotonic()
+        if self._opened_until > now:
+            # Already open: do not escalate consecutive_opens from concurrent in-flight failures
+            if status_code == 429 and cooldown_s is not None and cooldown_s > 0:
+                self._opened_until = max(self._opened_until, now + cooldown_s)
+            return
+
+        import random
+        jitter = random.uniform(0.9, 1.1)
+        backoff_mult = 2 ** min(self._consecutive_opens, 4)
+        calculated_timeout = min(self.max_timeout_s, self.reset_timeout_s * backoff_mult * jitter)
+        timeout = cooldown_s if (cooldown_s is not None and cooldown_s > 0) else calculated_timeout
+
         if status_code == 429:
-            # Immediate short cooldown on upstream rate limits
+            # Immediate cooldown on upstream rate limits
             self._failures = self.failure_threshold
-            self._opened_until = time.monotonic() + self.reset_timeout_s
-            logger.warning("Upstream %s hit 429; circuit open for %.0fs.", self.name, self.reset_timeout_s)
+            self._consecutive_opens += 1
+            self._opened_until = now + timeout
+            logger.warning("Upstream %s hit 429; circuit open for %.1fs (cycle %d).", self.name, timeout, self._consecutive_opens)
             return
         if status_code is None or status_code >= 500:
             self._failures += 1
             if self._failures >= self.failure_threshold:
-                self._opened_until = time.monotonic() + self.reset_timeout_s
+                self._consecutive_opens += 1
+                self._opened_until = now + timeout
                 logger.warning(
-                    "Upstream %s tripped circuit breaker after %d failures.",
+                    "Upstream %s tripped circuit breaker after %d failures (cooldown %.1fs, cycle %d).",
                     self.name,
                     self._failures,
+                    timeout,
+                    self._consecutive_opens,
                 )
 
 

@@ -22,7 +22,7 @@ class ScoreBadge extends StatelessWidget {
     if (score == null) return const SizedBox.shrink();
 
     final isDark = Theme.of(context).brightness == Brightness.dark;
-    final color = _getColor(score!, isDark);
+    final color = AppColors.adaptAccent(context, _getColor(score!, isDark));
     final text = score!.toStringAsFixed(1);
 
     return Container(

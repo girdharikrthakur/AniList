@@ -1,18 +1,31 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
 from app.config import settings
 
 
+def _format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
+    """Serialize datetime as standard UTC ISO-8601 string with trailing 'Z'."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
+
+
 def normalize_media_url(url: Optional[str]) -> Optional[str]:
-    """Ensure relative /media/ paths are expanded with the configured CDN or local backend URL."""
+    """Ensure relative /media/ paths are expanded with the configured CDN, Railway origin, or local backend URL."""
     if not url:
         return url
     cleaned = url.strip()
     if cleaned.startswith("/media/") or cleaned.startswith("media/"):
         if not cleaned.startswith("/"):
             cleaned = f"/{cleaned}"
-        base = (settings.MEDIA_CDN_BASE_URL or "http://localhost:8000").rstrip("/")
+        base = settings.resolved_media_base_url
+        if not base:
+            if settings.APP_ENV.lower() in {"production", "prod"}:
+                return cleaned
+            base = "http://localhost:8000"
         return f"{base}{cleaned}"
     return cleaned
 
@@ -57,6 +70,7 @@ class EpisodeResponse(BaseModel):
     air_date: Optional[date] = None
     is_filler: bool = False
     is_recap: bool = False
+    canon_type: Optional[str] = None
     synopsis: Optional[str] = None
     thumbnail_url: Optional[str] = None
 
@@ -75,8 +89,62 @@ class StreamingLinkResponse(BaseModel):
     icon_url: Optional[str] = None
     color: Optional[str] = None
     type: str = "streaming"
+    region_codes: Optional[str] = None
+    is_free_with_ads: bool = False
+    audio_languages: List[str] = Field(default_factory=list)
 
     model_config = ConfigDict(from_attributes=True)
+
+    @classmethod
+    def from_orm_link(cls, link: Any) -> "StreamingLinkResponse":
+        csv = getattr(link, "audio_languages_csv", None)
+        langs = [x.strip() for x in csv.split(",") if x.strip()] if csv else []
+        return cls(
+            id=link.id,
+            site=link.site,
+            url=link.url,
+            icon_url=getattr(link, "icon_url", None),
+            color=getattr(link, "color", None),
+            type=getattr(link, "type", "streaming") or "streaming",
+            region_codes=getattr(link, "region_codes", None),
+            is_free_with_ads=bool(getattr(link, "is_free_with_ads", False)),
+            audio_languages=langs,
+        )
+
+
+class AnimeAudioTrackResponse(BaseModel):
+    id: int
+    language: str
+    dub_status: str = "CONFIRMED"
+    platform: str = ""
+    verified_source: str = "anilist_va"
+
+    model_config = ConfigDict(from_attributes=True)
+
+
+class AnimeAudioTrackUpsertItem(BaseModel):
+    language: str = Field(..., min_length=2, max_length=40)
+    dub_status: str = Field("CONFIRMED", pattern="^(CONFIRMED|SIMULDUB|SUB|ORIGINAL|PARTIAL)$")
+    platform: str = Field("", max_length=100)
+
+
+class AnimeAudioTrackBulkUpsert(BaseModel):
+    tracks: List[AnimeAudioTrackUpsertItem] = Field(..., max_length=50)
+
+
+class StreamingLinkUpsertItem(BaseModel):
+    site: str = Field(..., min_length=1, max_length=100)
+    url: str = Field(..., min_length=8, max_length=1000)
+    icon_url: Optional[str] = Field(None, max_length=500)
+    color: Optional[str] = Field(None, max_length=20)
+    type: str = Field("STREAMING", max_length=50)
+    region_codes: Optional[str] = Field(None, max_length=120)
+    is_free_with_ads: Optional[bool] = None
+    audio_languages: List[str] = Field(default_factory=list)
+
+
+class StreamingLinkBulkUpsert(BaseModel):
+    links: List[StreamingLinkUpsertItem] = Field(..., max_length=30)
 
 
 class StudioResponse(BaseModel):
@@ -133,6 +201,7 @@ class AnimeListItem(BaseModel):
     status: Optional[str] = None
     format: Optional[str] = None
     episodes: Optional[int] = None
+    available_episodes: Optional[int] = None
     duration: Optional[int] = None
     season: Optional[str] = None
     season_year: Optional[int] = None
@@ -140,6 +209,8 @@ class AnimeListItem(BaseModel):
     popularity: Optional[int] = None
     short_description: Optional[str] = None
     genres: List[str] = []
+    available_languages: List[str] = Field(default_factory=list)
+    watch_platforms: List[str] = Field(default_factory=list)
     release_tag: Optional[str] = None
     release_status: Optional[str] = None
     start_date: Optional[date] = None
@@ -155,10 +226,12 @@ class AnimeListItem(BaseModel):
 
 
 class AnimeRelationItem(BaseModel):
+    anime_id: Optional[int] = None
     relation: str
     title: str
     anilist_id: Optional[int] = None
     mal_id: Optional[int] = None
+    media_type: str = "ANIME"
     type: Optional[str] = None
     status: Optional[str] = None
     season_year: Optional[int] = None
@@ -196,6 +269,30 @@ class GenreCountItem(BaseModel):
 class TagCountItem(BaseModel):
     tag: str
     count: int
+    category: Optional[str] = None
+    description: Optional[str] = None
+
+
+class CanonBreakdownSummary(BaseModel):
+    total_episodes: int = 0
+    canon_count: int = 0
+    mixed_canon_count: int = 0
+    anime_canon_count: int = 0
+    filler_count: int = 0
+    recap_count: int = 0
+    filler_percentage: float = 0.0
+
+
+class MangaContinuationUpsert(BaseModel):
+    manga_source_type: Optional[str] = Field(None, max_length=50)
+    manga_start_chapter: Optional[str] = Field(None, max_length=50)
+    manga_start_volume: Optional[str] = Field(None, max_length=50)
+    manga_adapted_range: Optional[str] = Field(None, max_length=80)
+    manga_adaptation_notes: Optional[str] = Field(None, max_length=2000)
+    manga_skipped_notes: Optional[str] = Field(None, max_length=2000)
+    manga_read_url: Optional[str] = Field(None, max_length=500)
+    manga_source_anilist_id: Optional[int] = None
+    manga_verification_source: str = Field("admin_verified", max_length=50)
 
 
 class TopByYearGroup(BaseModel):
@@ -215,6 +312,12 @@ class AnimeDetailResponse(AnimeListItem):
     imdb_votes: Optional[str] = None
     age_rating: Optional[str] = None
     age_rating_guide: Optional[str] = None
+    country_of_origin: Optional[str] = None
+    original_source: Optional[str] = None
+    synonyms: List[str] = []
+    staff: List[Dict[str, Any]] = []
+    broadcast_day: Optional[str] = None
+    broadcast_time: Optional[str] = None
     tags: List[str] = []
     characters: List[CharacterResponse] = []
     episodes_list: List[EpisodeResponse] = []
@@ -223,16 +326,29 @@ class AnimeDetailResponse(AnimeListItem):
     screenshots: List[str] = []
     gallery_images: List[AnimeImageResponse] = []
     available_languages: List[str] = []
+    audio_tracks: List[AnimeAudioTrackResponse] = Field(default_factory=list)
     relations: List[AnimeRelationItem] = []
     next_airing_episode: Optional[NextAiringEpisodeItem] = None
     themes: Optional[ThemeSongsItem] = None
     manga_source_type: Optional[str] = None
     manga_start_chapter: Optional[str] = None
     manga_start_volume: Optional[str] = None
+    manga_adapted_range: Optional[str] = None
     manga_adaptation_notes: Optional[str] = None
+    manga_skipped_notes: Optional[str] = None
     manga_read_url: Optional[str] = None
+    manga_source_anilist_id: Optional[int] = None
+    manga_verification_source: Optional[str] = None
+    continuation_status: Optional[str] = None
+    canon_breakdown: Optional[CanonBreakdownSummary] = None
+    data_source: Optional[str] = "local_db"
+    is_cache_hit: Optional[bool] = True
 
     model_config = ConfigDict(from_attributes=True)
+
+    @field_serializer("fetched_at", check_fields=False)
+    def serialize_fetched_at(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
 
     @field_validator("screenshots", mode="before")
     @classmethod
@@ -332,6 +448,9 @@ class AiringScheduleItem(BaseModel):
     format: Optional[str] = None
     avg_score: Optional[float] = None
     genres: List[str] = []
+    available_languages: List[str] = Field(default_factory=list)
+    watch_platforms: List[str] = Field(default_factory=list)
+    is_dubbed: bool = False
 
     @field_validator("cover_image_large", "cover_image_medium", "banner_image", mode="before")
     @classmethod
@@ -355,6 +474,14 @@ class DiscoverBundleResponse(BaseModel):
     top_rated: List[AnimeListItem] = []
     rails_config: List[Dict[str, Any]] = []
     dynamic_rails: Dict[str, List[AnimeListItem]] = {}
+    podium_2026: List[AnimeListItem] = []
+    upcoming_preview: List[AnimeListItem] = []
+    public_flags: Optional[Dict[str, Any]] = None
+    public_flags_updated_at: Optional[datetime] = None
+
+    @field_serializer("public_flags_updated_at")
+    def serialize_public_flags_updated_at(self, v: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(v)
 
 
 class AnimeComparisonItem(BaseModel):

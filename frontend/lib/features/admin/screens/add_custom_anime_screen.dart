@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/features/admin/providers/admin_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
@@ -37,7 +38,12 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
   // Manga / Adaptation Source Bridge
   final _mangaStartChapterController = TextEditingController();
   final _mangaStartVolumeController = TextEditingController();
+  final _mangaAdaptedRangeController = TextEditingController();
+  final _mangaSkippedNotesController = TextEditingController();
+  final _mangaAdaptationNotesController = TextEditingController();
   final _mangaReadUrlController = TextEditingController();
+  final _mangaSourceAnilistIdController = TextEditingController();
+  String _mangaVerificationSource = 'admin_verified';
 
   // Franchise Relation Input
   final _relTitleController = TextEditingController();
@@ -86,7 +92,11 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
     _tagsController.dispose();
     _mangaStartChapterController.dispose();
     _mangaStartVolumeController.dispose();
+    _mangaAdaptedRangeController.dispose();
+    _mangaSkippedNotesController.dispose();
+    _mangaAdaptationNotesController.dispose();
     _mangaReadUrlController.dispose();
+    _mangaSourceAnilistIdController.dispose();
     _relTitleController.dispose();
     _relYearController.dispose();
     _relOrderWeightController.dispose();
@@ -196,8 +206,18 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
         'manga_start_chapter': _mangaStartChapterController.text.trim(),
       if (_mangaStartVolumeController.text.trim().isNotEmpty)
         'manga_start_volume': _mangaStartVolumeController.text.trim(),
+      if (_mangaAdaptedRangeController.text.trim().isNotEmpty)
+        'manga_adapted_range': _mangaAdaptedRangeController.text.trim(),
+      if (_mangaSkippedNotesController.text.trim().isNotEmpty)
+        'manga_skipped_notes': _mangaSkippedNotesController.text.trim(),
+      if (_mangaAdaptationNotesController.text.trim().isNotEmpty)
+        'manga_adaptation_notes': _mangaAdaptationNotesController.text.trim(),
       if (_mangaReadUrlController.text.trim().isNotEmpty)
         'manga_read_url': _mangaReadUrlController.text.trim(),
+      if (int.tryParse(_mangaSourceAnilistIdController.text.trim()) != null)
+        'manga_source_anilist_id':
+            int.parse(_mangaSourceAnilistIdController.text.trim()),
+      'manga_verification_source': _mangaVerificationSource,
       'genres': _selectedGenres,
       if (studiosList.isNotEmpty) 'studios': studiosList,
       if (tagsList.isNotEmpty) 'tags': tagsList,
@@ -290,20 +310,24 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _format,
-                      decoration: const InputDecoration(labelText: 'Format', border: OutlineInputBorder()),
-                      items: _formats.map((f) => DropdownMenuItem(value: f, child: Text(f))).toList(),
-                      onChanged: (v) => setState(() => _format = v!),
+                    child: AniDropdownFormField<String>(
+                      value: _format,
+                      label: 'Format',
+                      prefixIcon: Symbols.category,
+                      items: _formats.map((f) => AniDropdownItem(value: f, label: f)).toList(),
+                      onChanged: (v) => setState(() => _format = v),
                     ),
                   ),
                   const SizedBox(width: 12),
                   Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _status,
-                      decoration: const InputDecoration(labelText: 'Status', border: OutlineInputBorder()),
-                      items: _statuses.map((s) => DropdownMenuItem(value: s, child: Text(s.replaceAll('_', ' ')))).toList(),
-                      onChanged: (v) => setState(() => _status = v!),
+                    child: AniDropdownFormField<String>(
+                      value: _status,
+                      label: 'Status',
+                      prefixIcon: Symbols.live_tv,
+                      items: _statuses
+                          .map((s) => AniDropdownItem(value: s, label: s.replaceAll('_', ' ')))
+                          .toList(),
+                      onChanged: (v) => setState(() => _status = v),
                     ),
                   ),
                 ],
@@ -408,10 +432,12 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _season,
-                      decoration: const InputDecoration(labelText: 'Premier Season', border: OutlineInputBorder()),
-                      items: _seasons.map((s) => DropdownMenuItem(value: s, child: Text(s))).toList(),
+                    child: AniDropdownFormField<String>(
+                      value: _season,
+                      label: 'Premier Season',
+                      hint: 'Select season',
+                      prefixIcon: Symbols.wb_sunny,
+                      items: _seasons.map((s) => AniDropdownItem(value: s, label: s)).toList(),
                       onChanged: (v) => setState(() => _season = v),
                     ),
                   ),
@@ -522,21 +548,26 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                       children: [
                         Expanded(
                           flex: 3,
-                          child: DropdownButtonFormField<String>(
-                            initialValue: _relRelation,
-                            decoration: const InputDecoration(labelText: 'Relation', border: OutlineInputBorder()),
-                            items: _relationTypes.map((r) => DropdownMenuItem(value: r, child: Text(r))).toList(),
-                            onChanged: (v) => setState(() => _relRelation = v!),
+                          child: AniDropdownFormField<String>(
+                            value: _relRelation,
+                            label: 'Relation',
+                            prefixIcon: Symbols.account_tree,
+                            items: _relationTypes
+                                .map((r) => AniDropdownItem(value: r, label: r))
+                                .toList(),
+                            onChanged: (v) => setState(() => _relRelation = v),
                           ),
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           flex: 2,
-                          child: DropdownButtonFormField<String>(
-                            initialValue: _relType,
-                            decoration: const InputDecoration(labelText: 'Type', border: OutlineInputBorder()),
-                            items: _formats.map((t) => DropdownMenuItem(value: t, child: Text(t))).toList(),
-                            onChanged: (v) => setState(() => _relType = v!),
+                          child: AniDropdownFormField<String>(
+                            value: _relType,
+                            label: 'Type',
+                            items: _formats
+                                .map((t) => AniDropdownItem(value: t, label: t))
+                                .toList(),
+                            onChanged: (v) => setState(() => _relType = v),
                           ),
                         ),
                       ],
@@ -642,11 +673,14 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
 
               // Section 5: Manga / Novel Adaptation Bridge
               _buildSectionHeader('Manga / Novel Adaptation Bridge', Symbols.book),
-              DropdownButtonFormField<String>(
-                initialValue: _mangaSourceType,
-                decoration: const InputDecoration(labelText: 'Source Material Type', border: OutlineInputBorder()),
-                items: _mangaSourceTypes.map((m) => DropdownMenuItem(value: m, child: Text(m))).toList(),
-                onChanged: (v) => setState(() => _mangaSourceType = v!),
+              AniDropdownFormField<String>(
+                value: _mangaSourceType,
+                label: 'Source Material Type',
+                prefixIcon: Symbols.menu_book,
+                items: _mangaSourceTypes
+                    .map((m) => AniDropdownItem(value: m, label: m))
+                    .toList(),
+                onChanged: (v) => setState(() => _mangaSourceType = v),
               ),
               const SizedBox(height: 12),
 
@@ -677,6 +711,65 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
               ),
               const SizedBox(height: 12),
 
+              Row(
+                children: [
+                  Expanded(
+                    child: TextFormField(
+                      controller: _mangaAdaptedRangeController,
+                      decoration: const InputDecoration(
+                        labelText: 'Adapted Range (e.g. Ch. 1 - 60)',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _mangaSourceAnilistIdController,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(
+                        labelText: 'Source AniList Manga ID',
+                        border: OutlineInputBorder(),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: _mangaSkippedNotesController,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Skipped / Omitted Chapters Notes (Optional)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              TextFormField(
+                controller: _mangaAdaptationNotesController,
+                maxLines: 2,
+                decoration: const InputDecoration(
+                  labelText: 'Adaptation Notes (Optional)',
+                  border: OutlineInputBorder(),
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              AniDropdownFormField<String>(
+                value: _mangaVerificationSource,
+                label: 'Continuation Verification',
+                prefixIcon: Symbols.verified,
+                items: const [
+                  AniDropdownItem(value: 'admin_verified', label: 'Verified by Admin'),
+                  AniDropdownItem(value: 'anilist_relation', label: 'Linked from AniList'),
+                  AniDropdownItem(value: 'unverified', label: 'Unverified'),
+                ],
+                onChanged: (v) => setState(() => _mangaVerificationSource = v),
+              ),
+              const SizedBox(height: 12),
+
               TextFormField(
                 controller: _mangaReadUrlController,
                 decoration: const InputDecoration(
@@ -684,7 +777,7 @@ class _AddCustomAnimeScreenState extends ConsumerState<AddCustomAnimeScreen> {
                   border: OutlineInputBorder(),
                 ),
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: AppSpacing.xl),
 
               AniButton.primary(
                 label: 'Save Anime to Database',

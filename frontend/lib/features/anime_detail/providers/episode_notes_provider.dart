@@ -5,7 +5,7 @@ import 'package:anitrack/features/anime_detail/models/episode_note_model.dart';
 import 'package:anitrack/features/anime_detail/models/journey_receipt_model.dart';
 
 final animeEpisodeNotesProvider =
-    FutureProvider.family<List<EpisodeNoteModel>, int>((ref, animeId) async {
+    FutureProvider.autoDispose.family<List<EpisodeNoteModel>, int>((ref, animeId) async {
   final isAuth = ref.watch(isAuthenticatedProvider);
   if (!isAuth) return const <EpisodeNoteModel>[];
   try {

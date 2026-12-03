@@ -2,15 +2,7 @@ from typing import Callable
 from fastapi import HTTPException, Request, status
 from app.config import settings
 from app.core.cache import cache_service
-
-
-def _extract_client_ip(request: Request) -> str:
-    forwarded_for = request.headers.get("x-forwarded-for")
-    if forwarded_for:
-        return forwarded_for.split(",")[0].strip()
-    if request.client and request.client.host:
-        return request.client.host
-    return "unknown"
+from app.core.network import extract_client_ip
 
 
 def rate_limit_dependency(
@@ -23,7 +15,7 @@ def rate_limit_dependency(
     async def _limiter(request: Request) -> None:
         if not settings.RATE_LIMIT_ENABLED:
             return
-        client_ip = _extract_client_ip(request)
+        client_ip = extract_client_ip(request)
         key = f"rl:{bucket}:{request.url.path}:{client_ip}"
         allowed, _, retry_after = await cache_service.check_rate_limit(
             key=key,

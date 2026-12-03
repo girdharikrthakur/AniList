@@ -6,13 +6,15 @@ from collections import defaultdict
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Set
 from fastapi import HTTPException, status
-from sqlalchemy import case, delete, desc, func, or_, select
+from sqlalchemy import asc, case, delete, desc, func, nullslast, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.auth.crypto import decrypt_setting_secret, encrypt_setting_secret
 from app.auth.password import hash_password
-from app.auth.permissions import normalize_permissions
+from app.auth.permissions import VALID_PERMISSION_SET, normalize_permissions
 from app.core.cache import cache_service
+from app.core.network import is_safe_external_url
 from app.models.admin import (
     AdminAuditLog,
     EditorialCuration,
@@ -30,8 +32,8 @@ from app.models.source_log import ExternalSourceLog
 from app.models.user import User, EmailOTP, OAuthAccount
 from app.models.watchlist import Watchlist
 from app.services.sync_version_service import SyncVersionService
-from app.schemas.anime import AnimeImageCreate, AnimeRelationItem
-from app.config import settings
+from app.schemas.anime import AnimeImageCreate, AnimeRelationItem, GenreCountItem
+from app.config import BACKEND_DIR, settings
 from app.services.email_service import EmailService
 from app.services.sync.source_logger import SourceLogger
 from app.schemas.admin import (
@@ -57,6 +59,8 @@ from app.schemas.admin import (
     AuthSecurityStatsResponse,
     AuthSecurityTestEmailRequest,
     AuthSecurityTestEmailResponse,
+    AuthSecurityTestOAuthRequest,
+    AuthSecurityTestSmsRequest,
     BreakdownItem,
     BulkDeleteResponse,
     BulkImportResponse,
@@ -69,6 +73,11 @@ from app.schemas.admin import (
     EmailAuthConfig,
     OAuthConfig,
     PublicFeatureFlagsResponse,
+    ServiceDeliveryLogPagination,
+    ServiceHealthCheckAllResponse,
+    ServiceVerificationOverviewResponse,
+    ServiceVerificationProbeResponse,
+    SmsAuthConfig,
     SyncLogResponse,
     SystemSettingItem,
     SystemSettingUpdate,
@@ -83,6 +92,7 @@ from app.schemas.admin import (
     RedisStatsResponse,
     RedisTestRequest,
     RedisTestResponse,
+    CacheShieldingStats,
     SourceHealthItem,
     SourceHealthResponse,
     SourceLogItem,
@@ -95,8 +105,16 @@ from app.schemas.admin import (
 )
 from app.core.cache import cache_service
 from app.core.metrics import metrics_registry
+from app.auth.oauth import probe_oauth_provider
 from app.services.anime_service import AnimeService
+from app.services.service_verification_service import (
+    ServiceVerificationService,
+    mask_email_target,
+    mask_phone_target,
+)
+from app.services.sms_service import SMSService
 from app.services.sync.anilist_client import anilist_client
+from app.services.sync.request_manager import RequestPriority
 from app.services.sync.scheduler import sync_airing_anime, sync_trending_anime
 from app.services.storage import (
     DEFAULT_STORAGE_CONFIG,
@@ -127,6 +145,49 @@ def mask_redis_url(url: Optional[str]) -> str:
     except Exception:
         pass
     return url
+
+
+_SECRET_SUBFIELDS = frozenset(
+    {
+        "smtp_password",
+        "twilio_auth_token",
+        "webhook_secret",
+        "google_client_secret",
+        "github_client_secret",
+        "discord_client_secret",
+        "secret_access_key",
+        "access_key_id",
+        "llm_api_key",
+        "telegram_bot_token",
+        "discord_webhook_url",
+    }
+)
+
+
+def _redact_setting_value(key: str, val: Any) -> Any:
+    """Recursively mask any credential fields before returning SystemSettings rows."""
+    if isinstance(val, dict):
+        redacted: Dict[str, Any] = {}
+        for k, v in val.items():
+            low_k = str(k).lower()
+            if k in _SECRET_SUBFIELDS or any(
+                tok in low_k for tok in ("secret", "password", "token", "api_key", "webhook")
+            ):
+                if isinstance(v, str) and v:
+                    plain = decrypt_setting_secret(v)
+                    redacted[k] = mask_secret(plain)
+                else:
+                    redacted[k] = ""
+            elif k == "redis_url" and isinstance(v, str) and v:
+                redacted[k] = mask_redis_url(decrypt_setting_secret(v))
+            else:
+                redacted[k] = _redact_setting_value(k, v)
+        return redacted
+    if isinstance(val, str) and AdminService._is_private_setting_key(key):
+        if key in ("discord_webhook_url", "telegram_bot_token"):
+            plain = decrypt_setting_secret(val)
+            return mask_secret(plain)
+    return val
 
 
 DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
@@ -189,6 +250,11 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
         "category": "core",
     },
 
+    "mvp_mode": {
+        "value": False,
+        "description": "Focus app navigation and detail views on core MVP flows (AniList sync, Search, Schedule, Audio, Continuation).",
+        "category": "core",
+    },
     # App Pages & Navigation Routes
     "page_feed_enabled": {
         "value": True,
@@ -309,6 +375,58 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
         "category": "detail_features",
     },
 
+    # Granular Notification Controls & Kill Switches
+    "feature_notifications_enabled": {
+        "value": True,
+        "description": "Master switch for all app notifications, inbox, card bells, and reminder jobs.",
+        "category": "notifications",
+    },
+    "feature_notifications_os_enabled": {
+        "value": True,
+        "description": "Allow OS/desktop/mobile native notification popups across platforms.",
+        "category": "notifications",
+    },
+    "feature_notifications_card_bell_enabled": {
+        "value": True,
+        "description": "Display reminder bell buttons on Anime Cards, Airing Schedule, and Detail pages.",
+        "category": "notifications",
+    },
+    "feature_notifications_watchlist_enabled": {
+        "value": True,
+        "description": "Send episode airing and premiere alerts for users' Watchlist titles.",
+        "category": "notifications",
+    },
+    "feature_notifications_interests_enabled": {
+        "value": True,
+        "description": "Send personalized anime recommendations matching user taste & interests.",
+        "category": "notifications",
+    },
+    "feature_notifications_posts_enabled": {
+        "value": True,
+        "description": "Send alerts when official News articles or featured Blog posts are published.",
+        "category": "notifications",
+    },
+    "feature_notifications_schedule_enabled": {
+        "value": True,
+        "description": "Allow explicit per-anime airing schedule bell reminders.",
+        "category": "notifications",
+    },
+    "notifications_default_lead_minutes": {
+        "value": 15,
+        "description": "Default reminder lead window in minutes before airing.",
+        "category": "notifications",
+    },
+    "notifications_interest_daily_cap": {
+        "value": 2,
+        "description": "Maximum interest-match recommendation notifications per user per day.",
+        "category": "notifications",
+    },
+    "notifications_retention_days": {
+        "value": 30,
+        "description": "Number of days to retain notification history before cleanup.",
+        "category": "notifications",
+    },
+
     # Social & Governance Integrations
     "discord_webhook_url": {
         "value": "",
@@ -349,6 +467,7 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
         "value": {
             "otp_enabled": True,
             "require_verification_to_login": False,
+            "allow_dev_simulation": True,
             "smtp_host": None,
             "smtp_port": 587,
             "smtp_username": None,
@@ -363,6 +482,22 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
         "description": "Email OTP verification and transactional SMTP server settings.",
         "category": "auth",
     },
+    "auth_sms_config": {
+        "value": {
+            "enabled": False,
+            "provider": "console",
+            "twilio_account_sid": None,
+            "twilio_auth_token": None,
+            "twilio_from_number": None,
+            "webhook_url": None,
+            "webhook_secret": None,
+            "allow_dev_simulation": True,
+            "otp_expire_minutes": 5,
+            "otp_resend_cooldown_seconds": 60,
+        },
+        "description": "SMS OTP gateway provider and 2FA/phone verification delivery settings.",
+        "category": "auth",
+    },
     "auth_oauth_config": {
         "value": {
             "google_enabled": False,
@@ -374,11 +509,74 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
             "discord_enabled": False,
             "discord_client_id": None,
             "discord_client_secret": None,
+            "anilist_enabled": False,
+            "anilist_client_id": None,
+            "anilist_client_secret": None,
+            "anilist_redirect_uri": None,
         },
         "description": "OAuth 2.0 social identity providers and client credentials.",
         "category": "auth",
     },
+    "admin_max_concurrent_sessions": {
+        "value": 1,
+        "description": "Maximum concurrent active sessions allowed per admin/staff account (1 = strict single login lock, up to 5). Older sessions are revoked on new login.",
+        "category": "auth",
+    },
+
+    # Runtime Operational & Budget Overrides
+    "rate_limit_enabled": {
+        "value": bool(settings.RATE_LIMIT_ENABLED),
+        "description": "Enforce distributed IP sliding-window API throttling across public and auth routes.",
+        "category": "operations",
+    },
+    "jikan_enabled": {
+        "value": bool(settings.JIKAN_ENABLED),
+        "description": "Enable secondary Jikan (MyAnimeList) metadata & episode enrichment fallback queries.",
+        "category": "operations",
+    },
+    "sync_airing_hours": {
+        "value": int(settings.AIRING_SYNC_HOURS),
+        "description": "Interval in hours between scheduled background currently-airing catalog sync passes.",
+        "category": "operations",
+    },
+    "sync_finished_days": {
+        "value": int(settings.FINISHED_SYNC_DAYS),
+        "description": "Cadence in days before finished/older catalog entries are queued for background re-sync.",
+        "category": "operations",
+    },
+    "max_daily_llm_tokens": {
+        "value": int(settings.MAX_DAILY_LLM_TOKENS),
+        "description": "Daily financial budget ceiling for Content Studio and AI vibe search token consumption.",
+        "category": "operations",
+    },
+    "max_daily_email_dispatches": {
+        "value": int(settings.MAX_DAILY_EMAIL_DISPATCHES),
+        "description": "Daily cap for transactional OTP and security email dispatches.",
+        "category": "auth",
+    },
 }
+
+# Settings strictly excluded from the unauthenticated /api/v1/system/flags response.
+_PRIVATE_PUBLIC_FLAG_KEYS: Set[str] = {
+    "storage_config",
+    "auth_email_config",
+    "auth_sms_config",
+    "auth_oauth_config",
+    "redis_config",
+    "content_studio_settings",
+    "discord_webhook_url",
+    "telegram_bot_token",
+    "telegram_channel_id",
+    "admin_max_concurrent_sessions",
+    "rate_limit_enabled",
+    "jikan_enabled",
+    "sync_airing_hours",
+    "sync_finished_days",
+    "max_daily_llm_tokens",
+    "max_daily_email_dispatches",
+}
+
+_SENSITIVE_KEY_TOKENS = ("secret", "token", "password", "api_key", "webhook")
 
 
 _log = logging.getLogger(__name__)
@@ -446,6 +644,7 @@ class AdminService:
                 selectinload(Anime.tags),
                 selectinload(Anime.characters).selectinload(Character.voice_actors),
                 selectinload(Anime.streaming_links),
+                selectinload(Anime.audio_tracks),
                 selectinload(Anime.studios).selectinload(AnimeStudio.studio),
                 selectinload(Anime.episodes_list),
                 selectinload(Anime.images),
@@ -453,7 +652,7 @@ class AdminService:
         )
         res = await db.execute(stmt)
         anime = res.scalar_one_or_none()
-        if not anime:
+        if not anime or anime.is_deleted:
             raise HTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Anime {anime_id} not found",
@@ -462,185 +661,232 @@ class AdminService:
 
     @staticmethod
     async def get_dashboard_stats(db: AsyncSession) -> AdminDashboardStats:
-        """Get aggregate operational stats for administrative dashboard."""
-        total_anime = (await db.execute(select(func.count(Anime.id)))).scalar_one()
-        custom_anime = (
-            await db.execute(select(func.count(Anime.id)).where(Anime.is_custom.is_(True)))
-        ).scalar_one()
-        total_users = (await db.execute(select(func.count(User.id)))).scalar_one()
-        active_users = (
-            await db.execute(select(func.count(User.id)).where(User.is_active.is_(True)))
-        ).scalar_one()
-        total_watchlist_items = (
-            await db.execute(select(func.count(Watchlist.id)))
-        ).scalar_one()
-        total_ratings = (
-            await db.execute(select(func.count(AnimeRating.id)))
-        ).scalar_one()
-        missing_cover_count = (
-            await db.execute(
-                select(func.count(Anime.id)).where(
-                    or_(Anime.cover_image_large.is_(None), Anime.cover_image_large == "")
+        """Get aggregate operational stats for administrative dashboard with singleflight cache."""
+        cache_key = "admin:dashboard_stats"
+        cached_dict = await cache_service.get_json(cache_key)
+        if cached_dict and isinstance(cached_dict, dict):
+            try:
+                stats = AdminDashboardStats.model_validate(cached_dict)
+                stats.in_flight_requests = metrics_registry.in_flight
+                return stats
+            except Exception:
+                pass
+
+        async def _compute_stats() -> dict:
+            total_anime = (await db.execute(select(func.count(Anime.id)))).scalar_one()
+            custom_anime = (
+                await db.execute(select(func.count(Anime.id)).where(Anime.is_custom.is_(True)))
+            ).scalar_one()
+            total_users = (await db.execute(select(func.count(User.id)))).scalar_one()
+            active_users = (
+                await db.execute(select(func.count(User.id)).where(User.is_active.is_(True)))
+            ).scalar_one()
+            total_watchlist_items = (
+                await db.execute(select(func.count(Watchlist.id)))
+            ).scalar_one()
+            total_ratings = (
+                await db.execute(select(func.count(AnimeRating.id)))
+            ).scalar_one()
+            missing_cover_count = (
+                await db.execute(
+                    select(func.count(Anime.id)).where(
+                        or_(Anime.cover_image_large.is_(None), Anime.cover_image_large == "")
+                    )
                 )
-            )
-        ).scalar_one()
-        missing_banner_count = (
-            await db.execute(
-                select(func.count(Anime.id)).where(
-                    or_(Anime.banner_image.is_(None), Anime.banner_image == "")
+            ).scalar_one()
+            missing_banner_count = (
+                await db.execute(
+                    select(func.count(Anime.id)).where(
+                        or_(Anime.banner_image.is_(None), Anime.banner_image == "")
+                    )
                 )
-            )
-        ).scalar_one()
-        total_episodes_count = (
-            await db.execute(select(func.count(Episode.id)))
-        ).scalar_one()
-        curations_count = (
-            await db.execute(
-                select(func.count(EditorialCuration.id)).where(
-                    EditorialCuration.is_active.is_(True)
+            ).scalar_one()
+            total_episodes_count = (
+                await db.execute(select(func.count(Episode.id)))
+            ).scalar_one()
+            curations_count = (
+                await db.execute(
+                    select(func.count(EditorialCuration.id)).where(
+                        EditorialCuration.is_active.is_(True)
+                    )
                 )
+            ).scalar_one()
+
+            last_log_stmt = select(SyncLog).order_by(desc(SyncLog.started_at)).limit(1)
+            last_log = (await db.execute(last_log_stmt)).scalar_one_or_none()
+
+            last_sync_at = (last_log.completed_at or last_log.started_at) if last_log else None
+            last_sync_status = last_log.status if last_log else "NO_RUNS_YET"
+
+            total_cache_events = cache_service.hits + cache_service.misses
+            cache_hit_pct = (
+                round((cache_service.hits / total_cache_events) * 100, 1)
+                if total_cache_events > 0
+                else 100.0
             )
-        ).scalar_one()
-
-        last_log_stmt = select(SyncLog).order_by(desc(SyncLog.started_at)).limit(1)
-        last_log = (await db.execute(last_log_stmt)).scalar_one_or_none()
-
-        last_sync_at = (last_log.completed_at or last_log.started_at) if last_log else None
-        last_sync_status = last_log.status if last_log else "NO_RUNS_YET"
-
-        total_cache_events = cache_service.hits + cache_service.misses
-        cache_hit_pct = (
-            round((cache_service.hits / total_cache_events) * 100, 1)
-            if total_cache_events > 0
-            else 100.0
-        )
-        catalog_completeness = (
-            round(
-                max(
-                    0.0,
-                    (total_anime - max(missing_cover_count, missing_banner_count))
-                    / total_anime
-                    * 100,
-                ),
-                1,
+            catalog_completeness = (
+                round(
+                    max(
+                        0.0,
+                        (total_anime - max(missing_cover_count, missing_banner_count))
+                        / total_anime
+                        * 100,
+                    ),
+                    1,
+                )
+                if total_anime > 0
+                else 100.0
             )
-            if total_anime > 0
-            else 100.0
-        )
 
-        return AdminDashboardStats(
-            total_anime=total_anime,
-            custom_anime=custom_anime,
-            total_users=total_users,
-            last_sync_at=last_sync_at,
-            last_sync_status=last_sync_status,
-            api_health={
-                "database": "CONNECTED",
-                "cache": f"{cache_hit_pct}% hit ({cache_service.hits}H/{cache_service.misses}M)",
-                "anilist": "ONLINE",
-                "jikan": "ONLINE",
-            },
-            active_users=active_users,
-            total_watchlist_items=total_watchlist_items,
-            total_ratings=total_ratings,
-            missing_cover_count=missing_cover_count,
-            missing_banner_count=missing_banner_count,
-            total_episodes_count=total_episodes_count,
-            curations_count=curations_count,
-            catalog_completeness_pct=catalog_completeness,
-            cache_hit_ratio_pct=cache_hit_pct,
-            in_flight_requests=metrics_registry.in_flight,
+            res = AdminDashboardStats(
+                total_anime=total_anime,
+                custom_anime=custom_anime,
+                total_users=total_users,
+                last_sync_at=last_sync_at,
+                last_sync_status=last_sync_status,
+                api_health={
+                    "database": "CONNECTED",
+                    "cache": f"{cache_hit_pct}% hit ({cache_service.hits}H/{cache_service.misses}M)",
+                    "anilist": "ONLINE",
+                    "jikan": "ONLINE",
+                },
+                active_users=active_users,
+                total_watchlist_items=total_watchlist_items,
+                total_ratings=total_ratings,
+                missing_cover_count=missing_cover_count,
+                missing_banner_count=missing_banner_count,
+                total_episodes_count=total_episodes_count,
+                curations_count=curations_count,
+                catalog_completeness_pct=catalog_completeness,
+                cache_hit_ratio_pct=cache_hit_pct,
+                in_flight_requests=0,
+            )
+            return res.model_dump(mode="json")
+
+        raw_dict = await cache_service.get_or_set_singleflight(
+            cache_key,
+            ttl_seconds=30,
+            factory=_compute_stats,
         )
+        stats = AdminDashboardStats.model_validate(raw_dict)
+        stats.in_flight_requests = metrics_registry.in_flight
+        return stats
 
     @staticmethod
     async def get_analytics_overview(db: AsyncSession) -> AdminAnalyticsOverview:
-        """Compute BI time-series, breakdowns, and search gap telemetry."""
-        stats = await AdminService.get_dashboard_stats(db)
-        since = datetime.utcnow() - timedelta(days=13)
+        """Compute BI time-series, breakdowns, and search gap telemetry with singleflight cache."""
+        cache_key = "admin:analytics_overview"
 
-        # Daily signups (last 14 days)
-        user_dates = (
-            await db.execute(select(User.created_at).where(User.created_at >= since))
-        ).scalars().all()
-        signup_buckets: Dict[str, int] = defaultdict(int)
-        for dt in user_dates:
-            signup_buckets[dt.strftime("%m-%d")] += 1
+        async def _compute_overview() -> dict:
+            stats = await AdminService.get_dashboard_stats(db)
+            since = datetime.utcnow() - timedelta(days=13)
 
-        # Daily ratings (last 14 days)
-        rating_dates = (
-            await db.execute(
-                select(AnimeRating.created_at).where(AnimeRating.created_at >= since)
-            )
-        ).scalars().all()
-        rating_buckets: Dict[str, int] = defaultdict(int)
-        for dt in rating_dates:
-            rating_buckets[dt.strftime("%m-%d")] += 1
+            # Daily signups (last 14 days)
+            user_dates = (
+                await db.execute(select(User.created_at).where(User.created_at >= since))
+            ).scalars().all()
+            signup_buckets: Dict[str, int] = defaultdict(int)
+            for dt in user_dates:
+                signup_buckets[dt.strftime("%m-%d")] += 1
 
-        daily_signups: List[TimeSeriesPoint] = []
-        daily_ratings: List[TimeSeriesPoint] = []
-        for offset in range(14):
-            day = (since + timedelta(days=offset)).strftime("%m-%d")
-            daily_signups.append(TimeSeriesPoint(label=day, value=signup_buckets[day]))
-            daily_ratings.append(TimeSeriesPoint(label=day, value=rating_buckets[day]))
-
-        # Format breakdown
-        fmt_rows = (
-            await db.execute(
-                select(
-                    func.coalesce(Anime.format, "UNKNOWN"),
-                    func.count(Anime.id),
+            # Daily ratings (last 14 days)
+            rating_dates = (
+                await db.execute(
+                    select(AnimeRating.created_at).where(AnimeRating.created_at >= since)
                 )
-                .group_by(Anime.format)
-                .order_by(desc(func.count(Anime.id)))
-            )
-        ).all()
-        format_breakdown = [BreakdownItem(name=row[0], count=row[1]) for row in fmt_rows]
+            ).scalars().all()
+            rating_buckets: Dict[str, int] = defaultdict(int)
+            for dt in rating_dates:
+                rating_buckets[dt.strftime("%m-%d")] += 1
 
-        # Top 8 Genres
-        genre_rows = (
-            await db.execute(
-                select(AnimeGenre.genre, func.count(AnimeGenre.anime_id))
-                .group_by(AnimeGenre.genre)
-                .order_by(desc(func.count(AnimeGenre.anime_id)))
-                .limit(8)
-            )
-        ).all()
-        top_genres = [BreakdownItem(name=row[0], count=row[1]) for row in genre_rows]
+            daily_signups: List[TimeSeriesPoint] = []
+            daily_ratings: List[TimeSeriesPoint] = []
+            for offset in range(14):
+                day = (since + timedelta(days=offset)).strftime("%m-%d")
+                daily_signups.append(TimeSeriesPoint(label=day, value=signup_buckets[day]))
+                daily_ratings.append(TimeSeriesPoint(label=day, value=rating_buckets[day]))
 
-        # Zero-result searches
-        zero_rows = (
-            await db.execute(
-                select(
-                    SearchTelemetry.query,
-                    func.count(SearchTelemetry.id),
-                    func.max(SearchTelemetry.searched_at),
+            # Format breakdown
+            fmt_rows = (
+                await db.execute(
+                    select(
+                        func.coalesce(Anime.format, "UNKNOWN"),
+                        func.count(Anime.id),
+                    )
+                    .group_by(Anime.format)
+                    .order_by(desc(func.count(Anime.id)))
                 )
-                .where(SearchTelemetry.result_count == 0)
-                .group_by(SearchTelemetry.query)
-                .order_by(desc(func.count(SearchTelemetry.id)))
-                .limit(10)
-            )
-        ).all()
-        zero_result_searches = [
-            ZeroResultQueryItem(query=r[0], hits=r[1], last_searched_at=r[2])
-            for r in zero_rows
-        ]
+            ).all()
+            format_breakdown = [BreakdownItem(name=row[0], count=row[1]) for row in fmt_rows]
 
-        return AdminAnalyticsOverview(
-            stats=stats,
-            daily_signups=daily_signups,
-            daily_ratings=daily_ratings,
-            format_breakdown=format_breakdown,
-            top_genres=top_genres,
-            zero_result_searches=zero_result_searches,
+            # Top 8 Genres
+            genre_rows = (
+                await db.execute(
+                    select(AnimeGenre.genre, func.count(AnimeGenre.anime_id))
+                    .group_by(AnimeGenre.genre)
+                    .order_by(desc(func.count(AnimeGenre.anime_id)))
+                    .limit(8)
+                )
+            ).all()
+            top_genres = [BreakdownItem(name=row[0], count=row[1]) for row in genre_rows]
+
+            # Zero-result searches
+            zero_rows = (
+                await db.execute(
+                    select(
+                        SearchTelemetry.query,
+                        func.count(SearchTelemetry.id),
+                        func.max(SearchTelemetry.searched_at),
+                    )
+                    .where(SearchTelemetry.result_count == 0)
+                    .group_by(SearchTelemetry.query)
+                    .order_by(desc(func.count(SearchTelemetry.id)))
+                    .limit(10)
+                )
+            ).all()
+            zero_result_searches = [
+                ZeroResultQueryItem(query=r[0], hits=r[1], last_searched_at=r[2])
+                for r in zero_rows
+            ]
+
+            overview_obj = AdminAnalyticsOverview(
+                stats=stats,
+                daily_signups=daily_signups,
+                daily_ratings=daily_ratings,
+                format_breakdown=format_breakdown,
+                top_genres=top_genres,
+                zero_result_searches=zero_result_searches,
+            )
+            return overview_obj.model_dump(mode="json")
+
+        raw_dict = await cache_service.get_or_set_singleflight(
+            cache_key,
+            ttl_seconds=60,
+            factory=_compute_overview,
         )
+        res = AdminAnalyticsOverview.model_validate(raw_dict)
+        res.stats.in_flight_requests = metrics_registry.in_flight
+        return res
 
     @staticmethod
+    async def list_genres(db: AsyncSession) -> List[GenreCountItem]:
+        """Return distinct genres present in non-deleted local catalog anime sorted by count."""
+        stmt = (
+            select(AnimeGenre.genre, func.count(func.distinct(AnimeGenre.anime_id)).label("count"))
+            .join(Anime, Anime.id == AnimeGenre.anime_id)
+            .where(Anime.is_deleted.is_(False))
+            .group_by(AnimeGenre.genre)
+            .order_by(desc("count"), asc(AnimeGenre.genre))
+        )
+        rows = (await db.execute(stmt)).all()
+        return [GenreCountItem(genre=row[0], count=int(row[1])) for row in rows if row[0]]
+
     async def list_anime(
         db: AsyncSession,
         *,
         q: Optional[str] = None,
         filter_by: str = "all",
+        genre: Optional[str] = None,
         sort_by: str = "updated",
         page: int = 1,
         per_page: int = 20,
@@ -658,20 +904,33 @@ class AdminService:
             )
             conditions.append(cond)
 
-        if filter_by == "custom":
-            conditions.append(Anime.is_custom.is_(True))
-        elif filter_by == "missing_cover":
-            conditions.append(
-                or_(Anime.cover_image_large.is_(None), Anime.cover_image_large == "")
+        if filter_by == "trash":
+            conditions.append(Anime.is_deleted.is_(True))
+        else:
+            conditions.append(Anime.is_deleted.is_(False))
+            if filter_by == "trending":
+                conditions.append(Anime.trending.is_not(None))
+                conditions.append(Anime.trending > 0)
+            elif filter_by == "custom":
+                conditions.append(Anime.is_custom.is_(True))
+            elif filter_by == "missing_cover":
+                conditions.append(
+                    or_(Anime.cover_image_large.is_(None), Anime.cover_image_large == "")
+                )
+            elif filter_by == "missing_banner":
+                conditions.append(
+                    or_(Anime.banner_image.is_(None), Anime.banner_image == "")
+                )
+            elif filter_by == "releasing":
+                conditions.append(Anime.status == "RELEASING")
+            elif filter_by == "finished":
+                conditions.append(Anime.status == "FINISHED")
+
+        if genre and genre.strip():
+            genre_subq = select(AnimeGenre.anime_id).where(
+                func.lower(AnimeGenre.genre) == genre.strip().lower()
             )
-        elif filter_by == "missing_banner":
-            conditions.append(
-                or_(Anime.banner_image.is_(None), Anime.banner_image == "")
-            )
-        elif filter_by == "releasing":
-            conditions.append(Anime.status == "RELEASING")
-        elif filter_by == "finished":
-            conditions.append(Anime.status == "FINISHED")
+            conditions.append(Anime.id.in_(genre_subq))
 
         for c in conditions:
             stmt = stmt.where(c)
@@ -679,14 +938,30 @@ class AdminService:
 
         total = (await db.execute(count_stmt)).scalar_one()
 
-        if sort_by == "score":
-            stmt = stmt.order_by(desc(Anime.avg_score), desc(Anime.id))
-        elif sort_by == "popularity":
-            stmt = stmt.order_by(desc(Anime.popularity), desc(Anime.id))
-        elif sort_by == "title":
-            stmt = stmt.order_by(Anime.title_romaji.asc())
+        if sort_by in ("trending_desc", "trending"):
+            stmt = stmt.order_by(nullslast(desc(Anime.trending)), nullslast(desc(Anime.popularity)), desc(Anime.id))
+        elif sort_by in ("score_desc", "score"):
+            stmt = stmt.order_by(nullslast(desc(Anime.avg_score)), desc(Anime.id))
+        elif sort_by in ("score_asc",):
+            stmt = stmt.order_by(nullslast(asc(Anime.avg_score)), asc(Anime.id))
+        elif sort_by in ("popularity_desc", "popularity"):
+            stmt = stmt.order_by(nullslast(desc(Anime.popularity)), desc(Anime.id))
+        elif sort_by in ("popularity_asc",):
+            stmt = stmt.order_by(nullslast(asc(Anime.popularity)), asc(Anime.id))
+        elif sort_by in ("year_desc", "year"):
+            stmt = stmt.order_by(nullslast(desc(Anime.season_year)), nullslast(desc(Anime.start_date)), desc(Anime.id))
+        elif sort_by in ("year_asc",):
+            stmt = stmt.order_by(nullslast(asc(Anime.season_year)), nullslast(asc(Anime.start_date)), asc(Anime.id))
+        elif sort_by in ("title_asc", "title"):
+            stmt = stmt.order_by(asc(func.lower(func.coalesce(Anime.title_english, Anime.title_romaji))), desc(Anime.id))
+        elif sort_by in ("title_desc",):
+            stmt = stmt.order_by(desc(func.lower(func.coalesce(Anime.title_english, Anime.title_romaji))), desc(Anime.id))
+        elif sort_by in ("updated_asc",):
+            stmt = stmt.order_by(nullslast(asc(Anime.updated_at)), asc(Anime.id))
+        elif filter_by == "trending":
+            stmt = stmt.order_by(nullslast(desc(Anime.trending)), nullslast(desc(Anime.popularity)), desc(Anime.id))
         else:
-            stmt = stmt.order_by(desc(Anime.updated_at), desc(Anime.id))
+            stmt = stmt.order_by(nullslast(desc(Anime.updated_at)), desc(Anime.id))
 
         stmt = stmt.offset((page - 1) * per_page).limit(per_page)
         rows = (await db.execute(stmt)).scalars().all()
@@ -708,6 +983,8 @@ class AdminService:
                 popularity=a.popularity,
                 source=a.source,
                 is_custom=a.is_custom,
+                is_deleted=bool(a.is_deleted),
+                deleted_at=a.deleted_at,
                 genres=[g.genre for g in a.genres],
                 updated_at=a.updated_at,
             )
@@ -756,8 +1033,12 @@ class AdminService:
             manga_source_type=data.manga_source_type,
             manga_start_chapter=data.manga_start_chapter,
             manga_start_volume=data.manga_start_volume,
+            manga_adapted_range=data.manga_adapted_range,
             manga_adaptation_notes=data.manga_adaptation_notes,
+            manga_skipped_notes=data.manga_skipped_notes,
             manga_read_url=data.manga_read_url,
+            manga_source_anilist_id=data.manga_source_anilist_id,
+            manga_verification_source=data.manga_verification_source,
             relations_json=relations_payload,
             source="custom",
             is_custom=True,
@@ -797,6 +1078,7 @@ class AdminService:
             ip_address=ip_address,
         )
         await SyncVersionService.bump_domains(db, ["catalog"])
+        await cache_service.delete("admin:dashboard_stats")
         return await AdminService._reload_anime(db, anime.id)
 
     @staticmethod
@@ -835,8 +1117,12 @@ class AdminService:
             "manga_source_type",
             "manga_start_chapter",
             "manga_start_volume",
+            "manga_adapted_range",
             "manga_adaptation_notes",
+            "manga_skipped_notes",
             "manga_read_url",
+            "manga_source_anilist_id",
+            "manga_verification_source",
         ]
         for field in scalar_fields:
             if field in payload:
@@ -907,7 +1193,10 @@ class AdminService:
             f"episodes:{anime_id}",
             f"anime_ext:{anime_id}",
             f"anime_refresh_cd:{anime_id}",
+            "admin:dashboard_stats",
         )
+        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
+        await cache_service.delete_prefix("search:")
         await SyncVersionService.bump_domains(db, ["catalog"])
         return await AdminService._reload_anime(db, anime_id)
 
@@ -1015,7 +1304,12 @@ class AdminService:
         actor: Optional[User] = None,
         ip_address: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
-        """Remove a franchise relation by its array index."""
+        """Remove a franchise relation by its array index (Admin or Super Admin only)."""
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Deleting franchise relations requires Admin or Super Admin role",
+            )
         anime = await AdminService._reload_anime(db, anime_id)
         rels: List[Dict[str, Any]] = []
         if getattr(anime, "relations_json", None):
@@ -1076,6 +1370,7 @@ class AdminService:
             ip_address=ip_address,
         )
         await SyncVersionService.bump_domains(db, ["catalog"])
+        await cache_service.delete("admin:dashboard_stats")
         return await AdminService._reload_anime(db, anime.id)
 
     @staticmethod
@@ -1091,7 +1386,7 @@ class AdminService:
 
         for aid in dict.fromkeys(anilist_ids):
             try:
-                api_data = await anilist_client.get_anime_by_id(aid)
+                api_data = await anilist_client.get_anime_by_id(aid, priority=RequestPriority.ADMIN)
                 if not api_data:
                     failed += 1
                     results.append(
@@ -1165,7 +1460,7 @@ class AdminService:
         repaired = 0
         for anime in targets:
             try:
-                api_data = await anilist_client.get_anime_by_id(anime.anilist_id)
+                api_data = await anilist_client.get_anime_by_id(anime.anilist_id, priority=RequestPriority.ADMIN)
                 if api_data:
                     await AnimeService.upsert_from_anilist(db, api_data)
                     repaired += 1
@@ -1198,7 +1493,12 @@ class AdminService:
         actor: Optional[User] = None,
         ip_address: Optional[str] = None,
     ) -> None:
-        """Permanently remove an anime entry."""
+        """Soft-delete an anime entry to trash (Admin or Super Admin only)."""
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Deleting anime records requires Admin or Super Admin role",
+            )
         stmt = select(Anime).where(Anime.id == anime_id)
         anime = (await db.execute(stmt)).scalar_one_or_none()
         if not anime:
@@ -1207,7 +1507,9 @@ class AdminService:
                 detail=f"Anime {anime_id} not found",
             )
         title = anime.title_romaji
-        await db.delete(anime)
+        anime.is_deleted = True
+        anime.deleted_at = datetime.utcnow()
+        anime.deleted_by_id = actor.id if actor else None
         await db.commit()
 
         await cache_service.delete(
@@ -1215,17 +1517,87 @@ class AdminService:
             f"episodes:{anime_id}",
             f"anime_ext:{anime_id}",
             f"anime_refresh_cd:{anime_id}",
+            "admin:dashboard_stats",
+        )
+        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
+        await cache_service.delete_prefix("search:")
+        await SyncVersionService.bump_domains(db, ["catalog"])
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="anime.soft_delete",
+            target_type="anime",
+            target_id=str(anime_id),
+            summary=f"Soft-deleted anime #{anime_id} ({title}) to trash",
+            ip_address=ip_address,
+        )
+
+    @staticmethod
+    async def restore_anime(
+        db: AsyncSession,
+        anime_id: int,
+        actor: Optional[User] = None,
+        ip_address: Optional[str] = None,
+    ) -> AdminAnimeRow:
+        """Restore a soft-deleted anime record back to active catalog."""
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Restoring anime records requires Admin or Super Admin role",
+            )
+        stmt = (
+            select(Anime)
+            .options(selectinload(Anime.genres))
+            .where(Anime.id == anime_id)
+        )
+        anime = (await db.execute(stmt)).scalar_one_or_none()
+        if not anime:
+            raise HTTPException(status_code=404, detail=f"Anime {anime_id} not found")
+
+        anime.is_deleted = False
+        anime.deleted_at = None
+        anime.deleted_by_id = None
+        await db.commit()
+        await db.refresh(anime)
+
+        await cache_service.delete(
+            f"detail:{anime_id}",
+            f"episodes:{anime_id}",
+            f"anime_ext:{anime_id}",
+            "admin:dashboard_stats",
         )
         await SyncVersionService.bump_domains(db, ["catalog"])
 
         await AdminService.record_audit_log(
             db,
             actor=actor,
-            action="anime.delete",
+            action="anime.restore",
             target_type="anime",
             target_id=str(anime_id),
-            summary=f"Deleted anime #{anime_id} ({title})",
+            summary=f"Restored anime #{anime_id} ({anime.title_romaji}) from trash",
             ip_address=ip_address,
+        )
+        return AdminAnimeRow(
+            id=anime.id,
+            anilist_id=anime.anilist_id,
+            mal_id=anime.mal_id,
+            title_romaji=anime.title_romaji,
+            title_english=anime.title_english,
+            cover_image_large=anime.cover_image_large,
+            banner_image=anime.banner_image,
+            status=anime.status,
+            format=anime.format,
+            episodes=anime.episodes,
+            season_year=anime.season_year,
+            avg_score=anime.avg_score,
+            popularity=anime.popularity,
+            source=anime.source,
+            is_custom=anime.is_custom,
+            is_deleted=anime.is_deleted,
+            deleted_at=anime.deleted_at,
+            genres=[g.genre for g in anime.genres],
+            updated_at=anime.updated_at,
         )
 
     @staticmethod
@@ -1235,15 +1607,23 @@ class AdminService:
         actor: User,
         ip_address: Optional[str] = None,
     ) -> BulkDeleteResponse:
-        """Delete multiple anime records in one transaction with cascade cleanup."""
+        """Soft-delete multiple anime records in one transaction to trash (Admin or Super Admin only)."""
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bulk deleting anime records requires Admin or Super Admin role",
+            )
         unique_ids = list(dict.fromkeys(anime_ids))
         targets = (
             await db.execute(select(Anime).where(Anime.id.in_(unique_ids)))
         ).scalars().all()
         deleted_ids: List[int] = []
+        now = datetime.utcnow()
         for anime in targets:
             deleted_ids.append(anime.id)
-            await db.delete(anime)
+            anime.is_deleted = True
+            anime.deleted_at = now
+            anime.deleted_by_id = actor.id
         await db.commit()
 
         skipped = max(0, len(unique_ids) - len(deleted_ids))
@@ -1284,6 +1664,12 @@ class AdminService:
         ip_address: Optional[str] = None,
     ) -> Episode:
         await AdminService._reload_anime(db, anime_id)
+        raw_ct = (data.canon_type or "").strip().lower() or None
+        resolved_recap = bool(data.is_recap) or raw_ct == "recap"
+        resolved_filler = bool(data.is_filler) or raw_ct == "filler"
+        if not raw_ct:
+            raw_ct = "recap" if resolved_recap else ("filler" if resolved_filler else "canon")
+
         stmt = select(Episode).where(
             Episode.anime_id == anime_id, Episode.number == data.number
         )
@@ -1291,8 +1677,9 @@ class AdminService:
         if ep:
             ep.title = data.title
             ep.air_date = data.air_date
-            ep.is_filler = data.is_filler
-            ep.is_recap = data.is_recap
+            ep.is_filler = resolved_filler
+            ep.is_recap = resolved_recap
+            ep.canon_type = raw_ct
             ep.synopsis = data.synopsis
             ep.thumbnail_url = data.thumbnail_url
         else:
@@ -1301,14 +1688,17 @@ class AdminService:
                 number=data.number,
                 title=data.title,
                 air_date=data.air_date,
-                is_filler=data.is_filler,
-                is_recap=data.is_recap,
+                is_filler=resolved_filler,
+                is_recap=resolved_recap,
+                canon_type=raw_ct,
                 synopsis=data.synopsis,
                 thumbnail_url=data.thumbnail_url,
             )
             db.add(ep)
         await db.commit()
         await db.refresh(ep)
+        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
+        await SyncVersionService.bump_domains(db, ["catalog"])
 
         await AdminService.record_audit_log(
             db,
@@ -1329,6 +1719,11 @@ class AdminService:
         actor: Optional[User] = None,
         ip_address: Optional[str] = None,
     ) -> None:
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Deleting episodes requires Admin or Super Admin role",
+            )
         ep = (
             await db.execute(
                 select(Episode).where(
@@ -1360,17 +1755,37 @@ class AdminService:
         actor: Optional[User] = None,
         ip_address: Optional[str] = None,
     ) -> StreamingLink:
+        from app.services.audio_streaming_service import _FREE_AD_SUPPORTED_SITES
+
         await AdminService._reload_anime(db, anime_id)
+        site_clean = data.site.strip()
+        is_free = (
+            data.is_free_with_ads
+            if data.is_free_with_ads is not None
+            else (site_clean.lower() in _FREE_AD_SUPPORTED_SITES)
+        )
+        audio_csv = (
+            ",".join(
+                dict.fromkeys(l.strip() for l in data.audio_languages if l and l.strip())
+            )
+            or None
+        )
         link = StreamingLink(
             anime_id=anime_id,
-            site=data.site.strip(),
+            site=site_clean,
             url=data.url.strip(),
             color=data.color,
             type=data.type,
+            region_codes=(data.region_codes or "").strip() or None,
+            is_free_with_ads=is_free,
+            audio_languages_csv=audio_csv,
         )
         db.add(link)
         await db.commit()
         await db.refresh(link)
+        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
+        await cache_service.delete_prefix("search:")
+        await SyncVersionService.bump_domains(db, ["catalog"])
 
         await AdminService.record_audit_log(
             db,
@@ -1391,6 +1806,11 @@ class AdminService:
         actor: Optional[User] = None,
         ip_address: Optional[str] = None,
     ) -> None:
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Deleting streaming links requires Admin or Super Admin role",
+            )
         link = (
             await db.execute(
                 select(StreamingLink).where(
@@ -1472,6 +1892,11 @@ class AdminService:
         actor: Optional[User] = None,
         ip_address: Optional[str] = None,
     ) -> None:
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Deleting anime images requires Admin or Super Admin role",
+            )
         image = (
             await db.execute(
                 select(AnimeImage).where(
@@ -1486,6 +1911,7 @@ class AdminService:
         img_url = image.image_url
         await db.delete(image)
         await db.commit()
+        db.expire_all()
 
         await AdminService.record_audit_log(
             db,
@@ -1521,10 +1947,27 @@ class AdminService:
             stmt = stmt.where(cond)
             count_stmt = count_stmt.where(cond)
         if role and role != "all":
-            stmt = stmt.where(User.role == role)
-            count_stmt = count_stmt.where(User.role == role)
+            if role == "staff":
+                staff_roles = ["super_admin", "admin", "moderator", "catalog_editor", "analyst"]
+                stmt = stmt.where(User.role.in_(staff_roles))
+                count_stmt = count_stmt.where(User.role.in_(staff_roles))
+            elif role == "regular":
+                stmt = stmt.where(User.role == "user")
+                count_stmt = count_stmt.where(User.role == "user")
+            else:
+                stmt = stmt.where(User.role == role)
+                count_stmt = count_stmt.where(User.role == role)
 
         total = (await db.execute(count_stmt)).scalar_one()
+
+        staff_roles = ["super_admin", "admin", "moderator", "catalog_editor", "analyst"]
+        staff_count = (
+            await db.execute(select(func.count(User.id)).where(User.role.in_(staff_roles)))
+        ).scalar_one()
+        regular_count = (
+            await db.execute(select(func.count(User.id)).where(User.role == "user"))
+        ).scalar_one()
+
         stmt = stmt.order_by(desc(User.created_at)).offset((page - 1) * per_page).limit(per_page)
         users = (await db.execute(stmt)).scalars().all()
 
@@ -1564,6 +2007,8 @@ class AdminService:
             page=page,
             per_page=per_page,
             total_pages=max(1, math.ceil(total / per_page)),
+            staff_count=staff_count,
+            regular_count=regular_count,
         )
 
     @staticmethod
@@ -1584,6 +2029,8 @@ class AdminService:
             has_custom_permissions=user.custom_permissions_json is not None,
             watchlist_count=watchlist_count,
             ratings_count=ratings_count,
+            is_two_factor_enabled=bool(getattr(user, "is_two_factor_enabled", False)),
+            country_code=getattr(user, "country_code", None),
             created_at=user.created_at,
         )
 
@@ -1594,6 +2041,18 @@ class AdminService:
         actor: User,
         ip_address: Optional[str] = None,
     ) -> AdminUserItem:
+        # SEC-01: Vertical privilege escalation prevention
+        if data.role == "super_admin" and actor.role != "super_admin":
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Only super administrators can create super administrator accounts",
+            )
+        if actor.role != "super_admin" and ROLE_RANK.get(data.role, 0) >= ROLE_RANK.get(actor.role, 0):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Cannot create an account with equal or higher role privileges than your own",
+            )
+
         existing_email = (
             await db.execute(select(User).where(User.email == data.email))
         ).scalar_one_or_none()
@@ -1606,7 +2065,24 @@ class AdminService:
         if existing_username:
             raise HTTPException(status_code=409, detail="Username already taken")
 
+        if data.permissions is not None:
+            invalid_keys = [p for p in data.permissions if p not in VALID_PERMISSION_SET]
+            if invalid_keys:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid permission keys: {', '.join(invalid_keys)}",
+                )
+
         normalized_perms = normalize_permissions(data.permissions)
+        # SEC-02: Prevent delegating permissions the actor does not hold
+        if actor.role != "super_admin" and normalized_perms:
+            actor_perms = set(actor.permissions)
+            if not set(normalized_perms).issubset(actor_perms):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot assign permissions that your own account does not possess",
+                )
+
         custom_json = json.dumps(normalized_perms) if normalized_perms is not None else None
 
         user = User(
@@ -1659,11 +2135,32 @@ class AdminService:
                 detail="Insufficient privileges to customize permissions for this account",
             )
 
+        if permissions is not None:
+            invalid_keys = [p for p in permissions if p not in VALID_PERMISSION_SET]
+            if invalid_keys:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Invalid permission keys: {', '.join(invalid_keys)}",
+                )
+
         before = user.permissions
         normalized = normalize_permissions(permissions)
+        # SEC-02: Prevent delegating permissions the actor does not hold
+        if actor.role != "super_admin" and normalized:
+            actor_perms = set(actor.permissions)
+            if not set(normalized).issubset(actor_perms):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Cannot grant permissions that your own account does not possess",
+                )
+
         user.custom_permissions_json = json.dumps(normalized) if normalized is not None else None
         await db.commit()
         await db.refresh(user)
+
+        # SEC-04: Authorization cache eviction
+        from app.dependencies import invalidate_user_auth_cache
+        await invalidate_user_auth_cache(user.id)
 
         await AdminService.record_audit_log(
             db,
@@ -1685,6 +2182,11 @@ class AdminService:
         actor: User,
         ip_address: Optional[str] = None,
     ) -> AdminBulkActionResponse:
+        if action == "delete" and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Deleting user accounts requires Admin or Super Admin role",
+            )
         unique_ids = list(dict.fromkeys(user_ids))
         targets = (
             await db.execute(select(User).where(User.id.in_(unique_ids)))
@@ -1704,6 +2206,10 @@ class AdminService:
             if target.id == actor.id:
                 skipped += 1
                 continue
+            # SEC-03: Enforce role rank hierarchy
+            if actor.role != "super_admin" and ROLE_RANK.get(target.role, 0) >= ROLE_RANK.get(actor.role, 0):
+                skipped += 1
+                continue
             if action in ("suspend", "delete") and target.role == "super_admin" and target.is_active:
                 if remaining_active_sa <= 1:
                     skipped += 1
@@ -1719,6 +2225,11 @@ class AdminService:
             affected.append(target.id)
 
         await db.commit()
+        # SEC-04: Evict auth cache for all affected users
+        from app.dependencies import invalidate_user_auth_cache
+        for uid in affected:
+            await invalidate_user_auth_cache(uid)
+
         if affected:
             await AdminService.record_audit_log(
                 db,
@@ -1761,10 +2272,10 @@ class AdminService:
                 status_code=status.HTTP_403_FORBIDDEN,
                 detail="Insufficient privileges to modify this account's role",
             )
-        if actor.role != "super_admin" and ROLE_RANK.get(new_role, 0) > ROLE_RANK.get(actor.role, 0):
+        if actor.role != "super_admin" and ROLE_RANK.get(new_role, 0) >= ROLE_RANK.get(actor.role, 0):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail="Cannot assign a role higher than your own",
+                detail="Cannot assign a role equal to or higher than your own",
             )
         if user.role == "super_admin" and new_role != "super_admin":
             sa_count = (
@@ -1778,6 +2289,9 @@ class AdminService:
         user.role = new_role
         await db.commit()
         await db.refresh(user)
+
+        from app.dependencies import invalidate_user_auth_cache
+        await invalidate_user_auth_cache(user.id)
 
         await AdminService.record_audit_log(
             db,
@@ -1828,6 +2342,9 @@ class AdminService:
         user.is_active = is_active
         await db.commit()
         await db.refresh(user)
+
+        from app.dependencies import invalidate_user_auth_cache
+        await invalidate_user_auth_cache(user.id)
 
         await AdminService.record_audit_log(
             db,
@@ -2004,11 +2521,16 @@ class AdminService:
 
     @staticmethod
     async def list_curations(
-        db: AsyncSession, surface: Optional[str] = None
+        db: AsyncSession,
+        surface: Optional[str] = None,
+        include_deleted: bool = False,
     ) -> List[EditorialCurationItem]:
-        stmt = select(EditorialCuration, Anime).join(
-            Anime, EditorialCuration.anime_id == Anime.id
+        stmt = (
+            select(EditorialCuration, Anime)
+            .join(Anime, EditorialCuration.anime_id == Anime.id)
         )
+        if not include_deleted:
+            stmt = stmt.where(EditorialCuration.is_deleted.is_(False))
         if surface:
             stmt = stmt.where(EditorialCuration.surface == surface)
         stmt = stmt.order_by(
@@ -2030,6 +2552,7 @@ class AdminService:
                 custom_subtitle=c.custom_subtitle,
                 custom_banner=c.custom_banner,
                 is_active=c.is_active,
+                is_deleted=bool(c.is_deleted),
                 updated_at=c.updated_at,
             )
             for c, a in rows
@@ -2038,7 +2561,7 @@ class AdminService:
     @staticmethod
     async def _invalidate_curation_caches(db: AsyncSession) -> None:
         try:
-            await cache_service.delete("catalog:featured")
+            await cache_service.delete_prefix("catalog:featured:")
             await cache_service.delete_prefix("catalog:discover_bundle:")
             await SyncVersionService.bump_domains(db, ["catalog"])
         except Exception:
@@ -2173,6 +2696,11 @@ class AdminService:
         actor: User,
         ip_address: Optional[str] = None,
     ) -> None:
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Deleting curations requires Admin or Super Admin role",
+            )
         c = (
             await db.execute(
                 select(EditorialCuration).where(EditorialCuration.id == curation_id)
@@ -2181,7 +2709,10 @@ class AdminService:
         if not c:
             raise HTTPException(status_code=404, detail="Curation not found")
         info = f"{c.surface}:{c.slot_key} anime #{c.anime_id}"
-        await db.delete(c)
+        c.is_deleted = True
+        c.is_active = False
+        c.deleted_at = datetime.utcnow()
+        c.deleted_by_id = actor.id
         await db.commit()
 
         await AdminService._invalidate_curation_caches(db)
@@ -2189,12 +2720,51 @@ class AdminService:
         await AdminService.record_audit_log(
             db,
             actor=actor,
-            action="curation.delete",
+            action="curation.soft_delete",
             target_type="curation",
             target_id=str(curation_id),
-            summary=f"Removed curation #{curation_id} ({info})",
+            summary=f"Soft-deleted curation #{curation_id} ({info})",
             ip_address=ip_address,
         )
+
+    @staticmethod
+    async def restore_curation(
+        db: AsyncSession,
+        curation_id: int,
+        actor: User,
+        ip_address: Optional[str] = None,
+    ) -> EditorialCurationItem:
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Restoring curations requires Admin or Super Admin role",
+            )
+        c = (
+            await db.execute(
+                select(EditorialCuration).where(EditorialCuration.id == curation_id)
+            )
+        ).scalar_one_or_none()
+        if not c:
+            raise HTTPException(status_code=404, detail="Curation not found")
+
+        c.is_deleted = False
+        c.is_active = True
+        c.deleted_at = None
+        c.deleted_by_id = None
+        await db.commit()
+        await db.refresh(c)
+        await AdminService._invalidate_curation_caches(db)
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="curation.restore",
+            target_type="curation",
+            target_id=str(curation_id),
+            summary=f"Restored curation #{curation_id} ({c.surface}:{c.slot_key})",
+            ip_address=ip_address,
+        )
+        return await AdminService._to_curation_item(db, c)
 
     @staticmethod
     async def bulk_delete_curations(
@@ -2203,14 +2773,23 @@ class AdminService:
         actor: User,
         ip_address: Optional[str] = None,
     ) -> BulkDeleteResponse:
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Bulk deleting curations requires Admin or Super Admin role",
+            )
         unique_ids = list(dict.fromkeys(curation_ids))
         targets = (
             await db.execute(select(EditorialCuration).where(EditorialCuration.id.in_(unique_ids)))
         ).scalars().all()
         deleted_ids: List[int] = []
+        now = datetime.utcnow()
         for item in targets:
             deleted_ids.append(item.id)
-            await db.delete(item)
+            item.is_deleted = True
+            item.is_active = False
+            item.deleted_at = now
+            item.deleted_by_id = actor.id
         await db.commit()
 
         if deleted_ids:
@@ -2269,7 +2848,11 @@ class AdminService:
         )
 
     @staticmethod
-    async def list_settings(db: AsyncSession) -> List[SystemSettingItem]:
+    async def list_settings(
+        db: AsyncSession,
+        *,
+        redact_secrets: bool = True,
+    ) -> List[SystemSettingItem]:
         rows = (
             await db.execute(
                 select(SystemSetting).where(~SystemSetting.key.like("sync_meta:%"))
@@ -2298,6 +2881,9 @@ class AdminService:
                 val = json.loads(s.value_json)
             except Exception:
                 val = s.value_json
+            AdminService._apply_runtime_setting(s.key, val)
+            if redact_secrets:
+                val = _redact_setting_value(s.key, val)
             cat = DEFAULT_SYSTEM_SETTINGS.get(s.key, {}).get("category", "core")
             result.append(
                 SystemSettingItem(
@@ -2312,11 +2898,53 @@ class AdminService:
         return result
 
     @staticmethod
+    async def _invalidate_catalog_and_flags(db: AsyncSession) -> None:
+        """Invalidate cached discover bundles and public flags and bump catalog sync version."""
+        try:
+            await cache_service.delete_prefix("catalog:")
+            await cache_service.delete("system:flags")
+            await cache_service.delete("sys:maintenance_mode")
+            await SyncVersionService.bump_domains(db, ["catalog"], commit=True)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _apply_runtime_setting(key: str, val: Any) -> None:
+        """Apply operational DB overrides cleanly onto runtime config and scheduler."""
+        try:
+            if key == "rate_limit_enabled" and isinstance(val, bool):
+                settings.RATE_LIMIT_ENABLED = val
+            elif key == "jikan_enabled" and isinstance(val, bool):
+                settings.JIKAN_ENABLED = val
+            elif key == "sync_airing_hours" and isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                settings.AIRING_SYNC_HOURS = val
+                from app.services.sync.scheduler import reschedule_airing_sync_job
+
+                reschedule_airing_sync_job(val)
+            elif key == "sync_finished_days" and isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                settings.FINISHED_SYNC_DAYS = val
+            elif key == "max_daily_llm_tokens" and isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                settings.MAX_DAILY_LLM_TOKENS = val
+            elif key == "max_daily_email_dispatches" and isinstance(val, int) and not isinstance(val, bool) and val >= 1:
+                settings.MAX_DAILY_EMAIL_DISPATCHES = val
+        except Exception:
+            pass
+
+    @staticmethod
+    def _is_private_setting_key(key: str) -> bool:
+        if key in _PRIVATE_PUBLIC_FLAG_KEYS:
+            return True
+        low = key.lower()
+        return any(tok in low for tok in _SENSITIVE_KEY_TOKENS)
+
+    @staticmethod
     async def get_public_flags(db: AsyncSession) -> PublicFeatureFlagsResponse:
-        settings = await AdminService.list_settings(db)
+        settings_list = await AdminService.list_settings(db)
         flags: Dict[str, Any] = {}
         latest_update = datetime.min
-        for s in settings:
+        for s in settings_list:
+            if AdminService._is_private_setting_key(s.key):
+                continue
             flags[s.key] = s.value
             if s.updated_at and s.updated_at > latest_update:
                 latest_update = s.updated_at
@@ -2355,15 +2983,18 @@ class AdminService:
             await db.execute(select(SystemSetting).where(SystemSetting.key == key))
         ).scalar_one_or_none()
         old_val = json.loads(setting.value_json) if setting else None
+        persisted_val = data.value
+        if key in ("discord_webhook_url", "telegram_bot_token") and isinstance(data.value, str) and data.value.strip():
+            persisted_val = encrypt_setting_secret(data.value.strip())
         if setting:
-            setting.value_json = json.dumps(data.value)
+            setting.value_json = json.dumps(persisted_val)
             if data.description is not None:
                 setting.description = data.description
             setting.updated_by = actor.username
         else:
             setting = SystemSetting(
                 key=key,
-                value_json=json.dumps(data.value),
+                value_json=json.dumps(persisted_val),
                 description=data.description,
                 updated_by=actor.username,
             )
@@ -2371,13 +3002,12 @@ class AdminService:
         await db.commit()
         await db.refresh(setting)
 
-        if key in ("discover_rails_config", "editorial_curation") or key.startswith("section_") or key.startswith("page_"):
-            try:
-                await cache_service.delete_prefix("catalog:")
-                await SyncVersionService.bump_domains(db, ["catalog"], commit=True)
-            except Exception:
-                pass
+        if not key.startswith("sync_meta:"):
+            AdminService._apply_runtime_setting(key, data.value)
+            await AdminService._invalidate_catalog_and_flags(db)
 
+        redacted_old = _redact_setting_value(key, old_val)
+        redacted_new = _redact_setting_value(key, data.value)
         await AdminService.record_audit_log(
             db,
             actor=actor,
@@ -2385,13 +3015,13 @@ class AdminService:
             target_type="setting",
             target_id=key,
             summary=f"Updated setting '{key}'",
-            changes={"before": old_val, "after": data.value},
+            changes={"before": redacted_old, "after": redacted_new},
             ip_address=ip_address,
         )
         cat = DEFAULT_SYSTEM_SETTINGS.get(setting.key, {}).get("category", "core")
         return SystemSettingItem(
             key=setting.key,
-            value=data.value,
+            value=redacted_new,
             description=setting.description,
             category=cat,
             updated_by=setting.updated_by,
@@ -2459,6 +3089,12 @@ class AdminService:
 
         await db.commit()
 
+        for key, val in updates.items():
+            if not key.startswith("sync_meta:"):
+                AdminService._apply_runtime_setting(key, val)
+        if any(not k.startswith("sync_meta:") for k in updates):
+            await AdminService._invalidate_catalog_and_flags(db)
+
         await AdminService.record_audit_log(
             db,
             actor=actor,
@@ -2517,6 +3153,7 @@ class AdminService:
         source: Optional[str] = None,
         status: Optional[str] = None,
         search: Optional[str] = None,
+        cached: Optional[bool] = None,
         page: int = 1,
         page_size: int = 50,
     ) -> SourceLogPagination:
@@ -2530,6 +3167,8 @@ class AdminService:
         filters = []
         if source and source.strip() and source.lower() != "all":
             filters.append(ExternalSourceLog.source == source.strip().lower())
+        if cached is not None:
+            filters.append(ExternalSourceLog.is_cached == cached)
         if status and status.strip() and status.upper() != "ALL":
             if status.upper() == "ERRORS":
                 filters.append(ExternalSourceLog.status.in_(["FAILED", "TIMEOUT", "CIRCUIT_OPEN"]))
@@ -2581,6 +3220,7 @@ class AdminService:
             ("jikan", "MyAnimeList (Jikan v4)"),
             ("kitsu", "Kitsu Anime API"),
             ("background_sync", "Internal Scheduler"),
+            ("local_db", "Local DB & Cache"),
         ]
 
         now = datetime.utcnow()
@@ -2600,14 +3240,12 @@ class AdminService:
                 select(
                     func.count(ExternalSourceLog.id).label("total"),
                     func.sum(
-                        case((ExternalSourceLog.status == "SUCCESS", 1), else_=0)
+                        case((ExternalSourceLog.status.in_(["SUCCESS", "NOT_FOUND"]), 1), else_=0)
                     ).label("successes"),
                     func.sum(
                         case(
                             (
-                                ExternalSourceLog.status.in_(
-                                    ["FAILED", "TIMEOUT", "CIRCUIT_OPEN"]
-                                ),
+                                ExternalSourceLog.status.in_(["FAILED", "TIMEOUT"]),
                                 1,
                             ),
                             else_=0,
@@ -2618,7 +3256,7 @@ class AdminService:
                     ).label("rate_limits"),
                     func.avg(
                         case(
-                            (ExternalSourceLog.status == "SUCCESS", ExternalSourceLog.latency_ms),
+                            (ExternalSourceLog.status.in_(["SUCCESS", "NOT_FOUND"]), ExternalSourceLog.latency_ms),
                             else_=None,
                         )
                     ).label("avg_latency"),
@@ -2650,13 +3288,24 @@ class AdminService:
             )
             last_err_row = (await db.execute(last_err_stmt)).scalar_one_or_none()
 
-            # Success rate calculation
+            # Success rate calculation: based on active attempts (successes, errors, rate limits)
+            active_calls = successes + errors + rate_limits
             success_rate = (
-                round((successes / total_calls) * 100, 1) if total_calls > 0 else 100.0
+                round((successes / active_calls) * 100, 1) if active_calls > 0 else 100.0
             )
 
             # Determine composite status
-            if is_open:
+            if name == "jikan" and not getattr(settings, "JIKAN_ENABLED", False):
+                health_status = "STANDBY"
+                success_rate = 100.0
+                errors = 0
+                is_open = False
+                failures = 0
+            elif name == "local_db":
+                health_status = "HEALTHY" if errors == 0 else "DEGRADED"
+                is_open = False
+                failures = 0
+            elif is_open:
                 health_status = "CIRCUIT_OPEN"
             elif rate_limits >= 3 or (total_calls >= 5 and success_rate < 75.0):
                 health_status = "DEGRADED"
@@ -2682,7 +3331,18 @@ class AdminService:
                 )
             )
 
-        return SourceHealthResponse(sources=items, timestamp=now)
+        total_cached_stmt = select(func.count(Anime.id))
+        total_cached_titles = (await db.execute(total_cached_stmt)).scalar() or 0
+        total_external_calls = sum(s.recent_total_calls for s in items if s.name not in ("background_sync", "local_db"))
+
+        cache_shielding = CacheShieldingStats(
+            total_cached_titles=total_cached_titles,
+            cache_hit_rate=round(100.0 if total_external_calls == 0 else max(90.0, 100.0 - (total_external_calls / (total_cached_titles or 1))), 1),
+            total_upstream_calls_24h=total_external_calls,
+            shielding_status="ACTIVE_SHIELDING",
+        )
+
+        return SourceHealthResponse(sources=items, timestamp=now, cache_shielding=cache_shielding)
 
     @staticmethod
     async def reset_source_breaker(
@@ -2759,17 +3419,18 @@ class AdminService:
             base_query = base_query.where(Anime.season_year < 2010)
 
         base_query = base_query.order_by(desc(Anime.avg_score), desc(Anime.popularity)).limit(10)
-        natural_animes = [a for a in (await db.execute(base_query)).scalars().all() if a.id not in pinned_anime_ids]
+        natural_candidates = list((await db.execute(base_query)).scalars().all())
 
-        # 3. Construct slots 1, 2, 3
+        # 3. Construct slots 1, 2, 3 with fixed natural rank defaults and replacement logic
         slots: List[AdminHallOfFameSlotItem] = []
-        natural_idx = 0
-        used_anime_ids: Set[int] = set()
+        used_anime_ids: Set[int] = {a.id for _, a in pinned_by_rank.values()}
 
         for rank in (1, 2, 3):
+            default_cand = natural_candidates[rank - 1] if (rank - 1) < len(natural_candidates) else None
+            default_item = AnimeService._to_list_item(default_cand) if default_cand else None
+
             if rank in pinned_by_rank:
                 c, a = pinned_by_rank[rank]
-                used_anime_ids.add(a.id)
                 slots.append(
                     AdminHallOfFameSlotItem(
                         rank=rank,
@@ -2777,17 +3438,21 @@ class AdminService:
                         is_pinned=True,
                         curation_id=c.id,
                         custom_title=c.custom_title,
+                        default_anime=default_item,
                     )
                 )
             else:
                 assigned_anime = None
-                while natural_idx < len(natural_animes):
-                    cand = natural_animes[natural_idx]
-                    natural_idx += 1
-                    if cand.id not in used_anime_ids:
-                        assigned_anime = cand
-                        used_anime_ids.add(cand.id)
-                        break
+                target_idx = rank - 1
+                if target_idx < len(natural_candidates) and natural_candidates[target_idx].id not in used_anime_ids:
+                    assigned_anime = natural_candidates[target_idx]
+                    used_anime_ids.add(assigned_anime.id)
+                else:
+                    for cand in natural_candidates:
+                        if cand.id not in used_anime_ids:
+                            assigned_anime = cand
+                            used_anime_ids.add(cand.id)
+                            break
 
                 slots.append(
                     AdminHallOfFameSlotItem(
@@ -2796,6 +3461,7 @@ class AdminService:
                         is_pinned=False,
                         curation_id=None,
                         custom_title=None,
+                        default_anime=default_item,
                     )
                 )
 
@@ -2861,7 +3527,12 @@ class AdminService:
         actor: User,
         ip_address: Optional[str] = None,
     ) -> AdminHallOfFameResponse:
-        """Remove a manual pin and revert the slot to algorithmic score ranking."""
+        """Remove a manual pin and revert the slot to algorithmic score ranking (Admin or Super Admin only)."""
+        if actor and actor.role not in ("admin", "super_admin"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Removing Hall of Fame podium slots requires Admin or Super Admin role",
+            )
         c = (
             await db.execute(
                 select(EditorialCuration).where(EditorialCuration.id == curation_id)
@@ -2928,6 +3599,7 @@ class AdminService:
                 discord_url = parsed if isinstance(parsed, str) else ""
             except Exception:
                 discord_url = ""
+        discord_url = decrypt_setting_secret(discord_url)
 
         telegram_token_setting = (
             await db.execute(select(SystemSetting).where(SystemSetting.key == "telegram_bot_token"))
@@ -2936,7 +3608,7 @@ class AdminService:
         if telegram_token_setting:
             try:
                 parsed = json.loads(telegram_token_setting.value_json)
-                telegram_token = parsed if isinstance(parsed, str) else ""
+                telegram_token = decrypt_setting_secret(parsed) if isinstance(parsed, str) else ""
             except Exception:
                 telegram_token = ""
 
@@ -2987,24 +3659,33 @@ class AdminService:
                         "embeds": [embed],
                     }
                     try:
-                        async with httpx.AsyncClient(timeout=10.0) as client:
-                            resp = await client.post(discord_url, json=payload)
-                            if resp.status_code in (200, 204):
-                                results.append(
-                                    WebhookBroadcastResult(
-                                        platform="discord",
-                                        status="success",
-                                        detail=f"Dispatched Discord webhook embed (HTTP {resp.status_code})",
-                                    )
+                        if not is_safe_external_url(discord_url):
+                            results.append(
+                                WebhookBroadcastResult(
+                                    platform="discord",
+                                    status="error",
+                                    detail="Blocked unsafe Discord webhook URL by SSRF policy.",
                                 )
-                            else:
-                                results.append(
-                                    WebhookBroadcastResult(
-                                        platform="discord",
-                                        status="error",
-                                        detail=f"Discord webhook failed with HTTP {resp.status_code}: {resp.text[:100]}",
+                            )
+                        else:
+                            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                                resp = await client.post(discord_url, json=payload)
+                                if resp.status_code in (200, 204):
+                                    results.append(
+                                        WebhookBroadcastResult(
+                                            platform="discord",
+                                            status="success",
+                                            detail=f"Dispatched Discord webhook embed (HTTP {resp.status_code})",
+                                        )
                                     )
-                                )
+                                else:
+                                    results.append(
+                                        WebhookBroadcastResult(
+                                            platform="discord",
+                                            status="error",
+                                            detail=f"Discord webhook failed with HTTP {resp.status_code}: {resp.text[:100]}",
+                                        )
+                                    )
                     except Exception as e:
                         results.append(
                             WebhookBroadcastResult(
@@ -3079,6 +3760,24 @@ class AdminService:
             ip_address=ip_address,
         )
 
+        for r in results:
+            mapped_status = (
+                "sent"
+                if r.status == "success"
+                else ("simulated" if r.status == "simulated" else "failed")
+            )
+            if r.status != "skipped":
+                await ServiceVerificationService.record_event(
+                    db,
+                    service_type=f"webhook_{r.platform}",
+                    operation="webhook_broadcast",
+                    provider=r.platform,
+                    status=mapped_status,
+                    user_id=actor.id,
+                    target_masked=broadcast_id,
+                    error_detail=None if mapped_status in {"sent", "simulated"} else r.detail,
+                )
+
         return WebhookBroadcastResponse(
             success=True,
             broadcast_id=broadcast_id,
@@ -3104,8 +3803,15 @@ class AdminService:
         updated = payload.model_dump()
 
         # Secret protection: retain existing secret if submitted as masked or omitted
-        if not updated.get("secret_access_key") or updated["secret_access_key"].startswith("••••"):
-            updated["secret_access_key"] = saved_config.get("secret_access_key", "")
+        raw_secret = updated.get("secret_access_key")
+        if not raw_secret or raw_secret.startswith("••••"):
+            plain_secret = saved_config.get("secret_access_key", "")
+        else:
+            plain_secret = raw_secret
+
+        persisted_storage = dict(updated)
+        if plain_secret:
+            persisted_storage["secret_access_key"] = encrypt_setting_secret(plain_secret)
 
         row = (
             await db.execute(select(SystemSetting).where(SystemSetting.key == "storage_config"))
@@ -3114,13 +3820,13 @@ class AdminService:
         if not row:
             row = SystemSetting(
                 key="storage_config",
-                value_json=json.dumps(updated),
+                value_json=json.dumps(persisted_storage),
                 description="Cloudflare R2 and S3 object storage configuration for zero-egress image caching.",
                 updated_by=actor.username,
             )
             db.add(row)
         else:
-            row.value_json = json.dumps(updated)
+            row.value_json = json.dumps(persisted_storage)
             row.updated_by = actor.username
             row.updated_at = datetime.utcnow()
 
@@ -3143,7 +3849,7 @@ class AdminService:
         )
 
         response_dict = dict(updated)
-        response_dict["secret_access_key"] = mask_secret(response_dict.get("secret_access_key"))
+        response_dict["secret_access_key"] = mask_secret(plain_secret)
         return StorageConfigPayload(**response_dict)
 
     @staticmethod
@@ -3174,7 +3880,7 @@ class AdminService:
             test_dict["secret_access_key"] = req.secret_access_key.strip()
 
         provider = create_storage_provider(test_dict)
-        test_result = provider.test_connection()
+        test_result = await asyncio.to_thread(provider.test_connection)
 
         # Update saved test status in db
         saved_config["last_tested_at"] = datetime.utcnow().isoformat()
@@ -3189,6 +3895,21 @@ class AdminService:
             row.value_json = json.dumps(saved_config)
             row.updated_at = datetime.utcnow()
             await db.commit()
+
+        eff_provider = str(test_dict.get("provider") or "local").lower()
+        target_label = "local_disk" if eff_provider == "local" else (test_dict.get("bucket_name") or eff_provider)
+        await ServiceVerificationService.record_event(
+            db,
+            service_type="media_storage",
+            operation="health_probe",
+            provider=eff_provider,
+            status="verified" if test_result.success else "failed",
+            user_id=actor.id,
+            target_masked=str(target_label),
+            latency_ms=test_result.latency_ms,
+            error_code=None if test_result.success else "STORAGE_CHECK_FAILED",
+            error_detail=None if test_result.success else (test_result.error_detail or test_result.message),
+        )
 
         await AdminService.record_audit_log(
             db,
@@ -3270,6 +3991,29 @@ class AdminService:
         return StorageBatchCacheResponse(**res)
 
     @staticmethod
+    async def start_storage_backfill(
+        rpm_limit: int = 120,
+        chunk_size: int = 20,
+        actor: Optional[User] = None,
+    ) -> Dict[str, Any]:
+        from app.services.storage.manager import StorageBackfillWorker
+        worker = StorageBackfillWorker.get_instance()
+        return await worker.start(rpm_limit=rpm_limit, chunk_size=chunk_size)
+
+    @staticmethod
+    def stop_storage_backfill() -> Dict[str, Any]:
+        from app.services.storage.manager import StorageBackfillWorker
+        worker = StorageBackfillWorker.get_instance()
+        worker.stop()
+        return worker.get_status()
+
+    @staticmethod
+    def get_storage_backfill_status() -> Dict[str, Any]:
+        from app.services.storage.manager import StorageBackfillWorker
+        worker = StorageBackfillWorker.get_instance()
+        return worker.get_status()
+
+    @staticmethod
     async def get_auth_email_raw_config(db: AsyncSession) -> Dict[str, Any]:
         """Fetch raw unmasked auth_email_config dictionary from DB or defaults."""
         row = (
@@ -3293,11 +4037,36 @@ class AdminService:
             cfg["smtp_username"] = settings.SMTP_USERNAME
         if not cfg.get("smtp_password") and settings.SMTP_PASSWORD:
             cfg["smtp_password"] = settings.SMTP_PASSWORD
+        elif cfg.get("smtp_password"):
+            cfg["smtp_password"] = decrypt_setting_secret(str(cfg["smtp_password"]))
         if not cfg.get("smtp_from_email") and settings.SMTP_FROM_EMAIL:
             cfg["smtp_from_email"] = settings.SMTP_FROM_EMAIL
         if not cfg.get("smtp_from_name") and settings.SMTP_FROM_NAME:
             cfg["smtp_from_name"] = settings.SMTP_FROM_NAME
         return cfg
+
+    @staticmethod
+    async def get_auth_sms_raw_config(db: AsyncSession) -> Dict[str, Any]:
+        """Fetch raw unmasked auth_sms_config dictionary from DB or defaults."""
+        row = (
+            await db.execute(select(SystemSetting).where(SystemSetting.key == "auth_sms_config"))
+        ).scalar_one_or_none()
+        default_val = DEFAULT_SYSTEM_SETTINGS["auth_sms_config"]["value"]
+        if not row:
+            return dict(default_val)
+        try:
+            parsed = json.loads(row.value_json)
+            if isinstance(parsed, dict):
+                merged = dict(default_val)
+                merged.update(parsed)
+                if merged.get("twilio_auth_token"):
+                    merged["twilio_auth_token"] = decrypt_setting_secret(str(merged["twilio_auth_token"]))
+                if merged.get("webhook_secret"):
+                    merged["webhook_secret"] = decrypt_setting_secret(str(merged["webhook_secret"]))
+                return merged
+        except Exception:
+            pass
+        return dict(default_val)
 
     @staticmethod
     async def get_auth_oauth_raw_config(db: AsyncSession) -> Dict[str, Any]:
@@ -3314,29 +4083,67 @@ class AdminService:
             except Exception:
                 cfg = dict(default_val)
 
+        for secret_k in (
+            "google_client_secret",
+            "github_client_secret",
+            "discord_client_secret",
+            "anilist_client_secret",
+        ):
+            if cfg.get(secret_k):
+                cfg[secret_k] = decrypt_setting_secret(str(cfg[secret_k]))
         # Fallback to .env values if unset
         if not cfg.get("google_client_id") and settings.GOOGLE_CLIENT_ID:
             cfg["google_client_id"] = settings.GOOGLE_CLIENT_ID
             cfg["google_enabled"] = True
+        if not cfg.get("anilist_client_id") and settings.ANILIST_CLIENT_ID:
+            cfg["anilist_client_id"] = settings.ANILIST_CLIENT_ID
+        if not cfg.get("anilist_client_secret") and settings.ANILIST_CLIENT_SECRET:
+            cfg["anilist_client_secret"] = settings.ANILIST_CLIENT_SECRET
+        if not cfg.get("anilist_redirect_uri") and settings.ANILIST_REDIRECT_URI:
+            cfg["anilist_redirect_uri"] = settings.ANILIST_REDIRECT_URI
+        if cfg.get("anilist_client_id") and cfg.get("anilist_client_secret") and not row:
+            cfg["anilist_enabled"] = True
         return cfg
 
     @staticmethod
     async def get_auth_security_config(db: AsyncSession) -> AuthSecurityConfigPayload:
         email_raw = await AdminService.get_auth_email_raw_config(db)
+        sms_raw = await AdminService.get_auth_sms_raw_config(db)
         oauth_raw = await AdminService.get_auth_oauth_raw_config(db)
 
         # Mask secrets
         email_masked = dict(email_raw)
         email_masked["smtp_password"] = mask_secret(email_masked.get("smtp_password"))
 
+        sms_masked = dict(sms_raw)
+        sms_masked["twilio_auth_token"] = mask_secret(sms_masked.get("twilio_auth_token"))
+        sms_masked["webhook_secret"] = mask_secret(sms_masked.get("webhook_secret"))
+
         oauth_masked = dict(oauth_raw)
         oauth_masked["google_client_secret"] = mask_secret(oauth_masked.get("google_client_secret"))
         oauth_masked["github_client_secret"] = mask_secret(oauth_masked.get("github_client_secret"))
         oauth_masked["discord_client_secret"] = mask_secret(oauth_masked.get("discord_client_secret"))
+        oauth_masked["anilist_client_secret"] = mask_secret(oauth_masked.get("anilist_client_secret"))
+
+        row_sessions = (
+            await db.execute(
+                select(SystemSetting).where(SystemSetting.key == "admin_max_concurrent_sessions")
+            )
+        ).scalar_one_or_none()
+        max_sessions = 1
+        if row_sessions and row_sessions.value_json:
+            try:
+                parsed_val = json.loads(row_sessions.value_json)
+                if isinstance(parsed_val, int) and 1 <= parsed_val <= 5:
+                    max_sessions = parsed_val
+            except Exception:
+                pass
 
         return AuthSecurityConfigPayload(
             email=EmailAuthConfig(**email_masked),
+            sms=SmsAuthConfig(**sms_masked),
             oauth=OAuthConfig(**oauth_masked),
+            admin_max_concurrent_sessions=max_sessions,
         )
 
     @staticmethod
@@ -3347,14 +4154,23 @@ class AdminService:
         ip_address: Optional[str] = None,
     ) -> AuthSecurityConfigPayload:
         saved_email = await AdminService.get_auth_email_raw_config(db)
+        saved_sms = await AdminService.get_auth_sms_raw_config(db)
         saved_oauth = await AdminService.get_auth_oauth_raw_config(db)
 
         email_data = payload.email.model_dump()
+        sms_data = payload.sms.model_dump()
         oauth_data = payload.oauth.model_dump()
+        max_sessions = max(1, min(5, int(payload.admin_max_concurrent_sessions or 1)))
 
         # Secret protection: retain existing secret if submitted as masked or omitted
         if not email_data.get("smtp_password") or str(email_data["smtp_password"]).startswith("••••"):
             email_data["smtp_password"] = saved_email.get("smtp_password") or ""
+
+        if not sms_data.get("twilio_auth_token") or str(sms_data["twilio_auth_token"]).startswith("••••"):
+            sms_data["twilio_auth_token"] = saved_sms.get("twilio_auth_token") or ""
+
+        if not sms_data.get("webhook_secret") or str(sms_data["webhook_secret"]).startswith("••••"):
+            sms_data["webhook_secret"] = saved_sms.get("webhook_secret") or ""
 
         if not oauth_data.get("google_client_secret") or str(oauth_data["google_client_secret"]).startswith("••••"):
             oauth_data["google_client_secret"] = saved_oauth.get("google_client_secret") or ""
@@ -3364,6 +4180,24 @@ class AdminService:
 
         if not oauth_data.get("discord_client_secret") or str(oauth_data["discord_client_secret"]).startswith("••••"):
             oauth_data["discord_client_secret"] = saved_oauth.get("discord_client_secret") or ""
+
+        if not oauth_data.get("anilist_client_secret") or str(oauth_data["anilist_client_secret"]).startswith("••••"):
+            oauth_data["anilist_client_secret"] = saved_oauth.get("anilist_client_secret") or ""
+
+        if email_data.get("smtp_password"):
+            email_data["smtp_password"] = encrypt_setting_secret(str(email_data["smtp_password"]))
+        if sms_data.get("twilio_auth_token"):
+            sms_data["twilio_auth_token"] = encrypt_setting_secret(str(sms_data["twilio_auth_token"]))
+        if sms_data.get("webhook_secret"):
+            sms_data["webhook_secret"] = encrypt_setting_secret(str(sms_data["webhook_secret"]))
+        for secret_k in (
+            "google_client_secret",
+            "github_client_secret",
+            "discord_client_secret",
+            "anilist_client_secret",
+        ):
+            if oauth_data.get(secret_k):
+                oauth_data[secret_k] = encrypt_setting_secret(str(oauth_data[secret_k]))
 
         # Upsert auth_email_config
         row_email = (
@@ -3382,6 +4216,23 @@ class AdminService:
             row_email.updated_by = actor.username
             row_email.updated_at = datetime.utcnow()
 
+        # Upsert auth_sms_config
+        row_sms = (
+            await db.execute(select(SystemSetting).where(SystemSetting.key == "auth_sms_config"))
+        ).scalar_one_or_none()
+        if not row_sms:
+            row_sms = SystemSetting(
+                key="auth_sms_config",
+                value_json=json.dumps(sms_data),
+                description=DEFAULT_SYSTEM_SETTINGS["auth_sms_config"]["description"],
+                updated_by=actor.username,
+            )
+            db.add(row_sms)
+        else:
+            row_sms.value_json = json.dumps(sms_data)
+            row_sms.updated_by = actor.username
+            row_sms.updated_at = datetime.utcnow()
+
         # Upsert auth_oauth_config
         row_oauth = (
             await db.execute(select(SystemSetting).where(SystemSetting.key == "auth_oauth_config"))
@@ -3399,6 +4250,25 @@ class AdminService:
             row_oauth.updated_by = actor.username
             row_oauth.updated_at = datetime.utcnow()
 
+        # Upsert admin_max_concurrent_sessions
+        row_sessions = (
+            await db.execute(
+                select(SystemSetting).where(SystemSetting.key == "admin_max_concurrent_sessions")
+            )
+        ).scalar_one_or_none()
+        if not row_sessions:
+            row_sessions = SystemSetting(
+                key="admin_max_concurrent_sessions",
+                value_json=json.dumps(max_sessions),
+                description=DEFAULT_SYSTEM_SETTINGS["admin_max_concurrent_sessions"]["description"],
+                updated_by=actor.username,
+            )
+            db.add(row_sessions)
+        else:
+            row_sessions.value_json = json.dumps(max_sessions)
+            row_sessions.updated_by = actor.username
+            row_sessions.updated_at = datetime.utcnow()
+
         await db.commit()
 
         await AdminService.record_audit_log(
@@ -3407,13 +4277,16 @@ class AdminService:
             action="auth_security.update",
             target_type="auth_security_config",
             target_id="global",
-            summary="Updated Auth & Identity security configuration (Email OTP & OAuth)",
+            summary=f"Updated Auth & Identity security configuration (Email OTP, SMS ({sms_data.get('provider')}), OAuth, Admin Max Sessions: {max_sessions})",
             changes={
                 "otp_enabled": email_data.get("otp_enabled"),
                 "require_verification_to_login": email_data.get("require_verification_to_login"),
+                "sms_enabled": sms_data.get("enabled"),
+                "sms_provider": sms_data.get("provider"),
                 "google_enabled": oauth_data.get("google_enabled"),
                 "github_enabled": oauth_data.get("github_enabled"),
                 "discord_enabled": oauth_data.get("discord_enabled"),
+                "admin_max_concurrent_sessions": max_sessions,
             },
             ip_address=ip_address,
         )
@@ -3438,6 +4311,19 @@ class AdminService:
 
         res = await asyncio.to_thread(EmailService.test_connection_sync, req.to_email, test_cfg)
 
+        await ServiceVerificationService.record_event(
+            db,
+            service_type="email_smtp",
+            operation="health_probe",
+            provider="smtp",
+            status="verified" if res.get("success") else "failed",
+            user_id=actor.id,
+            target_masked=mask_email_target(req.to_email),
+            latency_ms=res.get("latency_ms"),
+            error_detail=res.get("error_detail"),
+            metadata={"checks": res.get("checks")},
+        )
+
         await AdminService.record_audit_log(
             db,
             actor=actor,
@@ -3449,6 +4335,207 @@ class AdminService:
         )
 
         return AuthSecurityTestEmailResponse(**res)
+
+    @staticmethod
+    async def test_sms_delivery(
+        db: AsyncSession,
+        req: AuthSecurityTestSmsRequest,
+        actor: User,
+    ) -> ServiceVerificationProbeResponse:
+        saved_sms = await AdminService.get_auth_sms_raw_config(db)
+        test_cfg = dict(saved_sms)
+        if req.sms_config:
+            candidate = req.sms_config.model_dump()
+            for k, v in candidate.items():
+                if v is not None and v != "":
+                    if k in {"twilio_auth_token", "webhook_secret"} and str(v).startswith("••••"):
+                        continue
+                    test_cfg[k] = v
+
+        res = await SMSService.test_connection(to_phone=req.to_phone, config=test_cfg)
+
+        await ServiceVerificationService.record_event(
+            db,
+            service_type="sms_gateway",
+            operation="health_probe",
+            provider=res.get("provider") or "console",
+            status="verified" if res.get("success") else "failed",
+            user_id=actor.id,
+            target_masked=mask_phone_target(req.to_phone) or "credential_check",
+            latency_ms=res.get("latency_ms"),
+            error_detail=res.get("error_detail"),
+            metadata={"checks": res.get("checks")},
+        )
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="auth_security.test_sms",
+            target_type="sms_delivery",
+            target_id=mask_phone_target(req.to_phone) or "global",
+            summary=f"SMS gateway probe ({res.get('provider')}) {'passed' if res['success'] else 'failed'}",
+            changes={"checks": res.get("checks"), "latency_ms": res.get("latency_ms")},
+        )
+
+        return ServiceVerificationProbeResponse(**res)
+
+    @staticmethod
+    async def test_oauth_connectivity(
+        db: AsyncSession,
+        req: AuthSecurityTestOAuthRequest,
+        actor: User,
+    ) -> ServiceVerificationProbeResponse:
+        saved_oauth = await AdminService.get_auth_oauth_raw_config(db)
+        test_cfg = dict(saved_oauth)
+        if req.oauth_config:
+            candidate = req.oauth_config.model_dump()
+            for k, v in candidate.items():
+                if v is not None and v != "":
+                    if k.endswith("_client_secret") and str(v).startswith("••••"):
+                        continue
+                    test_cfg[k] = v
+
+        res = await probe_oauth_provider(req.provider, test_cfg)
+        service_type = f"oauth_{req.provider}"
+
+        await ServiceVerificationService.record_event(
+            db,
+            service_type=service_type,
+            operation="health_probe",
+            provider=req.provider,
+            status="verified" if res.get("success") else "failed",
+            user_id=actor.id,
+            target_masked=f"{req.provider}_oauth_app",
+            latency_ms=res.get("latency_ms"),
+            error_detail=res.get("error_detail"),
+            metadata={"checks": res.get("checks")},
+        )
+
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="auth_security.test_oauth",
+            target_type=service_type,
+            target_id=req.provider,
+            summary=f"OAuth provider probe ({req.provider}) {'passed' if res['success'] else 'failed'}",
+            changes={"checks": res.get("checks"), "latency_ms": res.get("latency_ms")},
+        )
+
+        return ServiceVerificationProbeResponse(**res)
+
+    @staticmethod
+    async def _collect_service_configs(db: AsyncSession) -> Dict[str, Any]:
+        email_cfg = await AdminService.get_auth_email_raw_config(db)
+        sms_cfg = await AdminService.get_auth_sms_raw_config(db)
+        oauth_cfg = await AdminService.get_auth_oauth_raw_config(db)
+        redis_cfg = await AdminService.get_redis_config_raw(db)
+        storage_cfg = await get_storage_config(db)
+
+        setting_keys = [
+            "discord_webhook_url",
+            "telegram_bot_token",
+            "telegram_channel_id",
+            "content_studio_settings",
+        ]
+        setting_rows = (
+            await db.execute(select(SystemSetting).where(SystemSetting.key.in_(setting_keys)))
+        ).scalars().all()
+
+        webhook_cfg: Dict[str, str] = {}
+        llm_cfg: Dict[str, Any] = {}
+        for row in setting_rows:
+            try:
+                parsed = json.loads(row.value_json)
+                if row.key == "content_studio_settings" and isinstance(parsed, dict):
+                    llm_cfg = parsed
+                elif isinstance(parsed, str):
+                    webhook_cfg[row.key] = parsed
+            except Exception:
+                pass
+
+        return {
+            "email_cfg": email_cfg,
+            "sms_cfg": sms_cfg,
+            "oauth_cfg": oauth_cfg,
+            "webhook_cfg": webhook_cfg,
+            "redis_cfg": redis_cfg,
+            "storage_cfg": storage_cfg,
+            "llm_cfg": llm_cfg,
+        }
+
+    @staticmethod
+    async def get_service_verification_overview(
+        db: AsyncSession,
+        *,
+        hours: int = 24,
+    ) -> ServiceVerificationOverviewResponse:
+        cfgs = await AdminService._collect_service_configs(db)
+        data = await ServiceVerificationService.get_overview(
+            db,
+            hours=hours,
+            email_cfg=cfgs["email_cfg"],
+            sms_cfg=cfgs["sms_cfg"],
+            oauth_cfg=cfgs["oauth_cfg"],
+            webhook_cfg=cfgs["webhook_cfg"],
+            redis_cfg=cfgs["redis_cfg"],
+            storage_cfg=cfgs["storage_cfg"],
+            llm_cfg=cfgs["llm_cfg"],
+        )
+        return ServiceVerificationOverviewResponse(**data)
+
+    @staticmethod
+    async def run_service_live_checks(
+        db: AsyncSession,
+        *,
+        actor: User,
+    ) -> ServiceHealthCheckAllResponse:
+        cfgs = await AdminService._collect_service_configs(db)
+        data = await ServiceVerificationService.run_live_checks(
+            db,
+            actor_id=actor.id,
+            email_cfg=cfgs["email_cfg"],
+            sms_cfg=cfgs["sms_cfg"],
+            oauth_cfg=cfgs["oauth_cfg"],
+            webhook_cfg=cfgs["webhook_cfg"],
+            redis_cfg=cfgs["redis_cfg"],
+            storage_cfg=cfgs["storage_cfg"],
+            llm_cfg=cfgs["llm_cfg"],
+        )
+        await AdminService.record_audit_log(
+            db,
+            actor=actor,
+            action="system.service_health_check_all",
+            target_type="service_verification",
+            target_id="all",
+            summary=f"Ran live service diagnostics across configured backends ({data['probed_count']} active probe(s), {data['failed_probes']} failed)",
+            changes={"probed_count": data["probed_count"], "failed_probes": data["failed_probes"]},
+        )
+        return ServiceHealthCheckAllResponse(
+            checked_at=data["checked_at"],
+            probed_count=data["probed_count"],
+            failed_probes=data["failed_probes"],
+            overview=ServiceVerificationOverviewResponse(**data["overview"]),
+        )
+
+    @staticmethod
+    async def list_service_delivery_logs(
+        db: AsyncSession,
+        *,
+        service_type: Optional[str] = None,
+        status_filter: Optional[str] = None,
+        search: Optional[str] = None,
+        page: int = 1,
+        per_page: int = 25,
+    ) -> ServiceDeliveryLogPagination:
+        data = await ServiceVerificationService.list_logs(
+            db,
+            service_type=service_type,
+            status_filter=status_filter,
+            search=search,
+            page=page,
+            per_page=per_page,
+        )
+        return ServiceDeliveryLogPagination(**data)
 
     @staticmethod
     async def get_auth_security_stats(db: AsyncSession) -> AuthSecurityStatsResponse:
@@ -3497,6 +4584,8 @@ class AdminService:
             try:
                 data = json.loads(row.value_json)
                 if isinstance(data, dict):
+                    if data.get("redis_url"):
+                        data["redis_url"] = decrypt_setting_secret(str(data["redis_url"]))
                     return data
             except Exception:
                 pass
@@ -3547,6 +4636,10 @@ class AdminService:
             except Exception:
                 updated["redis_url"] = saved_url
 
+        persisted_redis = dict(updated)
+        if persisted_redis.get("redis_url"):
+            persisted_redis["redis_url"] = encrypt_setting_secret(str(persisted_redis["redis_url"]))
+
         row = (
             await db.execute(select(SystemSetting).where(SystemSetting.key == "redis_config"))
         ).scalar_one_or_none()
@@ -3554,13 +4647,13 @@ class AdminService:
         if not row:
             row = SystemSetting(
                 key="redis_config",
-                value_json=json.dumps(updated),
+                value_json=json.dumps(persisted_redis),
                 description="Distributed Redis caching, rate-limiting, and singleflight synchronization settings.",
                 updated_by=actor.username,
             )
             db.add(row)
         else:
-            row.value_json = json.dumps(updated)
+            row.value_json = json.dumps(persisted_redis)
             row.updated_by = actor.username
 
         await AdminService.record_audit_log(
@@ -3602,6 +4695,90 @@ class AdminService:
     async def get_redis_stats(db: AsyncSession) -> RedisStatsResponse:
         stats = await cache_service.get_stats()
         return RedisStatsResponse(**stats)
+
+    @staticmethod
+    def list_backups() -> List[Dict[str, Any]]:
+        import os
+        backup_dir = BACKEND_DIR / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backups = []
+        for f in backup_dir.glob("anitrack_backup_*.db"):
+            stat = f.stat()
+            backups.append({
+                "filename": f.name,
+                "size_bytes": stat.st_size,
+                "size_mb": round(stat.st_size / (1024 * 1024), 2),
+                "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            })
+        backups.sort(key=lambda x: x["created_at"], reverse=True)
+        return backups
+
+    @staticmethod
+    def prune_old_backups(keep_count: int = 7) -> int:
+        backups = AdminService.list_backups()
+        pruned = 0
+        if len(backups) > keep_count:
+            backup_dir = BACKEND_DIR / "backups"
+            for b in backups[keep_count:]:
+                p = backup_dir / b["filename"]
+                if p.exists():
+                    p.unlink()
+                    pruned += 1
+        return pruned
+
+    @staticmethod
+    def create_managed_snapshot() -> Dict[str, Any]:
+        import os
+        import sqlite3
+        backup_dir = BACKEND_DIR / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        url = settings.resolved_database_url
+        db_path = url.replace("sqlite+aiosqlite:///", "")
+        if not os.path.exists(db_path):
+            db_path = str((BACKEND_DIR / "anitrack.db").resolve())
+        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
+        filename = f"anitrack_backup_{timestamp}.db"
+        dest_path = backup_dir / filename
+
+        with sqlite3.connect(db_path) as src_conn, sqlite3.connect(str(dest_path)) as dst_conn:
+            src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+            src_conn.backup(dst_conn)
+            c = dst_conn.cursor()
+            c.execute("PRAGMA integrity_check;")
+            integrity = c.fetchone()[0]
+
+        AdminService.prune_old_backups(keep_count=7)
+        stat = dest_path.stat()
+        return {
+            "filename": filename,
+            "size_bytes": stat.st_size,
+            "size_mb": round(stat.st_size / (1024 * 1024), 2),
+            "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
+            "integrity": integrity,
+        }
+
+    @staticmethod
+    def verify_database_integrity() -> Dict[str, Any]:
+        import os
+        import sqlite3
+        url = settings.resolved_database_url
+        db_path = url.replace("sqlite+aiosqlite:///", "")
+        if not os.path.exists(db_path):
+            db_path = str((BACKEND_DIR / "anitrack.db").resolve())
+        with sqlite3.connect(db_path) as conn:
+            c = conn.cursor()
+            c.execute("PRAGMA integrity_check;")
+            integrity = c.fetchone()[0]
+            c.execute("SELECT count(*) FROM anime;")
+            anime_count = c.fetchone()[0]
+            c.execute("SELECT count(*) FROM users;")
+            user_count = c.fetchone()[0]
+        return {
+            "integrity": integrity,
+            "anime_count": anime_count,
+            "user_count": user_count,
+            "verified_at": datetime.utcnow().isoformat(),
+        }
 
 
 

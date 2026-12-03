@@ -10,8 +10,8 @@ AniTrack includes two frontend web applications:
 
 | Application | Technology | Directory | Netlify Build Command | Netlify Publish Directory |
 | :--- | :--- | :--- | :--- | :--- |
-| **Enterprise Admin Web** | React 18 + Vite + Tailwind | `admin-web/` | `npm run build` | `admin-web/dist` |
-| **Flutter Web Client** | Flutter 3.24+ (CanvasKit/HTML) | `frontend/` | `flutter build web --release` | `frontend/build/web` |
+| **Enterprise Admin Web** | React 18 + Vite + Tailwind | `admin-web/` | `npm run build` | `dist` *(with `base = "admin-web"`)* |
+| **Flutter Web Client** | Flutter 3.24+ (CanvasKit/Skwasm) | `frontend/` | `bash scripts/netlify_build.sh` | `build/web` *(with `base = "frontend"`)* |
 
 Both frontends run as Single Page Applications (SPAs) and communicate with the AniTrack FastAPI backend running on Railway (or another cloud host).
 
@@ -36,7 +36,7 @@ Under the **Build settings** section, specify:
 | **Publish directory** | `dist` *(or `admin-web/dist`)* | Location of the generated static HTML, JS, and CSS |
 
 > [!NOTE]
-> If you leave **Base directory** blank (repository root), Netlify will automatically detect the root [netlify.toml](file:///i:/Antigravity%20Projects/AniList/netlify.toml) which preconfigures `base = "admin-web"` and `publish = "admin-web/dist"`.
+> If you leave **Base directory** blank (repository root), Netlify will automatically detect the root [netlify.toml](file:///i:/Antigravity%20Projects/AniList/netlify.toml) which preconfigures `base = "admin-web"` and `publish = "dist"` (relative to `base`).
 
 ---
 
@@ -58,8 +58,8 @@ Go to **Site configuration** -> **Environment variables** and add:
 2. Once the build completes (typically ~30-45 seconds), Netlify assigns a URL (e.g. `https://anitrack-admin.netlify.app`).
 3. Open the URL in your browser:
    - The login page should render cleanly.
-   - Enter your administrator credentials (`admin@anitrack.local` / your admin password).
-   - Verify that data grids and statistics load from your Railway backend.
+   - Sign in with the `super_admin` account created on Railway (`python -m scripts.create_admin ...`).
+   - Verify that data grids, media previews, and statistics load from your Railway backend.
 
 ---
 
@@ -71,8 +71,7 @@ If you wish to deploy the public anime tracking web app on Netlify:
 1. Build the Flutter web application targeting your Railway backend:
    ```powershell
    cd "frontend"
-   flutter build web --release `
-     --web-renderer canvaskit `
+   flutter build web --release --no-wasm-dry-run `
      --dart-define=ANITRACK_API_BASE_URL=https://anitrack-backend-production.up.railway.app/api/v1 `
      --dart-define=ANITRACK_WS_BASE_URL=wss://anitrack-backend-production.up.railway.app
    ```
@@ -85,9 +84,12 @@ If you wish to deploy the public anime tracking web app on Netlify:
 1. Create a secondary site on Netlify pointing to the same repository.
 2. In **Site configuration** -> **Build & deploy**:
    - **Base directory**: `frontend`
-   - **Build command**: `flutter/bin/flutter build web --release --dart-define=ANITRACK_API_BASE_URL=$ANITRACK_API_BASE_URL`
-   - **Publish directory**: `frontend/build/web`
-3. Add Netlify build plugins or use a Flutter build environment image.
+   - **Build command**: `bash scripts/netlify_build.sh` *(automatically detected from [frontend/netlify.toml](file:///i:/Antigravity%20Projects/AniList/frontend/netlify.toml))*
+   - **Publish directory**: `build/web` *(relative to `frontend/`)*
+3. Go to **Site configuration** -> **Environment variables** and add:
+   - `ANITRACK_API_BASE_URL` = `https://anitrack-backend-production.up.railway.app/api/v1`
+   - `ANITRACK_WS_BASE_URL` = `wss://anitrack-backend-production.up.railway.app`
+4. [frontend/scripts/netlify_build.sh](file:///i:/Antigravity%20Projects/AniList/frontend/scripts/netlify_build.sh) automatically installs and caches the Flutter `stable` SDK inside the Netlify build container before running `flutter build web --release`.
 
 ---
 
@@ -95,15 +97,15 @@ If you wish to deploy the public anime tracking web app on Netlify:
 
 In Single Page Applications using client-side routing (React Router, GoRouter), refreshing a deep link like `/audit` or `/catalog` will result in a Netlify 404 error unless an explicit redirect rule is in place.
 
-AniTrack includes preconfigured redirect rules in two locations:
+AniTrack includes preconfigured redirect rules for both web apps:
 
-1. **[admin-web/public/_redirects](file:///i:/Antigravity%20Projects/AniList/admin-web/public/_redirects)**:
+1. **[admin-web/public/_redirects](file:///i:/Antigravity%20Projects/AniList/admin-web/public/_redirects)** and **[frontend/web/_redirects](file:///i:/Antigravity%20Projects/AniList/frontend/web/_redirects)**:
    ```text
    /* /index.html 200
    ```
-   *Vite automatically copies this file into `dist/` on every build.*
+   *Vite and `flutter build web` automatically copy `_redirects` into `dist/` and `build/web/` on every build.*
 
-2. **[admin-web/netlify.toml](file:///i:/Antigravity%20Projects/AniList/admin-web/netlify.toml) and root [netlify.toml](file:///i:/Antigravity%20Projects/AniList/netlify.toml)**:
+2. **[admin-web/netlify.toml](file:///i:/Antigravity%20Projects/AniList/admin-web/netlify.toml)**, **[frontend/netlify.toml](file:///i:/Antigravity%20Projects/AniList/frontend/netlify.toml)**, and root **[netlify.toml](file:///i:/Antigravity%20Projects/AniList/netlify.toml)**:
    ```toml
    [[redirects]]
      from = "/*"

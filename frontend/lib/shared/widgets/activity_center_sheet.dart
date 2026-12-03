@@ -9,7 +9,9 @@ import 'package:anitrack/shared/design_system/ani_button.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
 
 class ActivityCenterSheet extends ConsumerWidget {
-  const ActivityCenterSheet({super.key});
+  final bool isEmbedded;
+
+  const ActivityCenterSheet({super.key, this.isEmbedded = false});
 
   static Future<void> show(BuildContext context) {
     return AniBottomSheet.show(
@@ -44,7 +46,9 @@ class ActivityCenterSheet extends ConsumerWidget {
     final recentTasks = allTasks.where((t) => !t.isRunning).toList();
 
     return Padding(
-      padding: const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, AppSpacing.xl),
+      padding: isEmbedded
+          ? EdgeInsets.zero
+          : const EdgeInsets.fromLTRB(AppSpacing.lg, AppSpacing.sm, AppSpacing.lg, AppSpacing.xl),
       child: Column(
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,

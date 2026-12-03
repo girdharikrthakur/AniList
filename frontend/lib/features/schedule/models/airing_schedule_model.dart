@@ -12,6 +12,9 @@ class AiringScheduleItem {
   final String? bannerImage;
   final String? format;
   final List<String> genres;
+  final List<String> availableLanguages;
+  final List<String> watchPlatforms;
+  final bool isDubbed;
   final double? averageScore;
 
   AiringScheduleItem({
@@ -26,8 +29,26 @@ class AiringScheduleItem {
     this.bannerImage,
     this.format,
     required this.genres,
+    this.availableLanguages = const [],
+    this.watchPlatforms = const [],
+    this.isDubbed = false,
     this.averageScore,
   });
+
+  List<String> get regionalDubCodes {
+    final codes = <String>[];
+    for (final lang in availableLanguages) {
+      final code = switch (lang.trim().toLowerCase()) {
+        'hindi' => 'HI',
+        'tamil' => 'TA',
+        'telugu' => 'TE',
+        'english' => 'EN',
+        _ => null,
+      };
+      if (code != null && !codes.contains(code)) codes.add(code);
+    }
+    return codes;
+  }
 
   String get displayTitle =>
       (titleEnglish != null && titleEnglish!.trim().isNotEmpty)
@@ -57,6 +78,15 @@ class AiringScheduleItem {
               ?.map((e) => e.toString())
               .toList() ??
           [],
+      availableLanguages: (json['available_languages'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      watchPlatforms: (json['watch_platforms'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      isDubbed: (json['is_dubbed'] as bool?) ?? false,
       averageScore: ((json['avg_score'] ?? json['average_score']) as num?)?.toDouble(),
     );
   }

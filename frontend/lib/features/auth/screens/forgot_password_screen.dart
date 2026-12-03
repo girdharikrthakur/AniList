@@ -4,8 +4,12 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
+import 'package:anitrack/features/auth/utils/auth_validators.dart';
+import 'package:anitrack/features/auth/widgets/auth_feedback_widgets.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
@@ -28,6 +32,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   final _confirmPasswordController = TextEditingController();
 
   bool _codeSent = false;
+  bool _hasSentInitialOtp = false;
   bool _isLoading = false;
   String? _errorMessage;
 
@@ -37,7 +42,22 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
   @override
   void initState() {
     super.initState();
-    _emailController = TextEditingController(text: widget.initialEmail ?? '');
+    final initial = widget.initialEmail?.trim();
+    final loggedInEmail = ref.read(currentUserProvider)?.email;
+    _emailController = TextEditingController(
+      text: (initial != null && initial.isNotEmpty)
+          ? initial
+          : (loggedInEmail ?? ''),
+    );
+  }
+
+  void _handleClose(BuildContext context) {
+    if (context.canPop()) {
+      context.pop();
+      return;
+    }
+    final isSignedIn = ref.read(isAuthenticatedProvider);
+    context.go(isSignedIn ? AppRoutes.profile : AppRoutes.login);
   }
 
   @override
@@ -85,13 +105,35 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     setState(() => _isLoading = false);
 
     if (res.ok) {
-      setState(() => _codeSent = true);
-      _startCooldown(res.cooldownSeconds ?? 60);
-      AniToast.info(context, res.message ?? 'Password reset code has been sent.');
+      final waitSec = (res.cooldownSeconds ?? 60) < 60
+          ? 60
+          : (res.cooldownSeconds ?? 60);
+      setState(() {
+        _codeSent = true;
+        _hasSentInitialOtp = true;
+      });
+      _startCooldown(waitSec);
+      if (res.deliveryStatus == 'simulated') {
+        InAppNotification.warning(
+          context,
+          res.message ?? 'SMTP not configured — password reset code logged in dev mode.',
+        );
+      } else {
+        InAppNotification.info(
+          context,
+          res.message ?? 'Password reset code has been sent.',
+        );
+      }
     } else {
       setState(() => _errorMessage = res.error);
+      InAppNotification.error(
+        context,
+        res.error ?? 'Failed to send password reset code.',
+      );
       if (res.cooldownSeconds != null && res.cooldownSeconds! > 0) {
-        _startCooldown(res.cooldownSeconds!);
+        final waitSec = res.cooldownSeconds! < 60 ? 60 : res.cooldownSeconds!;
+        setState(() => _hasSentInitialOtp = true);
+        _startCooldown(waitSec);
       }
     }
   }
@@ -117,7 +159,10 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
     setState(() => _isLoading = false);
 
     if (res.ok) {
-      AniToast.success(context, 'Password reset successfully. Please sign in with your new password.');
+      InAppNotification.success(
+        context,
+        'Password reset successfully. Please sign in with your new password.',
+      );
       context.go(AppRoutes.login);
     } else {
       setState(() => _errorMessage = res.error);
@@ -126,27 +171,21 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final isSignedIn = ref.watch(isAuthenticatedProvider);
 
     return Scaffold(
       appBar: AppBar(
-        title: const Text('Reset Password'),
-      ),
-      body: DecoratedBox(
-        decoration: BoxDecoration(
-          color: theme.scaffoldBackgroundColor,
-          gradient: RadialGradient(
-            center: const Alignment(0, -0.2),
-            radius: 0.95,
-            colors: [
-              colorScheme.primary.withValues(alpha: 0.08),
-              theme.scaffoldBackgroundColor,
-            ],
-            stops: const [0.0, 1.0],
-          ),
+        leading: IconButton(
+          icon: const Icon(Symbols.arrow_back),
+          tooltip: l10n.back,
+          onPressed: () => _handleClose(context),
         ),
-        child: LayoutBuilder(
+        title: Text(l10n.authResetPasswordTitle),
+      ),
+      body: LayoutBuilder(
           builder: (context, constraints) {
             return SingleChildScrollView(
               physics: const AlwaysScrollableScrollPhysics(),
@@ -158,17 +197,17 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                 constraints: BoxConstraints(
                   minHeight: (constraints.maxHeight - AppSpacing.xl * 2).clamp(0.0, double.infinity),
                 ),
-                child: IntrinsicHeight(
-                  child: Center(
-                    child: ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: AppDimensions.authCardMaxWidth),
-                      child: GlassContainer(
-                        padding: const EdgeInsets.all(AppSpacing.xl),
-                        borderRadius: AppRadius.cardRadius,
-                        child: AnimatedSwitcher(
-                          duration: const Duration(milliseconds: 250),
-                          child: _codeSent ? _buildResetForm(theme, colorScheme) : _buildRequestForm(theme, colorScheme),
-                        ),
+                child: Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: AppDimensions.authCardMaxWidth),
+                    child: GlassContainer(
+                      padding: const EdgeInsets.all(AppSpacing.xl),
+                      borderRadius: AppRadius.cardRadius,
+                      child: AniContentSwitcher(
+                        duration: AppMotion.tabDuration,
+                        child: _codeSent
+                            ? _buildResetForm(theme, colorScheme, isSignedIn)
+                            : _buildRequestForm(theme, colorScheme, isSignedIn),
                       ),
                     ),
                   ),
@@ -177,11 +216,15 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
             );
           },
         ),
-      ),
-    );
+      );
   }
 
-  Widget _buildRequestForm(ThemeData theme, ColorScheme colorScheme) {
+  Widget _buildRequestForm(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    bool isSignedIn,
+  ) {
+    final l10n = context.l10n;
     return Form(
       key: _requestFormKey,
       child: Column(
@@ -191,13 +234,13 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
         children: [
           const Center(
             child: AniBrandMark(
-              iconSize: 36,
-              padding: 13,
+              iconSize: 64,
+              padding: 0,
             ),
           ),
           const SizedBox(height: 18),
           Text(
-            'Forgot Password',
+            l10n.authForgotPasswordHeading,
             style: theme.textTheme.headlineSmall?.copyWith(
               fontWeight: FontWeight.bold,
               letterSpacing: -0.2,
@@ -206,52 +249,88 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            'Enter your registered email address and we will send you a 6-digit code to reset your password.',
+            l10n.authForgotPasswordDesc,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: colorScheme.onSurfaceVariant,
               fontSize: 12,
             ),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 24),
+          const SizedBox(height: 18),
+          const AuthWarningBanner(
+            tone: AuthBannerTone.info,
+            message:
+                'Reset codes expire after 10 minutes. Wait 60 seconds between resend requests.',
+          ),
+          const SizedBox(height: 16),
           if (_errorMessage != null) ...[
             _buildErrorBanner(colorScheme, _errorMessage!),
             const SizedBox(height: 16),
           ],
           AniTextField(
             controller: _emailController,
-            labelText: 'Email Address',
+            labelText: l10n.authEmailAddress,
             hintText: 'otaku@example.com',
             prefixIcon: Symbols.mail,
             keyboardType: TextInputType.emailAddress,
-            validator: (val) {
-              if (val == null || val.trim().isEmpty) return 'Please enter your email';
-              if (!val.contains('@')) return 'Enter a valid email address';
-              return null;
-            },
+            suffix: const FieldRuleTooltipIcon(
+              message:
+                  'Enter the verified email address registered to your account.',
+            ),
+            onSubmitted: (_) =>
+                (_isLoading || _cooldownSeconds > 0) ? null : _handleRequestCode(),
+            validator: (val) => AuthValidators.validateEmail(val, l10n),
           ),
           const SizedBox(height: 24),
-          AniButton.primary(
-            label: _cooldownSeconds > 0 ? 'Wait ${_cooldownSeconds}s' : 'Send Reset Code',
-            icon: Symbols.send,
-            isLoading: _isLoading,
-            size: AniButtonSize.large,
-            isFullWidth: true,
-            onPressed: (_isLoading || _cooldownSeconds > 0) ? null : _handleRequestCode,
+          Tooltip(
+            message: _cooldownSeconds > 0
+                ? 'Please wait $_cooldownSeconds seconds before requesting another reset code.'
+                : 'Send a 6-digit password reset code to your email',
+            child: AniButton.primary(
+              label: _cooldownSeconds > 0
+                  ? l10n.authWaitSeconds(_cooldownSeconds)
+                  : l10n.authSendResetCode,
+              icon: Symbols.send,
+              isLoading: _isLoading,
+              size: AniButtonSize.large,
+              isFullWidth: true,
+              onPressed:
+                  (_isLoading || _cooldownSeconds > 0) ? null : _handleRequestCode,
+            ),
           ),
+          if (_hasSentInitialOtp) ...[
+            const SizedBox(height: 10),
+            AniButton.tonal(
+              label: 'Enter 6-Digit Reset OTP',
+              icon: Symbols.pin,
+              size: AniButtonSize.medium,
+              isFullWidth: true,
+              onPressed: () {
+                setState(() {
+                  _codeSent = true;
+                  _errorMessage = null;
+                });
+              },
+            ),
+          ],
           const SizedBox(height: 16),
           AniButton.ghost(
-            label: 'Back to Sign In',
+            label: isSignedIn ? l10n.back : l10n.authBackToSignIn,
             icon: Symbols.arrow_back,
             size: AniButtonSize.medium,
-            onPressed: () => context.go(AppRoutes.login),
+            onPressed: () => _handleClose(context),
           ),
         ],
       ),
     );
   }
 
-  Widget _buildResetForm(ThemeData theme, ColorScheme colorScheme) {
+  Widget _buildResetForm(
+    ThemeData theme,
+    ColorScheme colorScheme,
+    bool isSignedIn,
+  ) {
+    final l10n = context.l10n;
     return Form(
       key: _resetFormKey,
       child: Column(
@@ -275,7 +354,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           ),
           const SizedBox(height: 16),
           Text(
-            'Create New Password',
+            l10n.authCreateNewPassword,
             style: theme.textTheme.headlineSmall?.copyWith(
               fontWeight: FontWeight.bold,
               letterSpacing: -0.2,
@@ -284,59 +363,67 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           ),
           const SizedBox(height: 6),
           Text(
-            'We sent a verification code to ${_emailController.text.trim()}.',
+            l10n.authCodeSentTo(_emailController.text.trim()),
             style: theme.textTheme.bodyMedium?.copyWith(
               color: colorScheme.onSurfaceVariant,
               fontSize: 12,
             ),
             textAlign: TextAlign.center,
           ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 16),
+          const AuthWarningBanner(
+            tone: AuthBannerTone.warning,
+            message:
+                'Resetting your password will immediately sign out all active sessions on every device.',
+          ),
+          const SizedBox(height: 16),
           if (_errorMessage != null) ...[
             _buildErrorBanner(colorScheme, _errorMessage!),
             const SizedBox(height: 16),
           ],
           AniTextField(
             controller: _codeController,
-            labelText: '6-Digit Reset Code',
+            labelText: l10n.authSixDigitResetCode,
             hintText: '123456',
             prefixIcon: Symbols.pin,
             keyboardType: TextInputType.number,
-            validator: (val) {
-              if (val == null || val.trim().isEmpty) return 'Enter the 6-digit code';
-              if (val.trim().length != 6) return 'Code must be exactly 6 digits';
-              return null;
-            },
+            validator: (val) =>
+                AuthValidators.validateOtpCode(val, l10n.authSixDigitResetCode),
           ),
           const SizedBox(height: 14),
           AniTextField(
             controller: _passwordController,
-            labelText: 'New Password',
-            hintText: 'At least 8 characters',
+            labelText: l10n.authNewPassword,
+            hintText: l10n.authPasswordMinHint,
             prefixIcon: Symbols.lock,
             isPassword: true,
-            validator: (val) {
-              if (val == null || val.isEmpty) return 'Please enter a new password';
-              if (val.length < 8) return 'Password must be at least 8 characters';
-              return null;
-            },
+            suffix: const FieldRuleTooltipIcon(
+              message: AuthValidators.passwordRuleHint,
+            ),
+            validator: (val) => AuthValidators.validatePassword(val, l10n),
           ),
           const SizedBox(height: 14),
           AniTextField(
             controller: _confirmPasswordController,
-            labelText: 'Confirm Password',
-            hintText: 'Re-enter your new password',
+            labelText: l10n.authConfirmPassword,
+            hintText: l10n.authConfirmPassword,
             prefixIcon: Symbols.check_circle,
             isPassword: true,
+            onSubmitted: (_) => _isLoading ? null : _handleConfirmReset(),
             validator: (val) {
-              if (val == null || val.isEmpty) return 'Please confirm your new password';
-              if (val != _passwordController.text) return 'Passwords do not match';
+              if (val == null || val.isEmpty) return l10n.authConfirmPassword;
+              if (val != _passwordController.text) return l10n.authPasswordsMismatch;
               return null;
             },
           ),
+          const SizedBox(height: 10),
+          PasswordRequirementsChecklist(
+            controller: _passwordController,
+            confirmController: _confirmPasswordController,
+          ),
           const SizedBox(height: 22),
           AniButton.primary(
-            label: 'Reset Password',
+            label: l10n.authResetPasswordTitle,
             icon: Symbols.check,
             isLoading: _isLoading,
             size: AniButtonSize.large,
@@ -347,11 +434,16 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              TextButton(
-                onPressed: _cooldownSeconds > 0 || _isLoading ? null : _handleRequestCode,
-                child: Text(
-                  _cooldownSeconds > 0 ? 'Resend in ${_cooldownSeconds}s' : 'Resend Code',
-                  style: TextStyle(fontSize: 12, color: colorScheme.primary),
+              Tooltip(
+                message: _cooldownSeconds > 0
+                    ? 'Please wait $_cooldownSeconds seconds before requesting another reset code.'
+                    : 'Request a fresh 6-digit password reset code',
+                child: TextButton(
+                  onPressed: _cooldownSeconds > 0 || _isLoading ? null : _handleRequestCode,
+                  child: Text(
+                    _cooldownSeconds > 0 ? l10n.authResendInSeconds(_cooldownSeconds) : l10n.authResendCode,
+                    style: TextStyle(fontSize: 12, color: colorScheme.primary),
+                  ),
                 ),
               ),
               TextButton(
@@ -362,12 +454,21 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                   });
                 },
                 child: Text(
-                  'Change Email',
+                  l10n.authChangeEmail,
                   style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
                 ),
               ),
             ],
           ),
+          if (isSignedIn) ...[
+            const SizedBox(height: 8),
+            AniButton.ghost(
+              label: l10n.back,
+              icon: Symbols.close,
+              size: AniButtonSize.small,
+              onPressed: () => _handleClose(context),
+            ),
+          ],
         ],
       ),
     );

@@ -109,6 +109,24 @@ void main() {
       expect(state.isFeatureEnabled('vibe_search'), isFalse);
     });
 
+    test('Admin canonical Discover section keys map cleanly to client section checks', () {
+      const adminControlledState = FeatureFlagsState(
+        flags: {
+          'section_hero_slideshow_enabled': false,
+          'section_podium_enabled': false,
+          'section_recommendations_rail_enabled': false,
+          'section_schedule_bar_enabled': false,
+          'section_genre_rails_enabled': false,
+        },
+      );
+
+      expect(adminControlledState.isSectionEnabled('spotlight'), isFalse);
+      expect(adminControlledState.isSectionEnabled('hall_of_fame'), isFalse);
+      expect(adminControlledState.isSectionEnabled('recommendations'), isFalse);
+      expect(adminControlledState.isSectionEnabled('schedule_bar'), isFalse);
+      expect(adminControlledState.isSectionEnabled('genre_rails'), isFalse);
+    });
+
     test('Granular flag activation: setting true turns ON each specific flag', () {
       final enabledFlags = <String, dynamic>{
         'feature_launch_ad_enabled': true,

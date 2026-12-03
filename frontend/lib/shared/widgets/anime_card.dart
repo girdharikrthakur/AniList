@@ -1,10 +1,17 @@
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/anime_l10n_mapper.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/providers/notifications_provider.dart';
+import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
 import 'package:anitrack/shared/widgets/anime_quick_peek_modal.dart';
+import 'package:anitrack/shared/widgets/anime_reminder_bell.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/score_badge.dart';
 
@@ -53,6 +60,7 @@ class _AnimeCardState extends State<AnimeCard> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final anime = widget.anime;
@@ -122,7 +130,7 @@ class _AnimeCardState extends State<AnimeCard> {
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    anime.format!,
+                    AnimeL10nMapper.format(l10n, anime.format!),
                     style: TextStyle(
                       fontSize: badgeFontSize,
                       fontWeight: FontWeight.bold,
@@ -143,7 +151,7 @@ class _AnimeCardState extends State<AnimeCard> {
               Positioned(
                 bottom: badgeOffset,
                 right: badgeOffset,
-                child: _buildUpcomingReleaseBadge(anime, isCompact),
+                child: _buildUpcomingReleaseBadge(context, anime, isCompact),
               ),
 
             // Episode Count badge
@@ -161,7 +169,7 @@ class _AnimeCardState extends State<AnimeCard> {
                     borderRadius: BorderRadius.circular(4),
                   ),
                   child: Text(
-                    '${anime.episodes} eps',
+                    l10n.epsShort(anime.episodes!),
                     style: TextStyle(
                       fontSize: badgeFontSize,
                       color: Colors.white,
@@ -170,31 +178,108 @@ class _AnimeCardState extends State<AnimeCard> {
                 ),
               ),
 
-            // Hover Quick-Peek trigger pill (Desktop)
-            if (_isHovered)
+            // Regional / Dub Audio Availability Badge (HI, TA, TE, EN)
+            if (anime.regionalDubCodes.isNotEmpty)
               Positioned(
-                top: badgeOffset,
-                right: badgeOffset,
-                child: Tooltip(
-                  message: 'Quick Peek',
-                  child: Material(
-                    color: Colors.black.withValues(alpha: 0.68),
-                    shape: const CircleBorder(),
-                    clipBehavior: Clip.antiAlias,
-                    child: InkWell(
-                      onTap: () => AnimeQuickPeekModal.show(context, anime: anime),
-                      child: Padding(
-                        padding: EdgeInsets.all(isCompact ? 4.0 : 5.5),
-                        child: Icon(
-                          Symbols.visibility,
-                          size: isCompact ? 13 : 15,
-                          color: Colors.white,
-                        ),
-                      ),
+                bottom: anime.episodes != null ? (badgeOffset + badgeFontSize + 10) : badgeOffset,
+                left: badgeOffset,
+                child: Container(
+                  padding: EdgeInsets.symmetric(
+                    horizontal: badgePaddingH,
+                    vertical: badgePaddingV,
+                  ),
+                  decoration: BoxDecoration(
+                    color: colorScheme.primary.withValues(alpha: 0.9),
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    anime.regionalDubCodes.take(3).join(' · '),
+                    style: TextStyle(
+                      fontSize: isCompact ? 7.5 : 8.5,
+                      fontWeight: FontWeight.w800,
+                      color: colorScheme.onPrimary,
+                      letterSpacing: 0.3,
                     ),
                   ),
                 ),
               ),
+
+            // Top-right Reminder Bell (always visible if subscribed, else on hover) & Quick-Peek trigger
+            Positioned(
+              top: badgeOffset,
+              right: badgeOffset,
+              child: context.getInheritedWidgetOfExactType<UncontrolledProviderScope>() !=
+                      null
+                  ? Consumer(
+                      builder: (context, ref, _) {
+                        final isSub = ref.watch(
+                          animeNotificationSubsProvider
+                              .select((s) => s.isSubscribed(anime.id)),
+                        );
+                        if (!_isHovered && !isSub) {
+                          return const SizedBox.shrink();
+                        }
+                        return Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            AnimeReminderBellButton(
+                              animeId: anime.id,
+                              animeTitle: anime.displayTitle,
+                              route: AppRoutes.animeDetailRoute(anime.id),
+                              compact: true,
+                            ),
+                            if (_isHovered) ...[
+                              const SizedBox(width: 4),
+                              Tooltip(
+                                message: l10n.quickPeek,
+                                child: Material(
+                                  color: Colors.black.withValues(alpha: 0.68),
+                                  shape: const CircleBorder(),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    onTap: () => AnimeQuickPeekModal.show(
+                                      context,
+                                      anime: anime,
+                                    ),
+                                    child: Padding(
+                                      padding: EdgeInsets.all(isCompact ? 4.0 : 5.5),
+                                      child: Icon(
+                                        Symbols.visibility,
+                                        size: isCompact ? 13 : 15,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ],
+                        );
+                      },
+                    )
+                  : (_isHovered
+                      ? Tooltip(
+                          message: l10n.quickPeek,
+                          child: Material(
+                            color: Colors.black.withValues(alpha: 0.68),
+                            shape: const CircleBorder(),
+                            clipBehavior: Clip.antiAlias,
+                            child: InkWell(
+                              onTap: () =>
+                                  AnimeQuickPeekModal.show(context, anime: anime),
+                              child: Padding(
+                                padding: EdgeInsets.all(isCompact ? 4.0 : 5.5),
+                                child: Icon(
+                                  Symbols.visibility,
+                                  size: isCompact ? 13 : 15,
+                                  color: Colors.white,
+                                ),
+                              ),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink()),
+            ),
           ],
         );
 
@@ -227,19 +312,19 @@ class _AnimeCardState extends State<AnimeCard> {
                     curve: Curves.easeOutCubic,
                     decoration: BoxDecoration(
                       borderRadius: AppRadius.cardRadius,
-                      border: Border.all(
-                        color: _isHovered
-                            ? colorScheme.primary.withValues(alpha: 0.9)
-                            : colorScheme.outlineVariant.withValues(alpha: 0.25),
-                        width: 1.0,
-                      ),
+                      border: _isHovered
+                          ? Border.all(
+                              color: colorScheme.primary.withValues(alpha: 0.72),
+                              width: 1.0,
+                            )
+                          : null,
                       boxShadow: _isHovered
                           ? [
                               BoxShadow(
-                                color: colorScheme.primary.withValues(alpha: 0.30),
-                                blurRadius: 14,
-                                spreadRadius: 1,
-                                offset: const Offset(0, 4),
+                                color: colorScheme.primary.withValues(alpha: 0.24),
+                                blurRadius: 16,
+                                spreadRadius: 0,
+                                offset: const Offset(0, 6),
                               ),
                               ...AppShadows.elevation2(context, accentColor: colorScheme.primary),
                             ]
@@ -287,7 +372,7 @@ class _AnimeCardState extends State<AnimeCard> {
                     child: Text(
                       [
                         if (anime.seasonYear != null) anime.seasonYear.toString(),
-                        if (anime.genres.isNotEmpty) anime.genres.first,
+                        if (anime.genres.isNotEmpty) AnimeL10nMapper.genre(l10n, anime.genres.first),
                       ].join(' • '),
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
@@ -344,23 +429,27 @@ class _AnimeCardState extends State<AnimeCard> {
     );
   }
 
-  Widget _buildUpcomingReleaseBadge(AnimeModel anime, bool isCompact) {
+  Widget _buildUpcomingReleaseBadge(BuildContext context, AnimeModel anime, bool isCompact) {
+    final l10n = context.l10n;
     final tag = anime.computedReleaseTag;
     final isProd = tag == 'In Production';
     final isAnnounced = tag == 'Just Announced';
+    final displayTag = isProd
+        ? l10n.releaseTagInProduction
+        : (isAnnounced ? l10n.releaseTagJustAnnounced : tag);
 
     final Color bgColor;
     final Color textColor = Colors.white;
     final IconData icon;
 
     if (isProd) {
-      bgColor = const Color(0xFFD97706).withValues(alpha: 0.90);
+      bgColor = AppColors.adaptAccent(context, const Color(0xFFD97706)).withValues(alpha: 0.90);
       icon = Symbols.video_settings;
     } else if (isAnnounced) {
-      bgColor = const Color(0xFF0284C7).withValues(alpha: 0.90);
+      bgColor = AppColors.adaptAccent(context, const Color(0xFF0284C7)).withValues(alpha: 0.90);
       icon = Symbols.campaign;
     } else {
-      bgColor = const Color(0xFF059669).withValues(alpha: 0.90);
+      bgColor = AppColors.adaptAccent(context, const Color(0xFF059669)).withValues(alpha: 0.90);
       icon = Symbols.calendar_today;
     }
 
@@ -388,7 +477,7 @@ class _AnimeCardState extends State<AnimeCard> {
           Icon(icon, size: iconSize, color: textColor),
           const SizedBox(width: 3),
           Text(
-            tag,
+            displayTag,
             style: TextStyle(
               fontSize: fontSize,
               fontWeight: FontWeight.w700,

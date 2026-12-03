@@ -141,4 +141,40 @@ void main() {
     expect(find.text('Option B'), findsOneWidget);
     expect(find.text('Option A'), findsNothing);
   });
+
+  testWidgets('showAniModalBottomSheet animates sheet open and dismisses cleanly', (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: ElevatedButton(
+              onPressed: () {
+                showAniModalBottomSheet<void>(
+                  context: context,
+                  builder: (_) => Container(
+                    color: Colors.black,
+                    padding: const EdgeInsets.all(24),
+                    child: const Text('Animated Bottom Sheet'),
+                  ),
+                );
+              },
+              child: const Text('Open Sheet'),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open Sheet'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(find.text('Animated Bottom Sheet'), findsOneWidget);
+
+    await tester.pumpAndSettle();
+    expect(find.text('Animated Bottom Sheet'), findsOneWidget);
+
+    await tester.tapAt(const Offset(10, 10));
+    await tester.pumpAndSettle();
+    expect(find.text('Animated Bottom Sheet'), findsNothing);
+  });
 }

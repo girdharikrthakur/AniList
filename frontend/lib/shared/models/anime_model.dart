@@ -4,6 +4,16 @@ String? resolveMediaUrl(dynamic val) {
   if (val == null) return null;
   final s = val.toString().trim();
   if (s.isEmpty) return null;
+  if (s.startsWith('http://localhost:') || s.startsWith('http://127.0.0.1:')) {
+    final parsed = Uri.tryParse(s);
+    if (parsed != null && parsed.path.startsWith('/media/')) {
+      final baseUri = Uri.parse(AppConstants.apiBaseUrl);
+      final scheme = baseUri.scheme.isNotEmpty ? baseUri.scheme : 'http';
+      final hostPort = baseUri.hasPort ? '${baseUri.host}:${baseUri.port}' : baseUri.host;
+      return '$scheme://$hostPort${parsed.path}';
+    }
+    return s;
+  }
   if (s.startsWith('http://') || s.startsWith('https://')) {
     return s;
   }
@@ -32,12 +42,15 @@ class AnimeModel {
   final String? status;
   final String? format;
   final int? episodes;
+  final int? availableEpisodes;
   final int? duration;
   final String? season;
   final int? seasonYear;
   final double? avgScore;
   final int? popularity;
   final List<String> genres;
+  final List<String> availableLanguages;
+  final List<String> watchPlatforms;
   final String? releaseTag;
   final String? releaseStatus;
   final String? startDate;
@@ -59,12 +72,15 @@ class AnimeModel {
     this.status,
     this.format,
     this.episodes,
+    this.availableEpisodes,
     this.duration,
     this.season,
     this.seasonYear,
     this.avgScore,
     this.popularity,
     this.genres = const [],
+    this.availableLanguages = const [],
+    this.watchPlatforms = const [],
     this.releaseTag,
     this.releaseStatus,
     this.startDate,
@@ -72,7 +88,50 @@ class AnimeModel {
     this.airedString,
   });
 
-  String get displayTitle => titleEnglish?.isNotEmpty == true ? titleEnglish! : titleRomaji;
+  /// Returns compact uppercase dub badges (HI, TA, TE, EN) prioritizing regional Indian audio.
+  List<String> get regionalDubCodes {
+    const map = <String, String>{
+      'hindi': 'HI',
+      'tamil': 'TA',
+      'telugu': 'TE',
+      'english': 'EN',
+    };
+    final out = <String>[];
+    for (final lang in availableLanguages) {
+      final code = map[lang.trim().toLowerCase()];
+      if (code != null && !out.contains(code)) {
+        out.add(code);
+      }
+    }
+    return out;
+  }
+
+  static bool _isMeaningfulTitle(String? value) {
+    if (value == null) return false;
+    final norm = value.trim().toLowerCase();
+    return norm.isNotEmpty && norm != 'unknown' && norm != 'n/a' && norm != 'none';
+  }
+
+  String get displayTitle {
+    if (_isMeaningfulTitle(titleEnglish)) return titleEnglish!.trim();
+    if (_isMeaningfulTitle(titleRomaji)) return titleRomaji.trim();
+    if (_isMeaningfulTitle(titleNative)) return titleNative!.trim();
+    return 'TBA Release';
+  }
+
+  bool get is18Plus => genres.any((g) => const {'hentai', 'erotica'}.contains(g.trim().toLowerCase()));
+
+  /// Returns the number of episodes currently available/aired when known,
+  /// falling back to `0` for unreleased titles or total [episodes].
+  int? get effectiveAvailableEpisodes {
+    if (availableEpisodes != null) {
+      return availableEpisodes! < 0 ? 0 : availableEpisodes!;
+    }
+    if (status?.trim().toUpperCase() == 'NOT_YET_RELEASED') {
+      return 0;
+    }
+    return episodes;
+  }
 
   String? get releaseYearText {
     if (seasonYear != null) {
@@ -174,12 +233,21 @@ class AnimeModel {
       status: json['status'] as String?,
       format: json['format'] as String?,
       episodes: json['episodes'] as int?,
+      availableEpisodes: json['available_episodes'] as int?,
       duration: json['duration'] as int?,
       season: json['season'] as String?,
       seasonYear: json['season_year'] as int?,
       avgScore: (json['avg_score'] as num?)?.toDouble(),
       popularity: json['popularity'] as int?,
       genres: (json['genres'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [],
+      availableLanguages: (json['available_languages'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
+      watchPlatforms: (json['watch_platforms'] as List<dynamic>?)
+              ?.map((e) => e.toString())
+              .toList() ??
+          const [],
       releaseTag: json['release_tag'] as String?,
       releaseStatus: json['release_status'] as String?,
       startDate: json['start_date'] as String?,
@@ -204,12 +272,15 @@ class AnimeModel {
       'status': status,
       'format': format,
       'episodes': episodes,
+      'available_episodes': availableEpisodes,
       'duration': duration,
       'season': season,
       'season_year': seasonYear,
       'avg_score': avgScore,
       'popularity': popularity,
       'genres': genres,
+      if (availableLanguages.isNotEmpty) 'available_languages': availableLanguages,
+      if (watchPlatforms.isNotEmpty) 'watch_platforms': watchPlatforms,
     };
   }
 }

@@ -212,18 +212,46 @@ class VoiceActorService:
                     score=anime_row.avg_score,
                 )
 
-        # 3. Query AniList Staff GraphQL for rich metadata
+        # 3. Query AniList Staff GraphQL via UpstreamRequestManager (with Redis Cache)
+        from app.config import settings
+        from app.core.cache import cache_service
+        from app.services.sync.http_pool import http_pool
+        from app.services.sync.request_manager import RequestPriority, upstream_request_manager
+
         anilist_staff_data: Optional[Dict[str, Any]] = None
-        try:
-            async with httpx.AsyncClient(timeout=8.0) as client:
-                resp = await client.post(
-                    "https://graphql.anilist.co",
-                    json={"query": ANILIST_STAFF_QUERY, "variables": {"name": target_name}},
+        cache_key = f"va_anilist_staff:{clean_id.lower()}"
+        cached_staff = await cache_service.get_json(cache_key)
+        if isinstance(cached_staff, dict):
+            anilist_staff_data = cached_staff
+        else:
+            try:
+                async def _fetch_staff():
+                    client = http_pool.get_client("anilist")
+                    variables: Dict[str, Any] = (
+                        {"id": int(clean_id)}
+                        if (clean_id.isdigit() and not local_va)
+                        else {"name": target_name}
+                    )
+                    return await client.post(
+                        settings.ANILIST_GRAPHQL_URL,
+                        json={"query": ANILIST_STAFF_QUERY, "variables": variables},
+                        timeout=8.0,
+                    )
+
+                resp = await upstream_request_manager.execute(
+                    "anilist",
+                    _fetch_staff,
+                    priority=RequestPriority.INTERACTIVE,
+                    dedupe_key=cache_key,
+                    action_name="voice_actor_staff",
+                    timeout=8.0,
                 )
                 if resp.status_code == 200:
-                    anilist_staff_data = resp.json().get("data", {}).get("Staff")
-        except Exception as e:
-            logger.warning(f"Failed querying AniList Staff for {target_name}: {e}")
+                    anilist_staff_data = (resp.json().get("data") or {}).get("Staff")
+                    if anilist_staff_data:
+                        await cache_service.set_json(cache_key, anilist_staff_data, ttl_seconds=604800)
+            except Exception as e:
+                logger.warning(f"Failed querying AniList Staff for {target_name}: {e}")
 
         # If voice actor was not found locally or on AniList, return None
         if not local_va and not anilist_staff_data and not roles_dict:
@@ -280,15 +308,17 @@ class VoiceActorService:
             )
 
             # Process AniList characterMedia
-            media_edges = anilist_staff_data.get("characterMedia", {}).get("edges", [])
+            media_edges = (anilist_staff_data.get("characterMedia") or {}).get("edges") or []
             for edge in media_edges:
+                if not isinstance(edge, dict):
+                    continue
                 node = edge.get("node") or {}
                 node_id = node.get("id")
                 chars = edge.get("characters") or []
-                char_first = chars[0] if chars else {}
+                char_first = chars[0] if chars and isinstance(chars[0], dict) else {}
 
-                c_name = char_first.get("name", {}).get("full") if isinstance(char_first, dict) else "Character"
-                c_img = char_first.get("image", {}).get("medium") if isinstance(char_first, dict) else None
+                c_name = (char_first.get("name") or {}).get("full") or "Character"
+                c_img = (char_first.get("image") or {}).get("medium")
 
                 t_obj = node.get("title") or {}
                 a_title = t_obj.get("english") or t_obj.get("romaji") or "Anime"

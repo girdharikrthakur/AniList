@@ -1,6 +1,8 @@
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
+from app.core.network import extract_client_ip
+from app.core.rate_limit import rate_limit_dependency
 from app.db.database import get_db
 from app.dependencies import get_current_user, get_current_user_optional
 from app.models.user import User
@@ -18,7 +20,7 @@ async def submit_report(
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     """Submit a new issue, UI/UX glitch, data correction, or moderation report."""
-    client_ip = request.client.host if request.client else None
+    client_ip = extract_client_ip(request)
     report = await report_service.create_user_report(
         db=db,
         payload=payload,
@@ -28,7 +30,11 @@ async def submit_report(
     return ReportResponse.model_validate(report)
 
 
-@router.get("/ticket/{ticket_id}", response_model=ReportSummaryResponse)
+@router.get(
+    "/ticket/{ticket_id}",
+    response_model=ReportSummaryResponse,
+    dependencies=[Depends(rate_limit_dependency("reports_ticket_lookup", limit=30, window_seconds=60))],
+)
 async def get_report_status(
     ticket_id: str,
     db: AsyncSession = Depends(get_db),

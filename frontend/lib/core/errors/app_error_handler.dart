@@ -97,7 +97,10 @@ class AppErrorFormatter {
       );
     }
 
-    if (error is TypeError || error is StateError || error is RangeError) {
+    if (error is TypeError ||
+        error is StateError ||
+        error is RangeError ||
+        error is ArgumentError) {
       return FriendlyError(
         kind: AppErrorKind.unknown,
         title: 'Unable to Open Content',
@@ -150,7 +153,7 @@ class AppErrorFormatter {
 
       case DioExceptionType.badResponse:
         final status = err.response?.statusCode;
-        final rawDetail = _extractDetail(err.response?.data) ?? err.message;
+        final rawDetail = extractDetailMessage(err.response?.data) ?? err.message;
         return _formatHttpStatus(
           status,
           rawDetail,
@@ -172,11 +175,18 @@ class AppErrorFormatter {
 
     switch (status) {
       case 404:
+        final effectiveSubject = (fallbackSubject != null && fallbackSubject.trim().isNotEmpty)
+            ? fallbackSubject
+            : ((rawDetail != null && (rawDetail.toLowerCase().contains('voice actor') || rawDetail.toLowerCase().contains('seiyuu')))
+                ? 'voice actor'
+                : null);
         return FriendlyError(
           kind: AppErrorKind.notFound,
-          title: _notFoundTitle(fallbackSubject),
-          message: _notFoundMessage(fallbackSubject),
-          actionHint: 'Try refreshing the catalog or browsing another entry.',
+          title: _notFoundTitle(effectiveSubject),
+          message: _notFoundMessage(effectiveSubject),
+          actionHint: (effectiveSubject != null && effectiveSubject.contains('voice actor'))
+              ? 'Try picking a different voice actor or refreshing.'
+              : 'Try refreshing the catalog or browsing another entry.',
         );
       case 401:
         return const FriendlyError(
@@ -230,12 +240,20 @@ class AppErrorFormatter {
   }) {
     final lower = raw.toLowerCase();
 
+    final effectiveSubject = (fallbackSubject != null && fallbackSubject.trim().isNotEmpty)
+        ? fallbackSubject
+        : ((lower.contains('voice actor') || lower.contains('seiyuu'))
+            ? 'voice actor'
+            : null);
+
     if (lower.contains('not found') || lower.contains('404')) {
       return FriendlyError(
         kind: AppErrorKind.notFound,
-        title: _notFoundTitle(fallbackSubject),
-        message: _notFoundMessage(fallbackSubject),
-        actionHint: 'Try refreshing or picking a different title.',
+        title: _notFoundTitle(effectiveSubject),
+        message: _notFoundMessage(effectiveSubject),
+        actionHint: (effectiveSubject != null && effectiveSubject.contains('voice actor'))
+            ? 'Try picking a different voice actor or refreshing.'
+            : 'Try refreshing or picking a different title.',
       );
     }
     if (lower.contains('socketexception') ||
@@ -274,7 +292,7 @@ class AppErrorFormatter {
     }
 
     final sanitized = _sanitizeText(raw);
-    if (sanitized != null && !_looksTechnical(sanitized)) {
+    if (sanitized != null && !looksTechnical(sanitized)) {
       return FriendlyError(
         kind: AppErrorKind.unknown,
         title: 'Something Went Wrong',
@@ -291,11 +309,32 @@ class AppErrorFormatter {
     );
   }
 
-  static String? _extractDetail(dynamic data) {
+  /// Extracts a human-readable error message from API response payloads,
+  /// including FastAPI/Pydantic 422 validation error lists.
+  static String? extractDetailMessage(dynamic data) {
     if (data is Map) {
       final detail = data['detail'] ?? data['message'] ?? data['error'];
       if (detail is String && detail.trim().isNotEmpty) {
         return detail.trim();
+      }
+      if (detail is List && detail.isNotEmpty) {
+        final messages = <String>[];
+        for (final item in detail) {
+          if (item is Map && item['msg'] is String) {
+            var msg = (item['msg'] as String).trim();
+            if (msg.startsWith('Value error, ')) {
+              msg = msg.substring('Value error, '.length).trim();
+            }
+            if (msg.isNotEmpty) {
+              messages.add(msg);
+            }
+          } else if (item is String && item.trim().isNotEmpty) {
+            messages.add(item.trim());
+          }
+        }
+        if (messages.isNotEmpty) {
+          return messages.first;
+        }
       }
     } else if (data is String && data.trim().isNotEmpty) {
       return data.trim();
@@ -310,13 +349,13 @@ class AppErrorFormatter {
     text = text.replaceFirst(_rawExceptionPrefix, '').trim();
     // Strip embedded newline stack dumps if any exist
     final firstLine = text.split('\n').first.trim();
-    if (firstLine.isEmpty || _looksTechnical(firstLine)) {
+    if (firstLine.isEmpty || looksTechnical(firstLine)) {
       return null;
     }
     return firstLine;
   }
 
-  static bool _looksTechnical(String text) {
+  static bool looksTechnical(String text) {
     final lower = text.toLowerCase();
     return lower.contains('dioexception') ||
         lower.contains('stacktrace') ||
@@ -325,6 +364,9 @@ class AppErrorFormatter {
         lower.contains('null check operator') ||
         lower.contains('nosuchmethoderror') ||
         lower.contains('xmlhttprequest') ||
+        lower.contains('socketexception') ||
+        lower.contains('connection refused') ||
+        lower.contains('failed host lookup') ||
         lower.contains('errno') ||
         lower.startsWith('instance of ');
   }
@@ -332,9 +374,12 @@ class AppErrorFormatter {
   static String _notFoundTitle(String? subject) {
     final s = subject?.trim().toLowerCase();
     if (s == null || s.isEmpty) return 'Content Not Found';
+    if (s.contains('voice actor') || s.contains('actor') || s.contains('seiyuu')) return 'Voice Actor Unavailable';
     if (s.contains('anime')) return 'Anime Unavailable';
     if (s.contains('post')) return 'Post Unavailable';
     if (s.contains('schedule')) return 'Schedule Unavailable';
+    if (s.contains('vibe')) return 'Vibe Search Unavailable';
+    if (s.contains('party') || s.contains('room')) return 'Watch Party Room Unavailable';
     return 'Content Not Found';
   }
 
@@ -342,6 +387,9 @@ class AppErrorFormatter {
     final s = subject?.trim().toLowerCase();
     if (s == null || s.isEmpty) {
       return 'The requested item could not be found or is no longer available.';
+    }
+    if (s.contains('voice actor') || s.contains('actor') || s.contains('seiyuu')) {
+      return 'Voice actor data is not available.';
     }
     if (s.contains('anime')) {
       return 'This anime is not in our local catalog yet or could not be located.';
@@ -352,6 +400,9 @@ class AppErrorFormatter {
     if (s.contains('schedule')) {
       return 'No broadcast schedule data was found for this selection.';
     }
+    if (s.contains('party') || s.contains('room')) {
+      return 'The requested watch party room could not be found.';
+    }
     return 'The requested $subject could not be found.';
   }
 
@@ -359,6 +410,9 @@ class AppErrorFormatter {
     final s = subject?.trim();
     if (s == null || s.isEmpty) {
       return 'We ran into a problem loading this content.';
+    }
+    if (s.toLowerCase().contains('voice actor') || s.toLowerCase().contains('seiyuu')) {
+      return 'Voice actor data is not available.';
     }
     return 'We could not load $s right now.';
   }

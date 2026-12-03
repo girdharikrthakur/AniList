@@ -1,4 +1,5 @@
 import uuid
+from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 from app.auth.jwt import create_access_token
@@ -7,10 +8,23 @@ from app.main import app
 from app.models.anime import Anime
 from app.models.episode import Episode
 from app.models.user import User
+from app.services.sync.anilist_client import anilist_client
+from app.services.sync.jikan_client import jikan_client
+from app.services.sync.kitsu_client import kitsu_client
+from app.services.sync.imdb_client import imdb_client
 
 
 @pytest.mark.asyncio
-async def test_manga_bridge_and_episode_notes_and_calendar():
+async def test_manga_bridge_and_episode_notes_and_calendar(monkeypatch):
+    monkeypatch.setattr(anilist_client, "get_anime_by_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(anilist_client, "search", AsyncMock(return_value=[]))
+    monkeypatch.setattr(anilist_client, "get_relations_and_airing", AsyncMock(return_value={}))
+    monkeypatch.setattr(jikan_client, "get_pictures", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "get_relations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "get_themes", AsyncMock(return_value={"openings": [], "endings": []}))
+    monkeypatch.setattr(kitsu_client, "get_anime_info", AsyncMock(return_value=None))
+    monkeypatch.setattr(kitsu_client, "get_screenshots", AsyncMock(return_value=[]))
+    monkeypatch.setattr(imdb_client, "get_imdb_details", AsyncMock(return_value={}))
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -102,7 +116,23 @@ async def test_manga_bridge_and_episode_notes_and_calendar():
         assert receipt["average_note_rating"] == 9.5
         assert receipt["receipt_code"].startswith("ANITRACK-RC-")
 
-        # 6. Fetch Airing Calendar .ics
+        # 6. Fetch Airing Calendar .ics (unscheduled finished returns 404; real RELEASING returns .ics)
+        cal_missing = await client.get(f"/api/v1/anime/{anime_id}/schedule/calendar.ics")
+        assert cal_missing.status_code == 404
+
+        import json
+        from sqlalchemy import update
+        async with async_session_factory() as db:
+            await db.execute(
+                update(Anime)
+                .where(Anime.id == anime_id)
+                .values(
+                    status="RELEASING",
+                    next_airing_episode_json=json.dumps({"episode": 5, "airingAt": 1776000000}),
+                )
+            )
+            await db.commit()
+
         cal_resp = await client.get(f"/api/v1/anime/{anime_id}/schedule/calendar.ics")
         assert cal_resp.status_code == 200
         assert "text/calendar" in cal_resp.headers.get("content-type", "")

@@ -7,6 +7,8 @@ interface BulkActionBarProps {
   onClear: () => void;
   onBulkDelete: () => void;
   isDeleting?: boolean;
+  deleteDisabled?: boolean;
+  deleteDisabledReason?: string;
   extraActions?: React.ReactNode;
 }
 
@@ -17,6 +19,8 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
   onClear,
   onBulkDelete,
   isDeleting = false,
+  deleteDisabled = false,
+  deleteDisabledReason,
   extraActions,
 }) => {
   const [confirming, setConfirming] = useState(false);
@@ -80,6 +84,14 @@ export const BulkActionBar: React.FC<BulkActionBarProps> = ({
                 Cancel
               </button>
             </div>
+          </div>
+        ) : deleteDisabled ? (
+          <div
+            title={deleteDisabledReason || 'Deletion requires higher privileges'}
+            className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-200 dark:bg-white/10 px-3.5 py-2 sm:py-1.5 font-semibold text-slate-400 dark:text-slate-500 cursor-not-allowed w-full sm:w-auto shadow-xs text-xs"
+          >
+            <IconTrash className="h-3.5 w-3.5" />
+            <span>Delete Locked ({deleteDisabledReason || 'Admin Only'})</span>
           </div>
         ) : (
           <button

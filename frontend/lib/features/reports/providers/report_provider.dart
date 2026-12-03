@@ -1,8 +1,8 @@
-import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/activity_provider.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
@@ -84,8 +84,8 @@ class ReportDiagnostics {
     String osVer = 'Windows';
     try {
       if (!kIsWeb) {
-        platformName = Platform.operatingSystem;
-        osVer = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+        platformName = defaultTargetPlatform.name;
+        osVer = defaultTargetPlatform.name;
       } else {
         platformName = 'web';
         osVer = 'Web Browser';
@@ -104,7 +104,7 @@ class ReportDiagnostics {
 
     return ReportDiagnostics(
       platform: platformName,
-      appVersion: '0.1.0',
+      appVersion: AppConstants.appVersion,
       osVersion: osVer,
       deviceModel: hwMetrics?.deviceModel,
       screenResolution: resStr,
@@ -128,8 +128,8 @@ class ReportDiagnostics {
     String osVer = 'Windows';
     try {
       if (!kIsWeb) {
-        platformName = Platform.operatingSystem;
-        osVer = '${Platform.operatingSystem} ${Platform.operatingSystemVersion}';
+        platformName = defaultTargetPlatform.name;
+        osVer = defaultTargetPlatform.name;
       } else {
         platformName = 'web';
         osVer = 'Web Browser';
@@ -141,7 +141,7 @@ class ReportDiagnostics {
 
     return ReportDiagnostics(
       platform: platformName,
-      appVersion: '0.1.0',
+      appVersion: AppConstants.appVersion,
       osVersion: osVer,
       screenResolution: resStr,
       activeRoute: activeRoute,
@@ -158,14 +158,14 @@ class ReportNotifier extends StateNotifier<ReportSubmitState> {
 
   ReportNotifier(this._ref, this._dio) : super(const ReportSubmitIdle()) {
     // Attempt background sync of queued offline reports if any
-    _syncQueuedReports();
+    syncQueuedReports();
   }
 
   void reset() {
     state = const ReportSubmitIdle();
   }
 
-  Future<void> _syncQueuedReports() async {
+  Future<void> syncQueuedReports() async {
     try {
       final box = _ref.read(settingsCacheBoxProvider);
       final rawList = box.get(_offlineQueueKey);
@@ -259,7 +259,9 @@ class ReportNotifier extends StateNotifier<ReportSubmitState> {
         try {
           final box = _ref.read(settingsCacheBoxProvider);
           final rawList = box.get(_offlineQueueKey);
-          final list = rawList is List ? List<Map<String, dynamic>>.from(rawList) : <Map<String, dynamic>>[];
+          final list = rawList is List
+              ? rawList.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList()
+              : <Map<String, dynamic>>[];
           list.add(payload);
           await box.put(_offlineQueueKey, list);
           state = const ReportSubmitSuccess(
@@ -271,7 +273,7 @@ class ReportNotifier extends StateNotifier<ReportSubmitState> {
       }
       state = ReportSubmitFailure(AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'issue report'));
     } catch (e) {
-      state = ReportSubmitFailure(e.toString());
+      state = ReportSubmitFailure(AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'issue report'));
     }
   }
 

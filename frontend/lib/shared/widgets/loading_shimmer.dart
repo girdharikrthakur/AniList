@@ -3,6 +3,89 @@ import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/shared/widgets/anime_card.dart';
 import 'package:anitrack/shared/widgets/anime_grid_delegate.dart';
 
+class _ShimmerAnimationInherited extends InheritedWidget {
+  final Animation<double> animation;
+
+  const _ShimmerAnimationInherited({
+    required this.animation,
+    required super.child,
+  });
+
+  static Animation<double>? maybeOf(BuildContext context) {
+    return context
+        .dependOnInheritedWidgetOfExactType<_ShimmerAnimationInherited>()
+        ?.animation;
+  }
+
+  @override
+  bool updateShouldNotify(_ShimmerAnimationInherited oldWidget) =>
+      !identical(oldWidget.animation, animation);
+}
+
+/// Provides a single shared [AnimationController] for all descendant [ShimmerBox]
+/// widgets so large skeleton grids run 1 ticker instead of dozens, and honors
+/// reduced-motion settings automatically.
+class ShimmerTickerScope extends StatefulWidget {
+  final Widget child;
+
+  const ShimmerTickerScope({super.key, required this.child});
+
+  @override
+  State<ShimmerTickerScope> createState() => _ShimmerTickerScopeState();
+}
+
+class _ShimmerTickerScopeState extends State<ShimmerTickerScope>
+    with SingleTickerProviderStateMixin {
+  AnimationController? _controller;
+  Animation<double>? _animation;
+  bool _reducedMotion = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final disable = MediaQuery.disableAnimationsOf(context);
+    if (disable) {
+      _reducedMotion = true;
+      _controller?.stop();
+    } else {
+      _reducedMotion = false;
+      _ensureController();
+      if (_controller != null && !_controller!.isAnimating) {
+        _controller!.repeat(reverse: true);
+      }
+    }
+  }
+
+  void _ensureController() {
+    if (_controller != null) return;
+    final ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1400),
+    );
+    _controller = ctrl;
+    _animation = Tween<double>(begin: 0.3, end: 0.78).animate(
+      CurvedAnimation(parent: ctrl, curve: Curves.easeInOut),
+    );
+  }
+
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_reducedMotion || _animation == null) {
+      return widget.child;
+    }
+    return _ShimmerAnimationInherited(
+      animation: _animation!,
+      child: widget.child,
+    );
+  }
+}
+
 class ShimmerBox extends StatefulWidget {
   final double width;
   final double height;
@@ -21,41 +104,68 @@ class ShimmerBox extends StatefulWidget {
 
 class _ShimmerBoxState extends State<ShimmerBox>
     with SingleTickerProviderStateMixin {
-  late AnimationController _controller;
-  late Animation<double> _animation;
+  AnimationController? _ownedController;
+  Animation<double>? _ownedAnimation;
 
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
+  void _ensureOwnedAnimation() {
+    if (_ownedController != null) return;
+    final ctrl = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1400),
     )..repeat(reverse: true);
-    _animation = Tween<double>(begin: 0.3, end: 0.78).animate(
-      CurvedAnimation(parent: _controller, curve: Curves.easeInOut),
+    _ownedController = ctrl;
+    _ownedAnimation = Tween<double>(begin: 0.3, end: 0.78).animate(
+      CurvedAnimation(parent: ctrl, curve: Curves.easeInOut),
     );
   }
 
   @override
   void dispose() {
-    _controller.dispose();
+    _ownedController?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final radius = widget.borderRadius ?? BorderRadius.circular(12);
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _ownedController?.stop();
+      return Container(
+        width: widget.width,
+        height: widget.height,
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.52),
+          borderRadius: radius,
+        ),
+      );
+    }
+
+    final sharedAnim = _ShimmerAnimationInherited.maybeOf(context);
+    final Animation<double> anim;
+    if (sharedAnim != null) {
+      if (_ownedController != null) {
+        _ownedController!.dispose();
+        _ownedController = null;
+        _ownedAnimation = null;
+      }
+      anim = sharedAnim;
+    } else {
+      _ensureOwnedAnimation();
+      anim = _ownedAnimation!;
+    }
+
     return AnimatedBuilder(
-      animation: _animation,
+      animation: anim,
       builder: (context, child) {
         return Container(
           width: widget.width,
           height: widget.height,
           decoration: BoxDecoration(
             color: colorScheme.surfaceContainerHighest.withValues(
-              alpha: _animation.value,
+              alpha: anim.value,
             ),
-            borderRadius: widget.borderRadius ?? BorderRadius.circular(12),
+            borderRadius: radius,
           ),
         );
       },
@@ -208,16 +318,18 @@ class ShimmerCardRow extends StatelessWidget {
       textScale: textScale,
       verticalPadding: 16.0,
     );
-    return SizedBox(
-      height: rowHeight,
-      child: ListView.separated(
-        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-        scrollDirection: Axis.horizontal,
-        clipBehavior: Clip.none,
-        physics: const NeverScrollableScrollPhysics(),
-        itemCount: count,
-        separatorBuilder: (_, _) => SizedBox(width: spacing),
-        itemBuilder: (_, _) => ShimmerAnimeCard(width: cardWidth),
+    return ShimmerTickerScope(
+      child: SizedBox(
+        height: rowHeight,
+        child: ListView.separated(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          scrollDirection: Axis.horizontal,
+          clipBehavior: Clip.none,
+          physics: const NeverScrollableScrollPhysics(),
+          itemCount: count,
+          separatorBuilder: (_, _) => SizedBox(width: spacing),
+          itemBuilder: (_, _) => ShimmerAnimeCard(width: cardWidth),
+        ),
       ),
     );
   }
@@ -235,21 +347,23 @@ class ShimmerGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
-        return GridView.builder(
-          physics: const NeverScrollableScrollPhysics(),
-          shrinkWrap: true,
-          padding: const EdgeInsets.all(16),
-          gridDelegate: AnimeGridDelegate.posterGrid(
-            maxWidth: constraints.maxWidth,
-            textScale: textScale,
-          ),
-          itemCount: count,
-          itemBuilder: (_, _) => const ShimmerAnimeCard(),
-        );
-      },
+    return ShimmerTickerScope(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
+          return GridView.builder(
+            physics: const NeverScrollableScrollPhysics(),
+            shrinkWrap: true,
+            padding: const EdgeInsets.all(16),
+            gridDelegate: AnimeGridDelegate.posterGrid(
+              maxWidth: constraints.maxWidth,
+              textScale: textScale,
+            ),
+            itemCount: count,
+            itemBuilder: (_, _) => const ShimmerAnimeCard(),
+          );
+        },
+      ),
     );
   }
 }
@@ -388,38 +502,40 @@ class ShimmerCompactAnimeGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final w = constraints.maxWidth;
-        final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
-        if (w >= 1020) {
-          final cols = (w / 340).floor().clamp(3, 5);
+    return ShimmerTickerScope(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final w = constraints.maxWidth;
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
+          if (w >= 1020) {
+            final cols = (w / 340).floor().clamp(3, 5);
+            return GridView.builder(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: cols,
+                mainAxisExtent: 96,
+                mainAxisSpacing: 10,
+                crossAxisSpacing: 12,
+              ),
+              itemCount: count,
+              itemBuilder: (_, _) => const ShimmerCompactAnimeCard(),
+            );
+          }
           return GridView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-              crossAxisCount: cols,
-              mainAxisExtent: 96,
-              mainAxisSpacing: 10,
-              crossAxisSpacing: 12,
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            gridDelegate: AnimeGridDelegate.posterGrid(
+              maxWidth: w,
+              horizontalPadding: 24,
+              crossAxisSpacing: w < AppBreakpoints.mobile ? 8 : 12,
+              mainAxisSpacing: 12,
+              textScale: textScale,
+              extraBottomExtent: 34,
             ),
             itemCount: count,
-            itemBuilder: (_, _) => const ShimmerCompactAnimeCard(),
+            itemBuilder: (_, _) => const ShimmerAnimeCard(),
           );
-        }
-        return GridView.builder(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-          gridDelegate: AnimeGridDelegate.posterGrid(
-            maxWidth: w,
-            horizontalPadding: 24,
-            crossAxisSpacing: w < AppBreakpoints.mobile ? 8 : 12,
-            mainAxisSpacing: 12,
-            textScale: textScale,
-            extraBottomExtent: 34,
-          ),
-          itemCount: count,
-          itemBuilder: (_, _) => const ShimmerAnimeCard(),
-        );
-      },
+        },
+      ),
     );
   }
 }
@@ -486,29 +602,31 @@ class ShimmerScheduleGrid extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        final width = constraints.maxWidth;
-        final paddingH = width < AppBreakpoints.mobile ? 12.0 : 16.0;
-        final spacing = width < AppBreakpoints.mobile ? 8.0 : 16.0;
-        final crossAxisCount = (width / 320).floor().clamp(3, 5);
-        final cardWidth =
-            (width - (paddingH * 2) - ((crossAxisCount - 1) * spacing)) / crossAxisCount;
-        final isCompactVertical = cardWidth < 235.0;
-        final mainAxisExtent = isCompactVertical ? (cardWidth * 1.35) + 64.0 : 148.0;
-        return GridView.builder(
-          padding: EdgeInsets.all(paddingH),
-          gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-            crossAxisCount: crossAxisCount,
-            crossAxisSpacing: spacing,
-            mainAxisSpacing: spacing,
-            mainAxisExtent: mainAxisExtent,
-          ),
-          itemCount: count,
-          itemBuilder: (_, _) =>
-              isCompactVertical ? const ShimmerAnimeCard() : const _ShimmerScheduleCard(),
-        );
-      },
+    return ShimmerTickerScope(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final width = constraints.maxWidth;
+          final paddingH = width < AppBreakpoints.mobile ? 12.0 : 16.0;
+          final spacing = width < AppBreakpoints.mobile ? 8.0 : 16.0;
+          final crossAxisCount = (width / 320).floor().clamp(3, 5);
+          final cardWidth =
+              (width - (paddingH * 2) - ((crossAxisCount - 1) * spacing)) / crossAxisCount;
+          final isCompactVertical = cardWidth < 235.0;
+          final mainAxisExtent = isCompactVertical ? (cardWidth * 1.35) + 64.0 : 148.0;
+          return GridView.builder(
+            padding: EdgeInsets.all(paddingH),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: crossAxisCount,
+              crossAxisSpacing: spacing,
+              mainAxisSpacing: spacing,
+              mainAxisExtent: mainAxisExtent,
+            ),
+            itemCount: count,
+            itemBuilder: (_, _) =>
+                isCompactVertical ? const ShimmerAnimeCard() : const _ShimmerScheduleCard(),
+          );
+        },
+      ),
     );
   }
 }
@@ -603,55 +721,57 @@ class ShimmerPostFeed extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (singleColumnConstrained) {
-          return Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 780),
-              child: ListView.separated(
-                padding: const EdgeInsets.fromLTRB(16, 12, 16, 84),
-                itemCount: 4,
-                separatorBuilder: (_, _) => const SizedBox(height: 14),
-                itemBuilder: (_, idx) => ShimmerFeedPostCard(showMedia: idx.isEven),
+    return ShimmerTickerScope(
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (singleColumnConstrained) {
+            return Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 780),
+                child: ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 12, 16, 84),
+                  itemCount: 4,
+                  separatorBuilder: (_, _) => const SizedBox(height: 14),
+                  itemBuilder: (_, idx) => ShimmerFeedPostCard(showMedia: idx.isEven),
+                ),
               ),
-            ),
-          );
-        }
+            );
+          }
 
-        final w = constraints.maxWidth;
-        final columns = w >= AppBreakpoints.desktop
-            ? 3
-            : w >= 760
-                ? 2
-                : 1;
+          final w = constraints.maxWidth;
+          final columns = w >= AppBreakpoints.desktop
+              ? 3
+              : w >= 760
+                  ? 2
+                  : 1;
 
-        if (columns == 1) {
-          return ListView.separated(
+          if (columns == 1) {
+            return ListView.separated(
+              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+              itemCount: 4,
+              separatorBuilder: (_, _) => const SizedBox(height: 14),
+              itemBuilder: (_, idx) => ShimmerFeedPostCard(showMedia: idx.isEven),
+            );
+          }
+
+          final cardWidth = ((w - 40 - (columns - 1) * 16) / columns).clamp(260.0, 520.0);
+          return SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-            itemCount: 4,
-            separatorBuilder: (_, _) => const SizedBox(height: 14),
-            itemBuilder: (_, idx) => ShimmerFeedPostCard(showMedia: idx.isEven),
-          );
-        }
-
-        final cardWidth = ((w - 40 - (columns - 1) * 16) / columns).clamp(260.0, 520.0);
-        return SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-          child: Wrap(
-            spacing: 16,
-            runSpacing: 16,
-            children: List.generate(
-              columns * 2,
-              (idx) => SizedBox(
-                width: cardWidth,
-                child: ShimmerFeedPostCard(showMedia: idx % 2 == 0),
+            child: Wrap(
+              spacing: 16,
+              runSpacing: 16,
+              children: List.generate(
+                columns * 2,
+                (idx) => SizedBox(
+                  width: cardWidth,
+                  child: ShimmerFeedPostCard(showMedia: idx % 2 == 0),
+                ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }
@@ -664,9 +784,10 @@ class ShimmerPostDetailPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return Scaffold(
-      appBar: AppBar(title: Text(title)),
-      body: SingleChildScrollView(
+    return ShimmerTickerScope(
+      child: Scaffold(
+        appBar: AppBar(title: Text(title)),
+        body: SingleChildScrollView(
         padding: const EdgeInsets.fromLTRB(16, 12, 16, 36),
         child: Align(
           alignment: Alignment.topCenter,
@@ -734,6 +855,7 @@ class ShimmerPostDetailPage extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }
@@ -787,7 +909,8 @@ class ShimmerAdminOverviewSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SingleChildScrollView(
+    return ShimmerTickerScope(
+      child: SingleChildScrollView(
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -843,6 +966,7 @@ class ShimmerAdminOverviewSkeleton extends StatelessWidget {
           ),
         ],
       ),
+    ),
     );
   }
 }
@@ -864,7 +988,8 @@ class ShimmerAdminListSkeleton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ListView.separated(
+    return ShimmerTickerScope(
+      child: ListView.separated(
       shrinkWrap: shrinkWrap,
       physics: shrinkWrap ? const NeverScrollableScrollPhysics() : null,
       padding: padding,
@@ -896,6 +1021,7 @@ class ShimmerAdminListSkeleton extends StatelessWidget {
           ],
         ),
       ),
+    ),
     );
   }
 }

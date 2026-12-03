@@ -32,14 +32,13 @@ flutter clean
 flutter pub get
 
 # 2. Compile optimized production Web bundle
-flutter build web --release `
-  --web-renderer canvaskit `
+flutter build web --release --no-wasm-dry-run `
   --dart-define=ANITRACK_API_BASE_URL=https://api.yourdomain.com/api/v1 `
   --dart-define=ANITRACK_WS_BASE_URL=wss://api.yourdomain.com
 ```
 
 ### Build Flags Explained:
-- `--web-renderer canvaskit`: Compiles Skia/CanvasKit WebAssembly. Required for high-performance rendering of glassmorphism backdrops, backdrop blur (`BackdropFilter`), and dynamic pill notification spring animations.
+- **CanvasKit (default in Flutter 3.29+)**: Flutter Web automatically compiles with CanvasKit (and optional `--wasm` Skwasm support) for high-performance rendering of glassmorphism backdrops, backdrop blur (`BackdropFilter`), and dynamic pill notification spring animations. *(Note: `--web-renderer` was removed in Flutter 3.29+ and should not be passed).*
 - `--base-href "/"`: Sets the root URL. If deploying under a subpath (such as `https://domain.com/app/`), append `--base-href "/app/"`.
 - **Output Artifacts**: Stored in `frontend/build/web/` (`index.html`, `main.dart.js`, `flutter.js`, `flutter_service_worker.js`, `assets/`, `canvaskit/`).
 
@@ -52,10 +51,10 @@ flutter build web --release `
 1. In the **Cloudflare Dashboard**, navigate to **Workers & Pages** → **Create Application** → **Pages** → **Connect to Git**.
 2. Configure build settings:
    - **Framework Preset**: `None`
-   - **Build command**: `cd frontend && flutter build web --release --web-renderer canvaskit`
+   - **Build command**: `cd frontend && flutter build web --release --no-wasm-dry-run`
    - **Build output directory**: `frontend/build/web`
 3. **Single Page Application (SPA) Routing**:
-   Create a file named `frontend/web/_redirects` (which copies to `build/web/_redirects` automatically):
+   [frontend/web/_redirects](file:///i:/Antigravity%20Projects/AniList/frontend/web/_redirects) is already included in the repository (and copies to `build/web/_redirects` automatically):
    ```text
    /*    /index.html   200
    ```
@@ -117,7 +116,7 @@ flutter build web --release `
    - Set up automatic builds: `No` (or `Yes` if using GitHub Actions)
 3. Deploy:
    ```powershell
-   flutter build web --release --web-renderer canvaskit
+   flutter build web --release --no-wasm-dry-run
    firebase deploy --only hosting
    ```
 
@@ -137,7 +136,7 @@ RUN flutter pub get
 COPY . .
 ARG API_URL=https://api.yourdomain.com/api/v1
 ARG WS_URL=wss://api.yourdomain.com
-RUN flutter build web --release --web-renderer canvaskit \
+RUN flutter build web --release --no-wasm-dry-run \
     --dart-define=ANITRACK_API_BASE_URL=${API_URL} \
     --dart-define=ANITRACK_WS_BASE_URL=${WS_URL}
 
@@ -230,7 +229,7 @@ server {
   1. Terminate SSL/TLS on your backend domain with Let's Encrypt or Cloudflare.
   2. Rebuild the Flutter web app ensuring `https://` and `wss://` are explicitly provided:
      ```powershell
-     flutter build web --release `
+     flutter build web --release --no-wasm-dry-run `
        --dart-define=ANITRACK_API_BASE_URL=https://api.yourdomain.com/api/v1 `
        --dart-define=ANITRACK_WS_BASE_URL=wss://api.yourdomain.com
      ```
@@ -245,9 +244,9 @@ server {
   ```
 - **Root Cause**: Corporate firewalls, strict Content Security Policies (CSP), or CDN blocks preventing downloads from third-party CanvasKit CDN URLs.
 - **Resolution**:
-  - Flutter by default downloads CanvasKit from unpkg. You can force Flutter to download and serve CanvasKit locally from your own host:
+  - Flutter builds include CanvasKit assets under `build/web/canvaskit/`. You can bundle and serve CanvasKit locally using `--no-web-resources-cdn` (or ensure your CSP allows `https://www.gstatic.com/flutter-canvaskit/`):
     ```powershell
-    flutter build web --release --web-renderer canvaskit
+    flutter build web --release --no-web-resources-cdn
     ```
   - Ensure your web server includes correct MIME type for WASM in `nginx.conf`:
     ```nginx

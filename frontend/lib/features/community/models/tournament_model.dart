@@ -1,3 +1,5 @@
+import 'package:anitrack/shared/models/anime_model.dart';
+
 class TournamentCompetitorModel {
   final int animeId;
   final String title;
@@ -17,7 +19,7 @@ class TournamentCompetitorModel {
     return TournamentCompetitorModel(
       animeId: json['anime_id'] as int,
       title: json['title'] as String? ?? 'Anime',
-      coverImage: json['cover_image'] as String?,
+      coverImage: resolveMediaUrl(json['cover_image']),
       seed: json['seed'] as int? ?? 1,
       votes: json['votes'] as int? ?? 0,
     );
@@ -60,6 +62,7 @@ class SeasonalTournamentModel {
   final int year;
   final String status;
   final int totalVotes;
+  final String? hostHandle;
   final List<TournamentMatchupModel> matchups;
 
   const SeasonalTournamentModel({
@@ -69,8 +72,19 @@ class SeasonalTournamentModel {
     required this.year,
     required this.status,
     required this.totalVotes,
+    this.hostHandle,
     required this.matchups,
   });
+
+  List<TournamentCompetitorModel> get orderedCompetitors {
+    final byId = <int, TournamentCompetitorModel>{};
+    for (final m in matchups) {
+      byId.putIfAbsent(m.competitor1.animeId, () => m.competitor1);
+      byId.putIfAbsent(m.competitor2.animeId, () => m.competitor2);
+    }
+    final list = byId.values.toList()..sort((a, b) => a.seed.compareTo(b.seed));
+    return list;
+  }
 
   factory SeasonalTournamentModel.fromJson(Map<String, dynamic> json) {
     final rawMatchups = (json['matchups'] as List<dynamic>?) ?? [];
@@ -81,6 +95,7 @@ class SeasonalTournamentModel {
       year: json['year'] as int? ?? 2024,
       status: json['status'] as String? ?? 'active',
       totalVotes: json['total_votes'] as int? ?? 0,
+      hostHandle: json['host_handle'] as String?,
       matchups: rawMatchups.map((m) => TournamentMatchupModel.fromJson(m as Map<String, dynamic>)).toList(),
     );
   }

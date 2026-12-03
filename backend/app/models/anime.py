@@ -30,7 +30,7 @@ class Anime(Base, TimestampMixin):
     banner_image: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
 
     status: Mapped[Optional[str]] = mapped_column(String(50), index=True, nullable=True)  # RELEASING, FINISHED, etc.
-    format: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # TV, MOVIE, OVA, ONA, SPECIAL
+    format: Mapped[Optional[str]] = mapped_column(String(50), index=True, nullable=True)  # TV, MOVIE, OVA, ONA, SPECIAL
     episodes: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     duration: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)  # minutes per episode
     season: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)  # SPRING, SUMMER, FALL, WINTER
@@ -40,11 +40,29 @@ class Anime(Base, TimestampMixin):
 
     avg_score: Mapped[Optional[float]] = mapped_column(Float, index=True, nullable=True)
     popularity: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)
-    trending: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    trending: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)
 
     imdb_id: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
     imdb_rating: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     imdb_votes: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
+    # Media, Ratings & Origin Expansion
+    trailer_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    trailer_site: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+    trailer_thumbnail: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+
+    age_rating: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # PG-13, R-17+, etc.
+    age_rating_guide: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
+
+    country_of_origin: Mapped[Optional[str]] = mapped_column(String(10), nullable=True)  # JP, CN, KR
+    original_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # MANGA, LIGHT_NOVEL, ORIGINAL, etc.
+
+    synonyms_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    staff_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    broadcast_day: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    broadcast_time: Mapped[Optional[str]] = mapped_column(String(20), nullable=True)
+    next_airing_episode_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     source: Mapped[str] = mapped_column(String(50), default="anilist", nullable=False)  # "anilist", "jikan", "custom"
     is_custom: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
@@ -58,8 +76,17 @@ class Anime(Base, TimestampMixin):
     manga_source_type: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # "Manga", "Light Novel", "Webtoon"
     manga_start_chapter: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # e.g. "102"
     manga_start_volume: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)  # e.g. "12"
+    manga_adapted_range: Mapped[Optional[str]] = mapped_column(String(80), nullable=True)  # e.g. "Ch. 1–60"
     manga_adaptation_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    manga_skipped_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     manga_read_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
+    manga_source_anilist_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    manga_verification_source: Mapped[Optional[str]] = mapped_column(String(50), nullable=True)
+
+    # Soft Delete & Tombstone Archival
+    is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    deleted_by_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     # Relationships
     genres: Mapped[List["AnimeGenre"]] = relationship("AnimeGenre", back_populates="anime", cascade="all, delete-orphan")
@@ -67,6 +94,7 @@ class Anime(Base, TimestampMixin):
     characters: Mapped[List["Character"]] = relationship("Character", back_populates="anime", cascade="all, delete-orphan")
     episodes_list: Mapped[List["Episode"]] = relationship("Episode", back_populates="anime", cascade="all, delete-orphan")
     streaming_links: Mapped[List["StreamingLink"]] = relationship("StreamingLink", back_populates="anime", cascade="all, delete-orphan")
+    audio_tracks: Mapped[List["AnimeAudioTrack"]] = relationship("AnimeAudioTrack", back_populates="anime", cascade="all, delete-orphan", lazy="selectin")
     studios: Mapped[List["AnimeStudio"]] = relationship("AnimeStudio", back_populates="anime", cascade="all, delete-orphan")
     watchlist_entries: Mapped[List["Watchlist"]] = relationship("Watchlist", back_populates="anime", cascade="all, delete-orphan")
     anitrack_ratings: Mapped[List["AnimeRating"]] = relationship("AnimeRating", back_populates="anime", cascade="all, delete-orphan")
@@ -75,6 +103,15 @@ class Anime(Base, TimestampMixin):
     __table_args__ = (
         Index("idx_anime_status_popularity", "status", "popularity"),
         Index("idx_anime_season_year_pop", "season_year", "season", "popularity"),
+        Index("idx_anime_score_popularity", "avg_score", "popularity"),
+        Index("idx_anime_year_score", "season_year", "avg_score"),
+        # High-performance catalog covering indexes for tombstone filtering (WHERE is_deleted = false)
+        Index("idx_anime_active_popularity", "is_deleted", "popularity"),
+        Index("idx_anime_active_score", "is_deleted", "avg_score"),
+        Index("idx_anime_active_trending", "is_deleted", "trending"),
+        Index("idx_anime_active_status_pop", "is_deleted", "status", "popularity"),
+        Index("idx_anime_active_format_pop", "is_deleted", "format", "popularity"),
+        Index("idx_anime_active_season_pop", "is_deleted", "season_year", "season", "popularity"),
     )
 
 
@@ -86,6 +123,10 @@ class AnimeGenre(Base):
 
     anime: Mapped["Anime"] = relationship("Anime", back_populates="genres")
 
+    __table_args__ = (
+        Index("idx_anime_genres_lookup", "genre", "anime_id"),
+    )
+
 
 class AnimeTag(Base):
     __tablename__ = "anime_tags"
@@ -94,8 +135,25 @@ class AnimeTag(Base):
     name: Mapped[str] = mapped_column(String(100), primary_key=True, index=True)
     rank: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     is_spoiler: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    category: Mapped[Optional[str]] = mapped_column(String(100), nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
     anime: Mapped["Anime"] = relationship("Anime", back_populates="tags")
+
+    __table_args__ = (
+        Index("idx_anime_tags_lookup", "name", "anime_id"),
+    )
+
+
+class TagDefinition(Base):
+    """Canonical AniList MediaTagCollection entry (categories & descriptions)."""
+
+    __tablename__ = "tag_definitions"
+
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
+    category: Mapped[Optional[str]] = mapped_column(String(100), index=True, nullable=True)
+    description: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    is_adult: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
 class Studio(Base):
@@ -125,6 +183,10 @@ class AnimeRelation(Base):
     anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True)
     related_anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True)
     relation_type: Mapped[str] = mapped_column(String(50), nullable=False)  # SEQUEL, PREQUEL, SIDE_STORY, etc.
+
+    __table_args__ = (
+        Index("idx_anime_relations_reverse", "related_anime_id", "relation_type"),
+    )
 
 
 class AnimeImage(Base, TimestampMixin):

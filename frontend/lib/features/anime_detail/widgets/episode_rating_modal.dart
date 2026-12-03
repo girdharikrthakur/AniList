@@ -157,21 +157,27 @@ class _EpisodeRatingModalState extends ConsumerState<EpisodeRatingModal> {
             final isSelected = _rating >= segVal;
 
             return Expanded(
-              child: GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onTap: () => setState(() => _rating = segVal),
+              child: Semantics(
+                button: true,
+                selected: isSelected,
+                label: 'Rate ${idx + 1} out of 10',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.click,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () => setState(() => _rating = segVal),
                 child: Container(
                   margin: const EdgeInsets.symmetric(horizontal: 1.5),
-                  height: 30,
+                  height: AppDimensions.controlSm,
                   decoration: BoxDecoration(
                     color: isSelected
                         ? colorScheme.primary
-                        : colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
+                        : colorScheme.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(6),
                     border: Border.all(
                       color: isSelected
                           ? colorScheme.primary
-                          : colorScheme.outline.withValues(alpha: 0.2),
+                          : AppSurfaces.borderColor(context),
                       width: 1,
                     ),
                   ),
@@ -189,7 +195,9 @@ class _EpisodeRatingModalState extends ConsumerState<EpisodeRatingModal> {
                   ),
                 ),
               ),
-            );
+            ),
+          ),
+        );
           }),
         ),
 

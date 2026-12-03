@@ -7,11 +7,14 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/router/guarded_navigation.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
 import 'package:anitrack/features/community/widgets/rich_block_renderer.dart';
+import 'package:anitrack/features/community/widgets/social_media_grid.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class FeedPostCard extends ConsumerWidget {
   final FeedPostCardModel post;
@@ -48,9 +51,17 @@ class FeedPostCard extends ConsumerWidget {
     final authState = ref.watch(authStateProvider);
     final currentUser = authState is Authenticated ? authState.user : null;
     final canEdit =
-        currentUser != null && (currentUser.id == post.author.id || currentUser.isAdmin);
+        currentUser != null && (currentUser.id == post.author.id || currentUser.canModerate);
     final accent = resolvePostAccentColor(post.style.accent, cs);
     final resolvedCover = resolveCommunityMediaUrl(post.coverImageUrl);
+    final resolvedAvatar = resolveCommunityMediaUrl(post.author.avatarUrl);
+    final socialImages = post.postType == 'social'
+        ? post.contentBlocks
+            .where((b) => b.type == 'image' && resolveCommunityMediaUrl(b.url) != null)
+            .map((b) => b.url!)
+            .take(4)
+            .toList()
+        : const <String>[];
     final mediaBlock = resolvedCover == null ? _firstMediaBlock() : null;
 
     Future<void> handleInteract(String kind, [String reaction = 'heart']) async {
@@ -63,17 +74,11 @@ class FeedPostCard extends ConsumerWidget {
           .toggleInteraction(post.id, kind: kind, reactionType: reaction);
     }
 
-    return Card(
-      elevation: 0,
-      clipBehavior: Clip.antiAlias,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(AppRadius.card),
-        side: BorderSide(
-          color: post.isPinned
-              ? accent.withValues(alpha: 0.65)
-              : cs.outlineVariant.withValues(alpha: 0.55),
-          width: 1,
-        ),
+    return GlassContainer(
+      borderRadius: BorderRadius.circular(AppRadius.card),
+      gradient: AppSurfaces.cardGradient(
+        context,
+        accentColor: post.isPinned ? accent : null,
       ),
       child: InkWell(
         onTap: () => GuardedNavigation.openPostDetail(context, ref, postId: post.id),
@@ -84,26 +89,36 @@ class FeedPostCard extends ConsumerWidget {
             if (post.style.layout == 'showcase' || post.isPinned)
               Container(height: 3.5, color: accent),
 
-            // Cover banner OR first attached media thumbnail preview
+            // Cover banner OR non-social single media preview at top
             if (resolvedCover != null)
               AspectRatio(
                 aspectRatio: 16 / 9,
                 child: CachedNetworkImage(
                   imageUrl: resolvedCover,
+                  memCacheWidth: 960,
+                  memCacheHeight: 540,
                   fit: BoxFit.cover,
                   errorWidget: (_, _, _) => const SizedBox.shrink(),
                 ),
               )
-            else if (mediaBlock != null && mediaBlock.type == 'image')
+            else if (post.postType != 'social' &&
+                mediaBlock != null &&
+                mediaBlock.type == 'image' &&
+                resolveCommunityMediaUrl(mediaBlock.url) != null)
               AspectRatio(
                 aspectRatio: 16 / 9,
                 child: CachedNetworkImage(
-                  imageUrl: resolveCommunityMediaUrl(mediaBlock.url) ?? '',
+                  imageUrl: resolveCommunityMediaUrl(mediaBlock.url)!,
+                  memCacheWidth: 960,
+                  memCacheHeight: 540,
                   fit: BoxFit.cover,
                   errorWidget: (_, _, _) => const SizedBox.shrink(),
                 ),
               )
-            else if (mediaBlock != null && mediaBlock.type == 'youtube' && mediaBlock.videoId != null)
+            else if (post.postType != 'social' &&
+                mediaBlock != null &&
+                mediaBlock.type == 'youtube' &&
+                mediaBlock.videoId != null)
               AspectRatio(
                 aspectRatio: 16 / 9,
                 child: Stack(
@@ -111,6 +126,8 @@ class FeedPostCard extends ConsumerWidget {
                   children: [
                     CachedNetworkImage(
                       imageUrl: 'https://img.youtube.com/vi/${mediaBlock.videoId}/hqdefault.jpg',
+                      memCacheWidth: 640,
+                      memCacheHeight: 360,
                       fit: BoxFit.cover,
                       errorWidget: (_, _, _) => Container(color: cs.surfaceContainerHighest),
                     ),
@@ -141,16 +158,21 @@ class FeedPostCard extends ConsumerWidget {
                       CircleAvatar(
                         radius: 15,
                         backgroundColor: accent.withValues(alpha: 0.18),
-                        child: Text(
-                          post.author.username.isNotEmpty
-                              ? post.author.username[0].toUpperCase()
-                              : '?',
-                          style: TextStyle(
-                            color: accent,
-                            fontWeight: FontWeight.bold,
-                            fontSize: 13,
-                          ),
-                        ),
+                        backgroundImage: resolvedAvatar != null
+                            ? CachedNetworkImageProvider(resolvedAvatar)
+                            : null,
+                        child: resolvedAvatar != null
+                            ? null
+                            : Text(
+                                post.author.username.isNotEmpty
+                                    ? post.author.username[0].toUpperCase()
+                                    : '?',
+                                style: TextStyle(
+                                  color: accent,
+                                  fontWeight: FontWeight.bold,
+                                  fontSize: 13,
+                                ),
+                              ),
                       ),
                       const SizedBox(width: 9),
                       Expanded(
@@ -205,18 +227,23 @@ class FeedPostCard extends ConsumerWidget {
                             ),
                           ),
                         ),
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.12),
-                          borderRadius: BorderRadius.circular(20),
-                        ),
-                        child: Text(
-                          post.categoryTag,
-                          style: TextStyle(
-                            color: accent,
-                            fontSize: 10.5,
-                            fontWeight: FontWeight.w700,
+                      Flexible(
+                        fit: FlexFit.loose,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: accent.withValues(alpha: 0.12),
+                            borderRadius: BorderRadius.circular(20),
+                          ),
+                          child: Text(
+                            post.categoryTag,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              color: accent,
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                       ),
@@ -257,6 +284,46 @@ class FeedPostCard extends ConsumerWidget {
                         post.style.fontStyle,
                       ),
                     ),
+                  ],
+
+                  // X / Twitter-style inline social media attachment below text
+                  if (post.postType == 'social' && resolvedCover == null) ...[
+                    if (socialImages.isNotEmpty) ...[
+                      const SizedBox(height: 10),
+                      SocialMediaGrid(imageUrls: socialImages, borderRadius: 12),
+                    ] else if (mediaBlock != null &&
+                        mediaBlock.type == 'youtube' &&
+                        mediaBlock.videoId != null) ...[
+                      const SizedBox(height: 10),
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(12),
+                        child: AspectRatio(
+                          aspectRatio: 16 / 9,
+                          child: Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              CachedNetworkImage(
+                                imageUrl: 'https://img.youtube.com/vi/${mediaBlock.videoId}/hqdefault.jpg',
+                                fit: BoxFit.cover,
+                                errorWidget: (_, _, _) => Container(color: cs.surfaceContainerHighest),
+                              ),
+                              Container(color: Colors.black.withValues(alpha: 0.25)),
+                              Center(
+                                child: Container(
+                                  width: 48,
+                                  height: 34,
+                                  decoration: BoxDecoration(
+                                    color: const Color(0xFFFF0000),
+                                    borderRadius: BorderRadius.circular(10),
+                                  ),
+                                  child: const Icon(Symbols.play_arrow, color: Colors.white, fill: 1),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
                   ],
 
                   if (post.linkedAnime != null) ...[
@@ -301,48 +368,55 @@ class FeedPostCard extends ConsumerWidget {
 
                   // INTERACTIONS ONLY BAR (No inline comments on feed cards)
                   Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
                     children: [
-                      _InteractionChip(
-                        icon: Symbols.favorite,
-                        filled: post.viewerLiked,
-                        activeColor: const Color(0xFFF43F5E),
-                        label: '${post.likesCount}',
-                        tooltip: 'Like',
-                        onTap: () => handleInteract('like', post.viewerReaction ?? 'heart'),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 4,
+                          runSpacing: 4,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            _InteractionChip(
+                              icon: Symbols.favorite,
+                              filled: post.viewerLiked,
+                              activeColor: AppColors.adaptAccent(context, const Color(0xFFF43F5E)),
+                              label: '${post.likesCount}',
+                              tooltip: 'Like',
+                              onTap: () => handleInteract('like', post.viewerReaction ?? 'heart'),
+                            ),
+                            _InteractionChip(
+                              icon: Symbols.repeat,
+                              filled: post.viewerReposted,
+                              activeColor: AppColors.adaptAccent(context, const Color(0xFF10B981)),
+                              label: '${post.repostsCount}',
+                              tooltip: 'Boost / Repost',
+                              onTap: () => handleInteract('repost'),
+                            ),
+                            _InteractionChip(
+                              icon: Symbols.bookmark,
+                              filled: post.viewerBookmarked,
+                              activeColor: accent,
+                              label: '${post.bookmarksCount}',
+                              tooltip: 'Save Bookmark',
+                              onTap: () => handleInteract('bookmark'),
+                            ),
+                            _InteractionChip(
+                              icon: Symbols.share,
+                              filled: false,
+                              activeColor: cs.onSurfaceVariant,
+                              label: '',
+                              tooltip: 'Copy Post Summary',
+                              onTap: () {
+                                Clipboard.setData(
+                                  ClipboardData(text: '${post.title ?? "AniTrack Post"} — ${post.excerpt}'),
+                                );
+                                AniToast.success(context, 'Post summary copied to clipboard!');
+                              },
+                            ),
+                          ],
+                        ),
                       ),
-                      const SizedBox(width: 6),
-                      _InteractionChip(
-                        icon: Symbols.repeat,
-                        filled: post.viewerReposted,
-                        activeColor: const Color(0xFF10B981),
-                        label: '${post.repostsCount}',
-                        tooltip: 'Boost / Repost',
-                        onTap: () => handleInteract('repost'),
-                      ),
-                      const SizedBox(width: 6),
-                      _InteractionChip(
-                        icon: Symbols.bookmark,
-                        filled: post.viewerBookmarked,
-                        activeColor: accent,
-                        label: '${post.bookmarksCount}',
-                        tooltip: 'Save Bookmark',
-                        onTap: () => handleInteract('bookmark'),
-                      ),
-                      const SizedBox(width: 6),
-                      _InteractionChip(
-                        icon: Symbols.share,
-                        filled: false,
-                        activeColor: cs.onSurfaceVariant,
-                        label: '',
-                        tooltip: 'Copy Post Summary',
-                        onTap: () {
-                          Clipboard.setData(
-                            ClipboardData(text: '${post.title ?? "AniTrack Post"} — ${post.excerpt}'),
-                          );
-                          AniToast.success(context, 'Post summary copied to clipboard!');
-                        },
-                      ),
-                      const Spacer(),
+                      const SizedBox(width: 8),
                       AniButton.ghost(
                         size: AniButtonSize.small,
                         customColor: accent,
@@ -384,9 +458,13 @@ class _InteractionChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     final color = filled ? activeColor : cs.onSurfaceVariant;
-    return Tooltip(
-      message: tooltip,
-      child: InkWell(
+    return Semantics(
+      button: true,
+      selected: filled,
+      label: label.isNotEmpty ? '$tooltip ($label)' : tooltip,
+      child: Tooltip(
+        message: tooltip,
+        child: InkWell(
         borderRadius: BorderRadius.circular(20),
         onTap: onTap,
         child: Container(
@@ -414,6 +492,7 @@ class _InteractionChip extends StatelessWidget {
           ),
         ),
       ),
+    ),
     );
   }
 }

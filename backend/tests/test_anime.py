@@ -1,8 +1,13 @@
 import pytest
+from unittest.mock import AsyncMock
 from httpx import ASGITransport, AsyncClient
 from app.db.database import async_session_factory
 from app.main import app
 from app.services.anime_service import AnimeService
+from app.services.sync.anilist_client import anilist_client
+from app.services.sync.jikan_client import jikan_client
+from app.services.sync.kitsu_client import kitsu_client
+from app.services.sync.imdb_client import imdb_client
 
 MOCK_ANILIST_PAYLOAD = {
     "id": 1535,
@@ -77,8 +82,24 @@ MOCK_ANILIST_PAYLOAD = {
 }
 
 
+def _mock_empty_external_sources(monkeypatch):
+    monkeypatch.setattr(anilist_client, "get_catalog_page", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(anilist_client, "get_anime_by_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(anilist_client, "get_relations_and_airing", AsyncMock(return_value={}))
+    monkeypatch.setattr(anilist_client, "get_airing_schedule", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(jikan_client, "get_pictures", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "get_relations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(jikan_client, "get_themes", AsyncMock(return_value={"openings": [], "endings": []}))
+    monkeypatch.setattr(kitsu_client, "search_anime", AsyncMock(return_value=([], False)))
+    monkeypatch.setattr(kitsu_client, "get_anime_info", AsyncMock(return_value=None))
+    monkeypatch.setattr(kitsu_client, "get_screenshots", AsyncMock(return_value=[]))
+    monkeypatch.setattr(imdb_client, "get_imdb_details", AsyncMock(return_value={}))
+
+
 @pytest.mark.asyncio
-async def test_anime_browse_and_pagination():
+async def test_anime_browse_and_pagination(monkeypatch):
+    _mock_empty_external_sources(monkeypatch)
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
@@ -92,7 +113,8 @@ async def test_anime_browse_and_pagination():
 
 
 @pytest.mark.asyncio
-async def test_anime_detail_and_relations():
+async def test_anime_detail_and_relations(monkeypatch):
+    _mock_empty_external_sources(monkeypatch)
     # 1. Seed mock anime into database
     async with async_session_factory() as db:
         anime = await AnimeService.upsert_from_anilist(db, MOCK_ANILIST_PAYLOAD)
@@ -127,7 +149,8 @@ async def test_anime_detail_and_relations():
 
 
 @pytest.mark.asyncio
-async def test_search_and_suggestions():
+async def test_search_and_suggestions(monkeypatch):
+    _mock_empty_external_sources(monkeypatch)
     # Ensure Death Note is in DB
     async with async_session_factory() as db:
         await AnimeService.upsert_from_anilist(db, MOCK_ANILIST_PAYLOAD)
@@ -211,7 +234,8 @@ async def test_genre_pagination_backfills_past_partial_local_page(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_anime_images_crud_and_gallery():
+async def test_anime_images_crud_and_gallery(monkeypatch):
+    _mock_empty_external_sources(monkeypatch)
     from app.services.admin_service import AdminService
     from app.schemas.anime import AnimeImageCreate
     from app.models.anime import AnimeImage

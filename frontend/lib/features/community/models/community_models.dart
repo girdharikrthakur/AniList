@@ -5,7 +5,8 @@ String? extractYouTubeId(String? input) {
   final raw = input.trim();
   if (RegExp(r'^[A-Za-z0-9_-]{11}$').hasMatch(raw)) return raw;
   final match = RegExp(
-    r'(?:youtube\.com/(?:watch\?.*v=|embed/|shorts/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})',
+    r'^https?://(?:www\.|m\.)?(?:youtube\.com/(?:watch\?.*v=|embed/|shorts/|live/)|youtu\.be/)([A-Za-z0-9_-]{11})',
+    caseSensitive: false,
   ).firstMatch(raw);
   return match?.group(1);
 }
@@ -13,9 +14,17 @@ String? extractYouTubeId(String? input) {
 String? resolveCommunityMediaUrl(String? url) {
   if (url == null || url.trim().isEmpty) return null;
   final clean = url.trim();
-  if (clean.startsWith('http://') || clean.startsWith('https://')) return clean;
-  final uri = Uri.parse(AppConstants.apiBaseUrl);
-  final origin = '${uri.scheme}://${uri.host}${uri.hasPort ? ':${uri.port}' : ''}';
+  final parsed = Uri.tryParse(clean);
+  if (parsed == null) return null;
+  if (parsed.hasScheme) {
+    final scheme = parsed.scheme.toLowerCase();
+    if (scheme != 'https' && scheme != 'http') return null;
+    if (!parsed.hasAuthority || parsed.host.isEmpty) return null;
+    return clean;
+  }
+  if (clean.contains('..') || clean.contains('\\')) return null;
+  final apiUri = Uri.parse(AppConstants.apiBaseUrl);
+  final origin = '${apiUri.scheme}://${apiUri.host}${apiUri.hasPort ? ':${apiUri.port}' : ''}';
   return clean.startsWith('/') ? '$origin$clean' : '$origin/$clean';
 }
 
@@ -99,25 +108,28 @@ class ContentBlockModel {
   }
 
   factory ContentBlockModel.fromJson(Map<String, dynamic> json) {
-    final rawScores = json['scores'] as Map<String, dynamic>?;
+    final rawScores = (json['scores'] ?? (json['attributes'] is Map ? (json['attributes'] as Map)['scores'] : null)) as Map<String, dynamic>?;
+    final rawAttributes = json['attributes'] as Map<String, dynamic>?;
+    final effectiveUrl = (json['url'] ?? rawAttributes?['url']) as String?;
+
     return ContentBlockModel(
       id: json['id']?.toString() ?? DateTime.now().microsecondsSinceEpoch.toString(),
       type: json['type']?.toString() ?? 'paragraph',
-      text: json['text'] as String?,
-      level: (json['level'] as num?)?.toInt() ?? 2,
-      align: json['align'] as String? ?? 'left',
-      url: json['url'] as String?,
-      caption: json['caption'] as String?,
-      aspectRatio: json['aspect_ratio'] as String? ?? '16:9',
-      videoId: json['video_id'] as String? ?? extractYouTubeId(json['url'] as String?),
-      startSeconds: (json['start_seconds'] as num?)?.toInt() ?? 0,
-      title: json['title'] as String?,
-      accent: json['accent'] as String?,
+      text: (json['text'] ?? json['content']) as String?,
+      level: (json['level'] as num?)?.toInt() ?? (rawAttributes?['level'] as num?)?.toInt() ?? 2,
+      align: (json['align'] ?? rawAttributes?['align']) as String? ?? 'left',
+      url: effectiveUrl,
+      caption: (json['caption'] ?? rawAttributes?['caption']) as String?,
+      aspectRatio: (json['aspect_ratio'] ?? rawAttributes?['aspect_ratio']) as String? ?? '16:9',
+      videoId: (json['video_id'] ?? rawAttributes?['video_id']) as String? ?? extractYouTubeId(effectiveUrl),
+      startSeconds: (json['start_seconds'] as num?)?.toInt() ?? (rawAttributes?['start_seconds'] as num?)?.toInt() ?? 0,
+      title: (json['title'] ?? rawAttributes?['title']) as String?,
+      accent: (json['accent'] ?? rawAttributes?['accent']) as String?,
       animeId: (json['anime_id'] as num?)?.toInt(),
       animeTitle: json['anime_title'] as String?,
       animeCover: json['anime_cover'] as String?,
       animeScore: (json['anime_score'] as num?)?.toDouble(),
-      scores: rawScores?.map((k, v) => MapEntry(k, (v as num).toDouble())),
+      scores: rawScores?.map((k, v) => MapEntry(k, (v as num?)?.toDouble() ?? 0.0)),
     );
   }
 
@@ -196,7 +208,7 @@ class PostAuthorModel {
 
   factory PostAuthorModel.fromJson(Map<String, dynamic> json) {
     return PostAuthorModel(
-      id: json['id'] as int,
+      id: (json['id'] as num?)?.toInt() ?? 0,
       username: json['username'] as String? ?? 'member',
       avatarUrl: json['avatar_url'] as String?,
       role: json['role'] as String? ?? 'user',
@@ -226,7 +238,7 @@ class LinkedAnimeSnippetModel {
 
   factory LinkedAnimeSnippetModel.fromJson(Map<String, dynamic> json) {
     return LinkedAnimeSnippetModel(
-      id: json['id'] as int,
+      id: (json['id'] as num?)?.toInt() ?? 0,
       titleRomaji: json['title_romaji'] as String? ?? '',
       titleEnglish: json['title_english'] as String?,
       coverImageLarge: json['cover_image_large'] as String?,

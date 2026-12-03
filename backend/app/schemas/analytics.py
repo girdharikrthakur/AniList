@@ -1,7 +1,16 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_serializer, field_validator
 from app.schemas.anime import AnimeListItem
+
+
+def _format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
+    """Serialize datetime as standard UTC ISO-8601 string with trailing 'Z'."""
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat().replace("+00:00", "Z")
 
 
 ALLOWED_CATEGORIES = {
@@ -91,7 +100,14 @@ class UserBehaviorInsightsResponse(BaseModel):
     top_eras: List[LearnedAffinityItem] = []
     axis_scores: Dict[str, float] = {}
     top_features: List[LearnedAffinityItem] = []
+    estimated_taste_archetype: str = "Emerging Explorer"
+    top_search_intent: List[str] = []
+    days_active: int = 0
     last_event_at: Optional[datetime] = None
+
+    @field_serializer("last_event_at", check_fields=False)
+    def serialize_last_event_at(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
 
 
 class UserTimelineEventItem(BaseModel):
@@ -107,6 +123,10 @@ class UserTimelineEventItem(BaseModel):
     platform: Optional[str] = None
     properties_json: Optional[str] = None
     created_at: datetime
+
+    @field_serializer("created_at", check_fields=False)
+    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
 
 
 class UserTimelineResponse(BaseModel):
@@ -317,6 +337,10 @@ class RawBehaviorEventItem(BaseModel):
     client_timestamp: Optional[datetime] = None
     created_at: datetime
 
+    @field_serializer("client_timestamp", "created_at", check_fields=False)
+    def serialize_raw_ts(self, dt: Optional[datetime]) -> Optional[str]:
+        return _format_utc_iso(dt)
+
 
 class RawBehaviorEventsResponse(BaseModel):
     total: int
@@ -349,6 +373,7 @@ class UserAnalyticsOverview(BaseModel):
     session_duration_buckets: Dict[str, int] = {}
     daily_active_trend: List[Dict[str, Any]] = []
     daily_signup_trend: List[Dict[str, Any]] = []
+    country_distribution: List[Dict[str, Any]] = []
 
 
 class AnimeDiscoveryAnalytics(BaseModel):

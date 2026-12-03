@@ -12,8 +12,13 @@ import 'package:anitrack/shared/widgets/on_screen_visibility.dart';
 
 class HeroSlideshow extends StatefulWidget {
   final List<HeroSlideModel> slides;
+  final ValueChanged<HeroSlideModel>? onActiveSlideChanged;
 
-  const HeroSlideshow({super.key, required this.slides});
+  const HeroSlideshow({
+    super.key,
+    required this.slides,
+    this.onActiveSlideChanged,
+  });
 
   @override
   State<HeroSlideshow> createState() => _HeroSlideshowState();
@@ -21,41 +26,82 @@ class HeroSlideshow extends StatefulWidget {
 
 class _HeroSlideshowState extends State<HeroSlideshow> {
   late final PageController _pageController;
-  int _currentIndex = 0;
   Timer? _timer;
+  int _currentIndex = 0;
   bool _isHovered = false;
   bool _isOnScreen = true;
+  bool _reducedMotion = false;
 
   @override
   void initState() {
     super.initState();
     _pageController = PageController();
-    _startTimer();
+    _notifyActiveSlideDeferred();
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final nextReduced = MediaQuery.disableAnimationsOf(context);
+    if (nextReduced != _reducedMotion || (_timer == null && _shouldRunTimer())) {
+      _reducedMotion = nextReduced;
+      _syncTimer();
+    }
   }
 
   @override
   void didUpdateWidget(covariant HeroSlideshow oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.slides.length != widget.slides.length) {
+    final changed = oldWidget.slides.length != widget.slides.length ||
+        !_sameSlides(oldWidget.slides, widget.slides);
+    if (changed) {
       if (_currentIndex >= widget.slides.length && widget.slides.isNotEmpty) {
         _currentIndex = 0;
       }
-      _startTimer();
+      _syncTimer();
+      _notifyActiveSlideDeferred();
     }
   }
 
-  void _startTimer() {
-    _timer?.cancel();
-    if (widget.slides.length <= 1) return;
-    _timer = Timer.periodic(const Duration(seconds: 6), (timer) {
-      if (!_isHovered && _isOnScreen && mounted && _pageController.hasClients) {
-        final next = (_currentIndex + 1) % widget.slides.length;
-        _pageController.animateToPage(
-          next,
-          duration: const Duration(milliseconds: 700),
-          curve: Curves.easeInOutCubic,
-        );
+  static bool _sameSlides(List<HeroSlideModel> a, List<HeroSlideModel> b) {
+    if (a.length != b.length) return false;
+    for (int i = 0; i < a.length; i++) {
+      if (a[i].id != b[i].id ||
+          a[i].title != b[i].title ||
+          a[i].bannerImage != b[i].bannerImage) {
+        return false;
       }
+    }
+    return true;
+  }
+
+  void _notifyActiveSlideDeferred() {
+    final callback = widget.onActiveSlideChanged;
+    if (callback == null || widget.slides.isEmpty) return;
+    final idx = _currentIndex.clamp(0, widget.slides.length - 1);
+    final slide = widget.slides[idx];
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) {
+        widget.onActiveSlideChanged?.call(slide);
+      }
+    });
+  }
+
+  bool _shouldRunTimer() =>
+      widget.slides.length > 1 && _isOnScreen && !_isHovered && !_reducedMotion;
+
+  void _syncTimer() {
+    _timer?.cancel();
+    _timer = null;
+    if (!_shouldRunTimer()) return;
+    _timer = Timer.periodic(const Duration(seconds: 6), (timer) {
+      if (!_shouldRunTimer() || !mounted || !_pageController.hasClients) return;
+      final next = (_currentIndex + 1) % widget.slides.length;
+      _pageController.animateToPage(
+        next,
+        duration: const Duration(milliseconds: 700),
+        curve: Curves.easeInOutCubic,
+      );
     });
   }
 
@@ -94,11 +140,18 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
       onVisibilityChanged: (visible) {
         if (_isOnScreen != visible) {
           _isOnScreen = visible;
+          _syncTimer();
         }
       },
       child: MouseRegion(
-        onEnter: (_) => setState(() => _isHovered = true),
-        onExit: (_) => setState(() => _isHovered = false),
+        onEnter: (_) {
+          _isHovered = true;
+          _syncTimer();
+        },
+        onExit: (_) {
+          _isHovered = false;
+          _syncTimer();
+        },
         child: RepaintBoundary(
           child: Column(
         children: [
@@ -107,30 +160,46 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
             child: PageView.builder(
               controller: _pageController,
               itemCount: widget.slides.length,
-              onPageChanged: (index) => setState(() => _currentIndex = index),
+              onPageChanged: (index) {
+                setState(() => _currentIndex = index);
+                if (index >= 0 && index < widget.slides.length) {
+                  widget.onActiveSlideChanged?.call(widget.slides[index]);
+                }
+              },
               itemBuilder: (context, index) {
                 final slide = widget.slides[index];
                 final imageUrl = slide.bannerImage ?? slide.coverImage;
 
-                return GestureDetector(
-                  onTap: () {
-                    final anime = AnimeModel(
-                      id: slide.id,
-                      anilistId: slide.id,
-                      titleRomaji: slide.title,
-                      titleEnglish: slide.titleSecondary,
-                      shortDescription: slide.shortDescription,
-                      coverImageLarge: slide.coverImage,
-                      bannerImage: slide.bannerImage,
-                      format: slide.format,
-                      episodes: slide.episodes,
-                      genres: slide.genres,
-                      avgScore: slide.avgScore,
-                    );
-                    context.push(AppRoutes.animeDetailRoute(slide.id), extra: anime);
-                  },
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+                return Semantics(
+                  button: true,
+                  label: slide.title,
+                  child: MouseRegion(
+                    cursor: SystemMouseCursors.click,
+                    child: GestureDetector(
+                      onTap: () {
+                        final anime = AnimeModel(
+                          id: slide.id,
+                          titleRomaji: (slide.titleSecondary != null &&
+                                  slide.titleSecondary!.trim().isNotEmpty)
+                              ? slide.titleSecondary!.trim()
+                              : slide.title,
+                          titleEnglish: slide.title,
+                          shortDescription: slide.shortDescription,
+                          coverImageLarge: slide.coverImage,
+                          bannerImage: slide.bannerImage,
+                          format: slide.format,
+                          episodes: slide.episodes,
+                          genres: slide.genres,
+                          avgScore: slide.avgScore,
+                          releaseTag: slide.badgeLabel,
+                        );
+                        context.push(
+                          AppRoutes.animeDetailRoute(slide.id),
+                          extra: {'anime': anime},
+                        );
+                      },
+                      child: Container(
+                    margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
                     decoration: BoxDecoration(
                       borderRadius: BorderRadius.circular(16),
                       boxShadow: [
@@ -149,6 +218,8 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
                         if (imageUrl != null)
                           CachedNetworkImage(
                             imageUrl: imageUrl,
+                            memCacheWidth: 1080,
+                            memCacheHeight: 540,
                             fit: BoxFit.cover,
                             placeholder: (_, _) => const ShimmerBox(width: double.infinity, height: double.infinity),
                             errorWidget: (_, _, _) => Container(color: colorScheme.surfaceContainerHighest),
@@ -191,15 +262,19 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
                             crossAxisAlignment: CrossAxisAlignment.start,
                             mainAxisAlignment: MainAxisAlignment.end,
                             children: [
-                              // Badge Label
+                              // Badge Label (use onPrimary so dark/light presets like Monochrome Noir stay high-contrast)
                               Container(
                                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
                                 decoration: BoxDecoration(
                                   color: colorScheme.primary,
                                   borderRadius: BorderRadius.circular(8),
+                                  border: Border.all(
+                                    color: colorScheme.onPrimary.withValues(alpha: 0.14),
+                                    width: 0.8,
+                                  ),
                                   boxShadow: [
                                     BoxShadow(
-                                      color: colorScheme.primary.withValues(alpha: 0.4),
+                                      color: colorScheme.primary.withValues(alpha: 0.35),
                                       blurRadius: 8,
                                     ),
                                   ],
@@ -210,16 +285,16 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
                                     Icon(
                                       _getCategoryIcon(slide.category),
                                       size: 13,
-                                      color: Colors.white,
+                                      color: colorScheme.onPrimary,
                                     ),
                                     const SizedBox(width: 5),
                                     Text(
                                       slide.badgeLabel,
-                                      style: const TextStyle(
+                                      style: TextStyle(
                                         fontSize: 11,
                                         fontWeight: FontWeight.w800,
                                         letterSpacing: 0.6,
-                                        color: Colors.white,
+                                        color: colorScheme.onPrimary,
                                       ),
                                     ),
                                   ],
@@ -303,11 +378,13 @@ class _HeroSlideshowState extends State<HeroSlideshow> {
                       ],
                     ),
                   ),
-                );
+                ),
+              ),
+            );
               },
             ),
           ),
-          const SizedBox(height: 6),
+          const SizedBox(height: 4),
 
           // Slide indicator dots
           Row(

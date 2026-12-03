@@ -19,6 +19,7 @@ class AniTextField extends StatefulWidget {
   final int maxLines;
   final bool showClearButton;
   final double height;
+  final double? borderRadius;
   final FocusNode? focusNode;
 
   const AniTextField({
@@ -39,6 +40,7 @@ class AniTextField extends StatefulWidget {
     this.maxLines = 1,
     this.showClearButton = false,
     this.height = AppDimensions.controlMd,
+    this.borderRadius,
     this.focusNode,
   });
 
@@ -118,7 +120,7 @@ class _AniTextFieldState extends State<AniTextField> {
           constraints: widget.maxLines == 1 ? BoxConstraints(minHeight: widget.height) : null,
           decoration: BoxDecoration(
             color: bgColor,
-            borderRadius: BorderRadius.circular(AppRadius.input),
+            borderRadius: BorderRadius.circular(widget.borderRadius ?? AppRadius.input),
             border: Border.all(color: borderColor, width: 1),
             boxShadow: _isFocused
                 ? [
