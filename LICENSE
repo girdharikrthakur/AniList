@@ -1,21 +1,14 @@
-MIT License
+Proprietary Commercial License — All Rights Reserved
 
-Copyright (c) 2026 AniTrack Contributors
+Copyright (c) 2026 AniTrack. All rights reserved.
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+This software and its accompanying documentation, source code, designs, and assets (the "Software") are proprietary and confidential. This Software is NOT open source and is NOT licensed under the MIT License or any other open-source license.
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Without express prior written authorization from the copyright holder, you may NOT:
+1. Copy, reproduce, distribute, publish, sublicense, rent, lease, or sell the Software or any portion thereof.
+2. Modify, adapt, reverse-engineer, or create derivative works based on the Software for distribution or commercial exploitation.
+3. Deploy or host the Software as a commercial or public service outside authorized environments.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Third-party open-source libraries incorporated into this Software retain their respective licenses as documented in LICENSES.md.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE COPYRIGHT HOLDERS OR OWNERS BE LIABLE FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM OR IN CONNECTION WITH THE SOFTWARE.

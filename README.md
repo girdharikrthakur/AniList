@@ -266,5 +266,10 @@ AniList/
 
 ---
 
-## 📄 License
-MIT License. Built with ❤️ using Flutter & FastAPI.
+## License
+
+**Proprietary Commercial Software — All Rights Reserved.**
+
+Copyright (c) 2026 AniTrack. This project is **not** licensed under the MIT License or any open-source license. AniTrack is developed as a commercial application; unauthorized copying, modification, distribution, sublicensing, or commercial use of this codebase or its assets without express written permission from the copyright holder is strictly prohibited.
+
+Third-party open-source package attributions remain listed in [LICENSES.md](LICENSES.md).
