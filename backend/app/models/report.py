@@ -1,9 +1,9 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.database import Base
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, UTCDateTime
 
 
 class UserReport(Base, TimestampMixin):
@@ -62,12 +62,13 @@ class UserReport(Base, TimestampMixin):
     )
     admin_notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     resolution_summary: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
-    resolved_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    resolved_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     # Relationships
-    reporter = relationship("User", foreign_keys=[reporter_id], lazy="selectin")
-    assigned_admin = relationship("User", foreign_keys=[assigned_admin_id], lazy="selectin")
+    reporter = relationship("User", foreign_keys=[reporter_id], lazy="noload")
+    assigned_admin = relationship("User", foreign_keys=[assigned_admin_id], lazy="noload")
 
     __table_args__ = (
         Index("idx_reports_cat_status_created", "category", "status", "created_at"),
+        Index("ix_user_reports_assigned_admin_id", "assigned_admin_id"),
     )

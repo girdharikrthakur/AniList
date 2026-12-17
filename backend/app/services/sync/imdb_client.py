@@ -47,7 +47,12 @@ class IMDbClient:
             action_name=action,
         )
 
-    async def get_imdb_details(self, title: str, year: Optional[int] = None) -> Dict[str, Any]:
+    async def get_imdb_details(
+        self,
+        title: str,
+        year: Optional[int] = None,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> Dict[str, Any]:
         """Fetch IMDb rating, vote count, ID, and photo stills for an anime title."""
         if not title or len(title.strip()) < 2:
             return {"imdb_id": None, "imdb_rating": None, "imdb_votes": None, "stills": []}
@@ -85,6 +90,7 @@ class IMDbClient:
                 params=params,
                 action="get_omdb_rating",
                 item_identifier=clean_title,
+                priority=priority,
             )
             latency_omdb = (time.monotonic() - t_omdb) * 1000
             if omdb_res.status_code == 200:
@@ -172,6 +178,7 @@ class IMDbClient:
                 suggest_url,
                 action="get_imdb_stills",
                 item_identifier=slug,
+                priority=priority,
             )
             latency_sug = (time.monotonic() - t_sug) * 1000
             if sug_res.status_code == 200:

@@ -31,10 +31,9 @@ async def test_post_creation_requires_manager_verification_for_regular_users():
             token = create_access_token({"sub": str(regular_user.id), "role": "user"})
             headers = {"Authorization": f"Bearer {token}"}
 
-            # User attempts to publish immediately
+            # User submits a post into moderation review (default status="pending_review")
             payload = {
                 "post_type": "social",
-                "status": "published",
                 "title": "My Exciting Community Post",
                 "body": "Here is my regular user review.",
                 "category_tag": "Discussion",
@@ -43,14 +42,28 @@ async def test_post_creation_requires_manager_verification_for_regular_users():
             assert resp.status_code == 201, resp.text
             data = resp.json()
 
-            # Must be pending_review, NOT published!
+            # Must remain pending_review, NOT published, and stay hidden from public feed
             assert data["status"] == "pending_review"
 
-            # Public list must NOT expose pending_review posts to unauthenticated visitors
             pub_resp = await client.get("/api/v1/community/posts")
             assert pub_resp.status_code == 200
             pub_items = pub_resp.json()["items"]
             assert all(item["id"] != data["id"] for item in pub_items)
+
+            # Explicit status="published" on a safe social post publishes directly for authenticated users
+            pub_social = await client.post(
+                "/api/v1/community/posts",
+                json={
+                    "post_type": "social",
+                    "status": "published",
+                    "title": "Direct Community Post",
+                    "body": "Ready for the social timeline.",
+                    "category_tag": "Discussion",
+                },
+                headers=headers,
+            )
+            assert pub_social.status_code == 201, pub_social.text
+            assert pub_social.json()["status"] == "published"
 
 
 @pytest.mark.asyncio

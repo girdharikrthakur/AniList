@@ -1,14 +1,57 @@
 import asyncio
-from datetime import datetime
 import json
 import logging
 import re
 from typing import Any, Dict, Optional
+from app.core.time_utils import utc_now
 from app.db.database import async_session_factory
 from app.models.source_log import ExternalSourceLog
 from app.services.sync.http_pool import http_pool
 
 logger = logging.getLogger("anitrack.source_logger")
+
+_background_tasks: set[asyncio.Task] = set()
+_local_buffer: list[ExternalSourceLog] = []
+_local_flush_task: Optional[asyncio.Task] = None
+_MAX_LOCAL_BUFFER = 500
+_LOCAL_BATCH_SIZE = 25
+_LOCAL_FLUSH_DELAY_S = 0.015
+
+
+def _track_task(task: asyncio.Task) -> asyncio.Task:
+    _background_tasks.add(task)
+    task.add_done_callback(_background_tasks.discard)
+    return task
+
+
+def _build_source_log_entry(
+    source: str,
+    action: str,
+    status: str,
+    *,
+    error_message: Optional[str] = None,
+    http_status: Optional[int] = None,
+    latency_ms: Optional[float] = None,
+    item_identifier: Optional[str] = None,
+    request_meta: Optional[Dict[str, Any]] = None,
+    is_cached: bool = False,
+) -> ExternalSourceLog:
+    clean_error = _sanitize_source_error(error_message)
+    meta_str = json.dumps(request_meta, default=str) if request_meta else None
+    if source.lower().strip() in ("local_db", "cache") or (request_meta and request_meta.get("cached")):
+        is_cached = True
+    return ExternalSourceLog(
+        source=source.lower().strip(),
+        action=action.strip(),
+        status=status.upper().strip(),
+        is_cached=is_cached,
+        http_status=http_status,
+        error_message=clean_error,
+        latency_ms=round(latency_ms, 2) if latency_ms is not None else None,
+        item_identifier=str(item_identifier)[:100] if item_identifier else None,
+        request_meta=meta_str,
+        created_at=utc_now(),
+    )
 
 
 def _sanitize_source_error(raw_err: Optional[str]) -> Optional[str]:
@@ -43,6 +86,29 @@ class SourceLogger:
     """Non-blocking recorder for external upstream requests and diagnostics (AniList, IMDb, Jikan, Kitsu, etc.)."""
 
     @staticmethod
+    async def flush_local_batch() -> int:
+        """Persist buffered local_db source log entries in a single batched transaction."""
+        global _local_flush_task
+        _local_flush_task = None
+        if not _local_buffer:
+            return 0
+        batch = _local_buffer[:]
+        _local_buffer.clear()
+        try:
+            async with async_session_factory() as db:
+                db.add_all(batch)
+                await db.commit()
+            return len(batch)
+        except Exception as exc:
+            logger.warning("Failed to flush batched source logs (%d entries): %s", len(batch), exc)
+            return 0
+
+    @staticmethod
+    async def _delayed_flush_local_batch() -> None:
+        await asyncio.sleep(_LOCAL_FLUSH_DELAY_S)
+        await SourceLogger.flush_local_batch()
+
+    @staticmethod
     async def record(
         source: str,
         action: str,
@@ -57,25 +123,18 @@ class SourceLogger:
     ) -> None:
         """Persist an external source event log record without crashing or blocking calling flows."""
         try:
-            clean_error = _sanitize_source_error(error_message)
-            meta_str = json.dumps(request_meta, default=str) if request_meta else None
-            # If source is local_db or request_meta indicates cache hit, mark cached
-            if source.lower().strip() in ("local_db", "cache") or (request_meta and request_meta.get("cached")):
-                is_cached = True
-
+            log_entry = _build_source_log_entry(
+                source=source,
+                action=action,
+                status=status,
+                error_message=error_message,
+                http_status=http_status,
+                latency_ms=latency_ms,
+                item_identifier=item_identifier,
+                request_meta=request_meta,
+                is_cached=is_cached,
+            )
             async with async_session_factory() as db:
-                log_entry = ExternalSourceLog(
-                    source=source.lower().strip(),
-                    action=action.strip(),
-                    status=status.upper().strip(),
-                    is_cached=is_cached,
-                    http_status=http_status,
-                    error_message=clean_error,
-                    latency_ms=round(latency_ms, 2) if latency_ms is not None else None,
-                    item_identifier=str(item_identifier)[:100] if item_identifier else None,
-                    request_meta=meta_str,
-                    created_at=datetime.utcnow(),
-                )
                 db.add(log_entry)
                 await db.commit()
         except Exception as exc:
@@ -94,37 +153,24 @@ class SourceLogger:
         request_meta: Optional[Dict[str, Any]] = None,
         is_cached: bool = False,
     ) -> None:
-        """Schedule the log write in the background loop."""
+        """Schedule the log write in the background loop with strong task tracking."""
         try:
-            loop = asyncio.get_event_loop()
-            if loop.is_running():
-                asyncio.create_task(
-                    SourceLogger.record(
-                        source=source,
-                        action=action,
-                        status=status,
-                        error_message=error_message,
-                        http_status=http_status,
-                        latency_ms=latency_ms,
-                        item_identifier=item_identifier,
-                        request_meta=request_meta,
-                        is_cached=is_cached,
-                    )
-                )
-            else:
-                asyncio.run(
-                    SourceLogger.record(
-                        source=source,
-                        action=action,
-                        status=status,
-                        error_message=error_message,
-                        http_status=http_status,
-                        latency_ms=latency_ms,
-                        item_identifier=item_identifier,
-                        request_meta=request_meta,
-                        is_cached=is_cached,
-                    )
-                )
+            coro = SourceLogger.record(
+                source=source,
+                action=action,
+                status=status,
+                error_message=error_message,
+                http_status=http_status,
+                latency_ms=latency_ms,
+                item_identifier=item_identifier,
+                request_meta=request_meta,
+                is_cached=is_cached,
+            )
+            try:
+                loop = asyncio.get_running_loop()
+                _track_task(loop.create_task(coro))
+            except RuntimeError:
+                asyncio.run(coro)
         except Exception as exc:
             logger.warning("Failed to schedule source log task: %s", exc)
 
@@ -140,18 +186,40 @@ class SourceLogger:
         error_message: Optional[str] = None,
         is_cached: bool = True,
     ) -> None:
-        """Convenience recorder for local database and cache queries (SQLite / Redis / Catch queries)."""
-        SourceLogger.fire_and_forget(
-            source="local_db",
-            action=action,
-            status=status,
-            http_status=http_status,
-            latency_ms=latency_ms,
-            item_identifier=item_identifier,
-            request_meta=request_meta,
-            error_message=error_message,
-            is_cached=is_cached,
-        )
+        """Buffer and batch local database/cache events to avoid SQLite per-read write storms."""
+        global _local_flush_task
+        try:
+            entry = _build_source_log_entry(
+                source="local_db",
+                action=action,
+                status=status,
+                error_message=error_message,
+                http_status=http_status,
+                latency_ms=latency_ms,
+                item_identifier=item_identifier,
+                request_meta=request_meta,
+                is_cached=is_cached,
+            )
+            if len(_local_buffer) >= _MAX_LOCAL_BUFFER:
+                _local_buffer.pop(0)
+            _local_buffer.append(entry)
+
+            try:
+                loop = asyncio.get_running_loop()
+            except RuntimeError:
+                asyncio.run(SourceLogger.flush_local_batch())
+                return
+
+            if len(_local_buffer) >= _LOCAL_BATCH_SIZE:
+                if _local_flush_task and not _local_flush_task.done():
+                    _local_flush_task.cancel()
+                _local_flush_task = _track_task(loop.create_task(SourceLogger.flush_local_batch()))
+            elif _local_flush_task is None or _local_flush_task.done():
+                _local_flush_task = _track_task(
+                    loop.create_task(SourceLogger._delayed_flush_local_batch())
+                )
+        except Exception as exc:
+            logger.warning("Failed to queue local source log: %s", exc)
 
     @staticmethod
     def get_circuit_breaker_status(name: str) -> Dict[str, Any]:

@@ -141,5 +141,52 @@ void main() {
       final recent = cache.readRecentlyViewedMaps();
       expect(recent.map((e) => e['id']).toList(), [1, 2]);
     });
+
+    test('OfflineMutationQueue isolates mutations by userId on replay', () async {
+      final dio = _MockDio();
+      final q = OfflineMutationQueue(queueBox: queueBox);
+      await q.enqueue(OfflineWatchlistMutation(
+        animeId: 10,
+        userId: 101,
+        op: OfflineWatchlistOpType.update,
+        payload: {'progress': 5},
+        queuedAt: DateTime.now().toUtc(),
+      ));
+      await q.enqueue(OfflineWatchlistMutation(
+        animeId: 20,
+        userId: 202,
+        op: OfflineWatchlistOpType.update,
+        payload: {'progress': 3},
+        queuedAt: DateTime.now().toUtc(),
+      ));
+
+      when(() => dio.patch('/watchlist/20', data: {'progress': 3})).thenAnswer(
+        (_) async => Response(
+          requestOptions: RequestOptions(path: '/watchlist/20'),
+          statusCode: 200,
+          data: {'id': 2, 'user_id': 202, 'anime_id': 20, 'status': 'WATCHING', 'progress': 3},
+        ),
+      );
+
+      final res = await q.replay(dio, currentUserId: 202);
+      expect(res.replayedCount, 1);
+      expect(res.droppedClientErrors, 1);
+      expect(res.remainingCount, 0);
+      verifyNever(() => dio.patch('/watchlist/10', data: any(named: 'data')));
+    });
+
+    test('OfflineMutationQueue deserializes legacy mutations without user_id', () {
+      final legacy = OfflineWatchlistMutation.fromJson({
+        'anime_id': 55,
+        'op': 'add',
+        'payload': {'status': 'WATCHING', 'progress': 1},
+        'queued_at': '2026-01-01T00:00:00Z',
+        'retry_count': 2,
+      });
+      expect(legacy.animeId, 55);
+      expect(legacy.userId, isNull);
+      expect(legacy.op, OfflineWatchlistOpType.add);
+      expect(legacy.retryCount, 2);
+    });
   });
 }

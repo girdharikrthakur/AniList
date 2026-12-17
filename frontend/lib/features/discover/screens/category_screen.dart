@@ -1,15 +1,15 @@
 export 'package:anitrack/features/discover/providers/category_paging_provider.dart' show CategoryArgs;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/ani_scroll_controller.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/features/discover/providers/category_paging_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/anime_card.dart';
@@ -37,7 +37,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen>
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController();
+    _scrollController = AniScrollController();
     _scrollController.addListener(_onScroll);
   }
 
@@ -92,7 +92,9 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen>
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
+            constraints: BoxConstraints(
+              maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+            ),
             child: _buildBody(context, pagingState),
           ),
         ),
@@ -105,7 +107,10 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen>
 
     if (state.isInitialLoading && state.items.isEmpty) {
       return const SingleChildScrollView(
-        child: ShimmerGrid(count: 12, aspectRatio: 0.48),
+        child: ShimmerGrid(
+          count: 12,
+          padding: EdgeInsets.all(AppSpacing.lg),
+        ),
       );
     }
 
@@ -133,50 +138,68 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen>
       builder: (context, constraints) {
         final availableWidth = constraints.maxWidth;
         final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+        final sp = context.aniSpacing;
+        final isMobileViewport = MediaQuery.sizeOf(context).width < 760.0;
+        final padH = isMobileViewport ? 8.0 : sp.pagePadH;
+        final gridLayout = AnimeGridDelegate.computeLayout(
+          context: context,
+          maxWidth: availableWidth,
+          horizontalPadding: padH * 2,
+        );
+        final idToIndex = <int, int>{
+          for (var i = 0; i < state.items.length; i++) state.items[i].id: i,
+        };
 
         return CustomScrollView(
           key: PageStorageKey<String>(
             'category_scroll_${widget.args.categoryType}_${widget.args.genre ?? ""}_${widget.args.season ?? ""}_${widget.args.year ?? ""}',
           ),
           controller: _scrollController,
-          scrollCacheExtent: const ScrollCacheExtent.viewport(2.0),
-          physics: const AlwaysScrollableScrollPhysics(parent: BouncingScrollPhysics()),
+          scrollCacheExtent: adaptiveScrollCacheExtent(
+            mobileViewportFactor: 1.25,
+            desktopViewportFactor: 1.5,
+          ),
+          physics: PlatformGuard.scrollPhysics(
+            parent: const AlwaysScrollableScrollPhysics(),
+          ),
           slivers: [
             SliverPadding(
-              padding: const EdgeInsets.all(AppSpacing.lg),
+              padding: EdgeInsets.symmetric(
+                horizontal: padH,
+                vertical: sp.pagePadV,
+              ),
               sliver: SliverGrid(
                 gridDelegate: AnimeGridDelegate.posterGrid(
+                  context: context,
                   maxWidth: availableWidth,
                   textScale: textScale,
+                  horizontalPadding: padH * 2,
                 ),
                 delegate: SliverChildBuilderDelegate(
                   (context, index) {
                     final anime = state.items[index];
                     final heroTag = 'cat_${widget.args.categoryType}_${anime.id}';
-                    return AniStaggeredItem(
-                      index: index,
-                      child: AnimeCard(
-                        key: ValueKey<int>(anime.id),
-                        anime: anime,
-                        heroTag: heroTag,
-                        onTap: () {
-                          context.push(
-                            AppRoutes.animeDetailRoute(anime.id),
-                            extra: {'anime': anime, 'heroTag': heroTag},
-                          );
-                        },
-                      ),
+                    return AnimeCard(
+                      key: ValueKey<int>(anime.id),
+                      anime: anime,
+                      cardWidth: gridLayout.cardWidth,
+                      heroTag: heroTag,
+                      onTap: () {
+                        context.push(
+                          AppRoutes.animeDetailRoute(anime.id),
+                          extra: {'anime': anime, 'heroTag': heroTag},
+                        );
+                      },
                     );
                   },
                   childCount: state.items.length,
                   findChildIndexCallback: (Key key) {
                     if (key is ValueKey<int>) {
-                      final idx = state.items.indexWhere((item) => item.id == key.value);
-                      return idx >= 0 ? idx : null;
+                      return idToIndex[key.value];
                     }
                     return null;
                   },
-                  addAutomaticKeepAlives: true,
+                  addAutomaticKeepAlives: false,
                   addRepaintBoundaries: true,
                 ),
               ),
@@ -237,7 +260,7 @@ class _CategoryScreenState extends ConsumerState<CategoryScreen>
                           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                           decoration: BoxDecoration(
                             color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-                            borderRadius: BorderRadius.circular(20),
+                            borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                           ),
                           child: Row(
                             mainAxisSize: MainAxisSize.min,

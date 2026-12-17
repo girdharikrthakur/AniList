@@ -13,12 +13,14 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.uploads import MEDIA_ROOT, _matches_image_magic
 from app.core.cache import cache_service
+from app.core.time_utils import utc_now
 from app.models.report import UserReport
 from app.models.user import User
 from app.schemas.report import ReportAdminUpdateRequest, ReportCreateRequest, ReportListResponse, ReportResponse
 
 logger = logging.getLogger("anitrack.reports")
-REPORTS_DIR = MEDIA_ROOT / "reports"
+# Store sensitive user report screenshots outside public MEDIA_ROOT
+REPORTS_DIR = MEDIA_ROOT.parent / "private_media" / "reports"
 
 
 def _generate_ticket_id() -> str:
@@ -251,7 +253,7 @@ async def update_report_admin(
     if payload.status:
         report.status = payload.status
         if payload.status in {"resolved", "rejected"}:
-            report.resolved_at = datetime.utcnow()
+            report.resolved_at = utc_now()
         elif payload.status in {"open", "investigating", "in_review"}:
             report.resolved_at = None
 

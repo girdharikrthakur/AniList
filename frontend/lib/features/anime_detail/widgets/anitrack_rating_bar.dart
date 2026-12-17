@@ -57,12 +57,12 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
     if (!mounted) return;
     if (success) {
       ref.read(tasteDnaRevisionProvider.notifier).state++;
-      AniToast.success(
+      InAppNotification.success(
         context,
         'Rated $score/10 (${_scoreLabels[score]}) on AniTrack!',
       );
     } else {
-      AniToast.error(context, 'Could not submit rating. Please try again.');
+      InAppNotification.error(context, 'Could not submit rating. Please try again.');
     }
   }
 
@@ -127,21 +127,26 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
         horizontal: widget.isCompact ? 12 : 16,
         vertical: widget.isCompact ? 10 : 14,
       ),
-      borderRadius: BorderRadius.circular(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           // Header Row: Community Score & User Given Rating
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 8,
+            runSpacing: 6,
             children: [
               // AniTrack brand mark & community score
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: amberTone.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                    context,
+                    compact: true,
+                  ),
                   border: Border.all(
                     color: amberTone.withValues(alpha: 0.35),
                     width: 1,
@@ -178,8 +183,6 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
                 ),
               ),
 
-              const SizedBox(width: 8),
-
               // User's Rating Status Badge
               if (hasUserRated)
                 Semantics(
@@ -193,7 +196,7 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: colorScheme.primaryContainer.withValues(alpha: 0.6),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                       border: Border.all(
                         color: colorScheme.primary.withValues(alpha: 0.4),
                         width: 1,
@@ -272,7 +275,7 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
                                 : (isHovered
                                     ? colorScheme.surfaceContainerHigh
                                     : colorScheme.surfaceContainerLow),
-                            borderRadius: BorderRadius.circular(6),
+                            borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                             border: Border.all(
                               color: isFilled
                                   ? colorScheme.primary
@@ -306,23 +309,29 @@ class _AniTrackRatingBarState extends ConsumerState<AniTrackRatingBar> {
           const SizedBox(height: 6),
           Row(
             children: [
-              Text(
-                effectiveScore > 0
-                    ? '$effectiveScore/10 - ${_scoreLabels[effectiveScore] ?? ""}'
-                    : (hasUserRated ? 'Tap a score to update your rating' : 'Tap a score to rate 1 to 10'),
-                style: theme.textTheme.labelSmall?.copyWith(
-                  color: effectiveScore > 0
-                      ? amberText
-                      : colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
-                  fontWeight: effectiveScore > 0 ? FontWeight.bold : FontWeight.normal,
+              Expanded(
+                child: Text(
+                  effectiveScore > 0
+                      ? '$effectiveScore/10 - ${_scoreLabels[effectiveScore] ?? ""}'
+                      : (hasUserRated ? 'Tap a score to update your rating' : 'Tap a score to rate 1 to 10'),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: effectiveScore > 0
+                        ? amberText
+                        : colorScheme.onSurfaceVariant.withValues(alpha: 0.78),
+                    fontWeight: effectiveScore > 0 ? FontWeight.bold : FontWeight.normal,
+                  ),
                 ),
               ),
-              const Spacer(),
               if (ratingState.isLoading)
-                const SizedBox(
-                  width: 12,
-                  height: 12,
-                  child: CircularProgressIndicator(strokeWidth: 2),
+                const Padding(
+                  padding: EdgeInsets.only(left: 6),
+                  child: SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  ),
                 ),
             ],
           ),

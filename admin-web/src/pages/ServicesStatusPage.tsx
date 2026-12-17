@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../lib/api';
 import { formatRelativeTime, formatSmartDateTime } from '../lib/dateUtils';
 import { extractErrorMessage } from '../lib/errorUtils';
+import { useActiveTabPolling } from '../context/TabVisibilityContext';
 import type { NavSection } from '../components/CommandPalette';
 import type { ServiceHealthSummaryItem } from '../types/admin';
 import {
@@ -117,10 +118,13 @@ export const ServicesStatusPage: React.FC<ServicesStatusPageProps> = ({
   const [logSearch, setLogSearch] = useState('');
   const [logPage, setLogPage] = useState(1);
 
+  const pollOverview = useActiveTabPolling(10000);
+  const pollLogs = useActiveTabPolling(12000);
+
   const overviewQuery = useQuery({
     queryKey: ['admin-service-verification-overview'],
     queryFn: () => adminApi.getServiceVerificationOverview(24),
-    refetchInterval: 10000,
+    refetchInterval: pollOverview,
   });
 
   const logsQuery = useQuery({
@@ -133,7 +137,7 @@ export const ServicesStatusPage: React.FC<ServicesStatusPageProps> = ({
         page: logPage,
         per_page: 20,
       }),
-    refetchInterval: 12000,
+    refetchInterval: pollLogs,
   });
 
   const [togglingService, setTogglingService] = useState<string | null>(null);
@@ -387,6 +391,7 @@ export const ServicesStatusPage: React.FC<ServicesStatusPageProps> = ({
             />
             <input
               type="text"
+              aria-label="Search service, provider, or error reason"
               value={serviceSearch}
               onChange={(e) => setServiceSearch(e.target.value)}
               placeholder="Search service, provider, or error reason..."
@@ -609,6 +614,7 @@ export const ServicesStatusPage: React.FC<ServicesStatusPageProps> = ({
 
           <div className="flex flex-wrap items-center gap-2">
             <select
+              aria-label="Filter service probe logs by service"
               value={logServiceFilter}
               onChange={(e) => {
                 setLogServiceFilter(e.target.value);
@@ -625,6 +631,7 @@ export const ServicesStatusPage: React.FC<ServicesStatusPageProps> = ({
             </select>
 
             <select
+              aria-label="Filter service probe logs by status"
               value={logStatusFilter}
               onChange={(e) => {
                 setLogStatusFilter(e.target.value);
@@ -642,6 +649,7 @@ export const ServicesStatusPage: React.FC<ServicesStatusPageProps> = ({
 
             <input
               type="text"
+              aria-label="Search service probe target or error"
               value={logSearch}
               onChange={(e) => {
                 setLogSearch(e.target.value);

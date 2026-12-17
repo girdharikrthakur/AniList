@@ -14,22 +14,25 @@ import 'package:anitrack/features/anime_detail/screens/voice_actor_detail_screen
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/auth/screens/anilist_oauth_callback_screen.dart';
 import 'package:anitrack/features/auth/screens/login_screen.dart';
+import 'package:anitrack/features/auth/screens/profile_onboarding_screen.dart';
 import 'package:anitrack/features/auth/screens/register_screen.dart';
 import 'package:anitrack/features/auth/screens/verify_email_screen.dart';
 import 'package:anitrack/features/auth/screens/forgot_password_screen.dart';
 import 'package:anitrack/features/discover/screens/category_screen.dart';
 import 'package:anitrack/features/discover/screens/discover_screen.dart';
-import 'package:anitrack/features/community/screens/feed_screen.dart';
+import 'package:anitrack/features/discover/screens/new_episodes_screen.dart';
+import 'package:anitrack/features/community/screens/community_hub_screen.dart';
 import 'package:anitrack/features/community/screens/seasonal_tournaments_screen.dart';
-import 'package:anitrack/features/community/screens/social_screen.dart';
 import 'package:anitrack/features/community/screens/tier_list_studio_screen.dart';
 import 'package:anitrack/features/community/screens/watch_party_screen.dart';
 import 'package:anitrack/features/community/screens/post_detail_screen.dart';
 import 'package:anitrack/features/community/screens/post_editor_screen.dart';
+import 'package:anitrack/features/community/screens/user_profile_screen.dart';
 import 'package:anitrack/features/search/screens/search_screen.dart';
 import 'package:anitrack/features/watchlist/screens/watchlist_screen.dart';
+import 'package:anitrack/features/goblin_list/screens/goblin_list_screen.dart';
+import 'package:anitrack/features/goblin_conspiracy/screens/goblin_conspiracy_screen.dart';
 import 'package:anitrack/features/profile/screens/profile_screen.dart';
-import 'package:anitrack/features/admin/screens/admin_dashboard_screen.dart';
 import 'package:anitrack/features/schedule/screens/airing_schedule_screen.dart';
 import 'package:anitrack/features/upcoming/screens/upcoming_anime_screen.dart';
 import 'package:anitrack/features/settings/models/setting_category.dart';
@@ -41,11 +44,11 @@ final rootNavigatorKey = GlobalKey<NavigatorState>();
 final _rootNavigatorKey = rootNavigatorKey;
 final _appShellNavigatorKey = GlobalKey<NavigatorState>(debugLabel: 'appShell');
 final _shellNavigatorDiscoverKey = GlobalKey<NavigatorState>(debugLabel: 'discoverShell');
-final _shellNavigatorFeedKey = GlobalKey<NavigatorState>(debugLabel: 'feedShell');
-final _shellNavigatorSocialKey = GlobalKey<NavigatorState>(debugLabel: 'socialShell');
+final _shellNavigatorCommunityKey = GlobalKey<NavigatorState>(debugLabel: 'communityShell');
 final _shellNavigatorSearchKey = GlobalKey<NavigatorState>(debugLabel: 'searchShell');
 final _shellNavigatorWatchlistKey = GlobalKey<NavigatorState>(debugLabel: 'watchlistShell');
-final _shellNavigatorProfileKey = GlobalKey<NavigatorState>(debugLabel: 'profileShell');
+final _shellNavigatorGoblinListKey = GlobalKey<NavigatorState>(debugLabel: 'goblinListShell');
+final _shellNavigatorGoblinConspiracyKey = GlobalKey<NavigatorState>(debugLabel: 'goblinConspiracyShell');
 
 class _AuthRouterListenable extends ChangeNotifier {
   _AuthRouterListenable(Ref ref) {
@@ -57,6 +60,62 @@ class _AuthRouterListenable extends ChangeNotifier {
       }
     });
   }
+}
+
+/// Safely extracts a string field from a decoded `GoRouterState.extra` map.
+String? parseExtraString(Map<String, dynamic>? map, String key) {
+  final value = map?[key];
+  return value is String ? value : null;
+}
+
+/// Safely extracts an integer field from a decoded `GoRouterState.extra` map.
+int? parseExtraInt(Map<String, dynamic>? map, String key) {
+  final value = map?[key];
+  if (value is int) return value;
+  if (value is num) return value.toInt();
+  if (value is String) return int.tryParse(value.trim());
+  return null;
+}
+
+/// Normalizes a `GoRouterState.extra` payload into a `Map<String, dynamic>` when possible.
+Map<String, dynamic>? parseExtraMap(Object? extra) {
+  if (extra is Map<String, dynamic>) return extra;
+  if (extra is Map) return Map<String, dynamic>.from(extra);
+  return null;
+}
+
+/// Safely rehydrates initial anime metadata and hero tags from `GoRouterState.extra`,
+/// including JSON maps restored from browser history or lifecycle state rebuilds.
+({AnimeModel? initialAnime, String? heroTag}) parseAnimeDetailExtra(
+  Object? extra,
+) {
+  if (extra is AnimeModel) {
+    return (initialAnime: extra, heroTag: null);
+  }
+  final map = parseExtraMap(extra);
+  if (map == null) {
+    return (initialAnime: null, heroTag: null);
+  }
+
+  final heroTag = parseExtraString(map, 'heroTag');
+  final rawAnime = map['anime'];
+  AnimeModel? initialAnime;
+  if (rawAnime is AnimeModel) {
+    initialAnime = rawAnime;
+  } else if (rawAnime is Map) {
+    try {
+      initialAnime = AnimeModel.fromJson(Map<String, dynamic>.from(rawAnime));
+    } catch (_) {
+      initialAnime = null;
+    }
+  } else if (!map.containsKey('anime') && map.containsKey('id')) {
+    try {
+      initialAnime = AnimeModel.fromJson(map);
+    } catch (_) {
+      initialAnime = null;
+    }
+  }
+  return (initialAnime: initialAnime, heroTag: heroTag);
 }
 
 final appRouterProvider = Provider<GoRouter>((ref) {
@@ -90,9 +149,15 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           );
         },
         routes: [
-          StatefulShellRoute.indexedStack(
+          StatefulShellRoute(
             builder: (context, state, navigationShell) {
               return MainShellBranchScope(navigationShell: navigationShell);
+            },
+            navigatorContainerBuilder: (context, navigationShell, children) {
+              return AniFrozenBranchContainer(
+                currentIndex: navigationShell.currentIndex,
+                children: children,
+              );
             },
             branches: [
           // Branch 0: Discover
@@ -101,138 +166,148 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             routes: [
               GoRoute(
                 path: AppRoutes.discover,
-                pageBuilder: (context, state) => CustomTransitionPage<void>(
+                pageBuilder: (context, state) => NoTransitionPage<void>(
                   key: state.pageKey,
                   child: const DiscoverScreen(),
-                  transitionDuration: AppMotion.tabDuration,
-                  transitionsBuilder: (context, anim, _, childWidget) =>
-                      buildAniTabTransition(
-                    context: context,
-                    animation: anim,
-                    child: childWidget,
-                  ),
                 ),
               ),
             ],
           ),
 
-          // Branch 1: Feed / Anime News
+          // Branch 1: Unified Community Hub (Feed + Social switchable tabs)
           StatefulShellBranch(
-            navigatorKey: _shellNavigatorFeedKey,
+            navigatorKey: _shellNavigatorCommunityKey,
             routes: [
+              GoRoute(
+                path: AppRoutes.community,
+                redirect: (context, state) {
+                  final flags = ref.read(featureFlagsProvider);
+                  if (!flags.isFeedEnabled && !flags.isSocialEnabled) {
+                    return AppRoutes.discover;
+                  }
+                  return null;
+                },
+                pageBuilder: (context, state) {
+                  final rawTab = state.uri.queryParameters['tab']?.toLowerCase();
+                  final rawHashtag = state.uri.queryParameters['hashtag'];
+                  final initialIdx = rawTab == 'social'
+                      ? 1
+                      : (rawTab == 'feed' ? 0 : null);
+                  return NoTransitionPage<void>(
+                    key: state.pageKey,
+                    child: CommunityHubScreen(
+                      initialTabIndex: initialIdx,
+                      initialHashtag: rawHashtag,
+                    ),
+                  );
+                },
+              ),
               GoRoute(
                 path: AppRoutes.feed,
                 redirect: (context, state) {
                   if (!ref.read(featureFlagsProvider).isFeedEnabled) {
-                    return AppRoutes.discover;
+                    return ref.read(featureFlagsProvider).isSocialEnabled
+                        ? '${AppRoutes.community}?tab=social'
+                        : AppRoutes.discover;
                   }
-                  return null;
+                  return '${AppRoutes.community}?tab=feed';
                 },
-                pageBuilder: (context, state) => CustomTransitionPage<void>(
-                  key: state.pageKey,
-                  child: const FeedScreen(),
-                  transitionDuration: AppMotion.tabDuration,
-                  transitionsBuilder: (context, anim, _, childWidget) =>
-                      buildAniTabTransition(
-                    context: context,
-                    animation: anim,
-                    child: childWidget,
-                  ),
-                ),
               ),
-            ],
-          ),
-
-          // Branch 2: Social Community
-          StatefulShellBranch(
-            navigatorKey: _shellNavigatorSocialKey,
-            routes: [
               GoRoute(
                 path: AppRoutes.social,
                 redirect: (context, state) {
                   if (!ref.read(featureFlagsProvider).isSocialEnabled) {
-                    return AppRoutes.discover;
+                    return ref.read(featureFlagsProvider).isFeedEnabled
+                        ? '${AppRoutes.community}?tab=feed'
+                        : AppRoutes.discover;
                   }
-                  return null;
+                  return '${AppRoutes.community}?tab=social';
                 },
-                pageBuilder: (context, state) => CustomTransitionPage<void>(
-                  key: state.pageKey,
-                  child: const SocialScreen(),
-                  transitionDuration: AppMotion.tabDuration,
-                  transitionsBuilder: (context, anim, _, childWidget) =>
-                      buildAniTabTransition(
-                    context: context,
-                    animation: anim,
-                    child: childWidget,
-                  ),
-                ),
               ),
             ],
           ),
 
-          // Branch 3: Search
+          // Branch 2: Search
           StatefulShellBranch(
             navigatorKey: _shellNavigatorSearchKey,
             routes: [
               GoRoute(
                 path: AppRoutes.search,
-                pageBuilder: (context, state) => CustomTransitionPage<void>(
+                pageBuilder: (context, state) => NoTransitionPage<void>(
                   key: state.pageKey,
                   child: const SearchScreen(),
-                  transitionDuration: AppMotion.tabDuration,
-                  transitionsBuilder: (context, anim, _, childWidget) =>
-                      buildAniTabTransition(
-                    context: context,
-                    animation: anim,
-                    child: childWidget,
-                  ),
                 ),
               ),
             ],
           ),
 
-          // Branch 4: Watchlist
+          // Branch 3: Watchlist
           StatefulShellBranch(
             navigatorKey: _shellNavigatorWatchlistKey,
             routes: [
               GoRoute(
                 path: AppRoutes.watchlist,
-                pageBuilder: (context, state) => CustomTransitionPage<void>(
+                pageBuilder: (context, state) => NoTransitionPage<void>(
                   key: state.pageKey,
                   child: const WatchlistScreen(),
-                  transitionDuration: AppMotion.tabDuration,
-                  transitionsBuilder: (context, anim, _, childWidget) =>
-                      buildAniTabTransition(
-                    context: context,
-                    animation: anim,
-                    child: childWidget,
-                  ),
                 ),
               ),
             ],
           ),
 
-          // Branch 5: Profile
+          // Branch 4: Goblin List
           StatefulShellBranch(
-            navigatorKey: _shellNavigatorProfileKey,
+            navigatorKey: _shellNavigatorGoblinListKey,
             routes: [
               GoRoute(
-                path: AppRoutes.profile,
-                pageBuilder: (context, state) => CustomTransitionPage<void>(
+                path: AppRoutes.goblinList,
+                redirect: (context, state) {
+                  if (!ref.read(featureFlagsProvider).isGoblinListEnabled) {
+                    return AppRoutes.discover;
+                  }
+                  return null;
+                },
+                pageBuilder: (context, state) => NoTransitionPage<void>(
                   key: state.pageKey,
-                  child: const ProfileScreen(),
-                  transitionDuration: AppMotion.tabDuration,
-                  transitionsBuilder: (context, anim, _, childWidget) =>
-                      buildAniTabTransition(
-                    context: context,
-                    animation: anim,
-                    child: childWidget,
-                  ),
+                  child: const GoblinListScreen(),
+                ),
+              ),
+            ],
+          ),
+
+          // Branch 5: Goblin Conspiracy
+          StatefulShellBranch(
+            navigatorKey: _shellNavigatorGoblinConspiracyKey,
+            routes: [
+              GoRoute(
+                path: AppRoutes.goblinConspiracy,
+                redirect: (context, state) {
+                  if (!ref.read(featureFlagsProvider).isGoblinConspiracyEnabled) {
+                    return AppRoutes.discover;
+                  }
+                  return null;
+                },
+                pageBuilder: (context, state) => NoTransitionPage<void>(
+                  key: state.pageKey,
+                  child: const GoblinConspiracyScreen(),
                 ),
               ),
             ],
           ),
         ],
+      ),
+
+      // Profile / Settings Hub (pushed inside persistent shell so sidebar stays visible
+      // and back gestures pop directly to the previous screen)
+      GoRoute(
+        parentNavigatorKey: _appShellNavigatorKey,
+        path: AppRoutes.profile,
+        pageBuilder: (context, state) => buildAniRoutePage(
+          key: state.pageKey,
+          style: AniRouteStyle.slideRightFade,
+          useAmbientGlass: false,
+          child: const ProfileScreen(),
+        ),
       ),
 
       // Rich Post Studio (Must appear before /post/:id)
@@ -261,21 +336,20 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           final auth = ref.read(authStateProvider);
           final canPublish = auth is Authenticated && auth.user.canPublishPosts;
           final rawType = state.uri.queryParameters['type'] ?? 'social';
-          final extra = state.extra is Map<String, dynamic>
-              ? state.extra as Map<String, dynamic>
-              : null;
-          final requestedType = (extra?['postType'] as String?) ?? rawType;
+          final extra = parseExtraMap(state.extra);
+          final requestedType = parseExtraString(extra, 'postType') ?? rawType;
           final effectiveType = (requestedType == 'news' && canPublish) ? 'news' : 'social';
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.slideUpFade,
+            useAmbientGlass: false,
             child: PostEditorScreen(
               initialPostType: effectiveType,
-              initialTitle: extra?['title'] as String?,
-              initialBody: extra?['body'] as String?,
-              initialCategoryTag: extra?['categoryTag'] as String?,
-              initialLinkedAnimeId: extra?['linkedAnimeId'] as int?,
-              initialLinkedAnimeTitle: extra?['linkedAnimeTitle'] as String?,
+              initialTitle: parseExtraString(extra, 'title'),
+              initialBody: parseExtraString(extra, 'body'),
+              initialCategoryTag: parseExtraString(extra, 'categoryTag'),
+              initialLinkedAnimeId: parseExtraInt(extra, 'linkedAnimeId'),
+              initialLinkedAnimeTitle: parseExtraString(extra, 'linkedAnimeTitle'),
             ),
           );
         },
@@ -296,6 +370,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.slideUpFade,
+            useAmbientGlass: false,
             child: PostEditorScreen(editPostId: id),
           );
         },
@@ -310,7 +385,42 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.scaleFade,
+            useAmbientGlass: false,
             child: PostDetailScreen(postId: id),
+          );
+        },
+      ),
+
+      // X-Style Public Creator Profile (/u/me -> own handle or sign-in; /u/:identifier -> profile)
+      GoRoute(
+        parentNavigatorKey: _appShellNavigatorKey,
+        path: AppRoutes.mySocialProfile,
+        redirect: (context, state) {
+          if (!ref.read(featureFlagsProvider).isCommunityPublicProfilesEnabled) {
+            return AppRoutes.discover;
+          }
+          final auth = ref.read(authStateProvider);
+          if (auth is Authenticated) {
+            return AppRoutes.userProfileRoute(auth.user.username);
+          }
+          return AppRoutes.login;
+        },
+      ),
+      GoRoute(
+        parentNavigatorKey: _appShellNavigatorKey,
+        path: AppRoutes.userProfile,
+        redirect: (context, state) =>
+            ref.read(featureFlagsProvider).isCommunityPublicProfilesEnabled
+                ? null
+                : AppRoutes.discover,
+        pageBuilder: (context, state) {
+          final rawId = state.pathParameters['identifier'] ?? '';
+          final identifier = Uri.decodeComponent(rawId);
+          return buildAniRoutePage(
+            key: state.pageKey,
+            style: AniRouteStyle.slideRightFade,
+            useAmbientGlass: false,
+            child: UserProfileScreen(identifier: identifier),
           );
         },
       ),
@@ -322,20 +432,17 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) {
           final idStr = state.pathParameters['id'] ?? '0';
           final id = int.tryParse(idStr) ?? 0;
-          AnimeModel? initialAnime;
-          String? heroTag;
-          if (state.extra is AnimeModel) {
-            initialAnime = state.extra as AnimeModel;
-          } else if (state.extra is Map<String, dynamic>) {
-            final map = state.extra as Map<String, dynamic>;
-            initialAnime = map['anime'] as AnimeModel?;
-            heroTag = map['heroTag'] as String?;
-          }
+          final parsedExtra = parseAnimeDetailExtra(state.extra);
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.slideRightFade,
             useAmbientGlass: false,
-            child: AnimeDetailScreen(animeId: id, initialAnime: initialAnime, heroTag: heroTag),
+            opaqueBackdrop: false,
+            child: AnimeDetailScreen(
+              animeId: id,
+              initialAnime: parsedExtra.initialAnime,
+              heroTag: parsedExtra.heroTag,
+            ),
           );
         },
       ),
@@ -346,16 +453,13 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         path: AppRoutes.voiceActorDetail,
         pageBuilder: (context, state) {
           final idStr = state.pathParameters['id'] ?? '0';
-          String? initialName;
-          String? initialImage;
-          if (state.extra is Map<String, dynamic>) {
-            final map = state.extra as Map<String, dynamic>;
-            initialName = map['name'] as String?;
-            initialImage = map['image'] as String?;
-          }
+          final map = parseExtraMap(state.extra);
+          final initialName = parseExtraString(map, 'name');
+          final initialImage = parseExtraString(map, 'image');
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.slideRightFade,
+            useAmbientGlass: false,
             child: VoiceActorDetailScreen(
               identifier: idStr,
               initialName: initialName,
@@ -380,9 +484,26 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.slideRightFade,
+            useAmbientGlass: false,
             child: CategoryScreen(args: args),
           );
         },
+      ),
+
+      // New Episodes Dropped
+      GoRoute(
+        parentNavigatorKey: _appShellNavigatorKey,
+        path: AppRoutes.newEpisodes,
+        redirect: (context, state) =>
+            ref.read(featureFlagsProvider).isNewEpisodesRailEnabled
+                ? null
+                : AppRoutes.discover,
+        pageBuilder: (context, state) => buildAniRoutePage(
+          key: state.pageKey,
+          style: AniRouteStyle.slideUpFade,
+          useAmbientGlass: false,
+          child: const NewEpisodesScreen(),
+        ),
       ),
 
       // Airing Schedule
@@ -396,6 +517,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => buildAniRoutePage(
           key: state.pageKey,
           style: AniRouteStyle.slideUpFade,
+          useAmbientGlass: false,
           child: const AiringScheduleScreen(),
         ),
       ),
@@ -407,6 +529,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => buildAniRoutePage(
           key: state.pageKey,
           style: AniRouteStyle.slideUpFade,
+          useAmbientGlass: false,
           child: const UpcomingAnimeScreen(),
         ),
       ),
@@ -422,6 +545,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => buildAniRoutePage(
           key: state.pageKey,
           style: AniRouteStyle.slideRightFade,
+          useAmbientGlass: false,
           child: const TierListStudioScreen(),
         ),
       ),
@@ -437,6 +561,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
         pageBuilder: (context, state) => buildAniRoutePage(
           key: state.pageKey,
           style: AniRouteStyle.slideRightFade,
+          useAmbientGlass: false,
           child: const SeasonalTournamentsScreen(),
         ),
       ),
@@ -455,6 +580,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.scaleFade,
+            useAmbientGlass: false,
             child: AnimeCompareScreen(initialId1: q1, initialId2: q2),
           );
         },
@@ -473,27 +599,10 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.slideRightFade,
+            useAmbientGlass: false,
             child: WatchPartyScreen(initialRoomId: roomId),
           );
         },
-      ),
-
-      // Admin Dashboard (Pushed inside persistent shell)
-      GoRoute(
-        parentNavigatorKey: _appShellNavigatorKey,
-        path: AppRoutes.adminDashboard,
-        redirect: (context, state) {
-          final user = ref.read(currentUserProvider);
-          if (user == null || !user.isAdmin) {
-            return AppRoutes.discover;
-          }
-          return null;
-        },
-        pageBuilder: (context, state) => buildAniRoutePage(
-          key: state.pageKey,
-          style: AniRouteStyle.slideRightFade,
-          child: const AdminDashboardScreen(),
-        ),
       ),
 
       // Categorized Settings (Level 2 Screen)
@@ -506,6 +615,7 @@ final appRouterProvider = Provider<GoRouter>((ref) {
           return buildAniRoutePage(
             key: state.pageKey,
             style: AniRouteStyle.slideRightFade,
+            useAmbientGlass: false,
             child: CategorySettingsScreen(category: category),
           );
         },
@@ -575,6 +685,25 @@ final appRouterProvider = Provider<GoRouter>((ref) {
             ),
           );
         },
+      ),
+      GoRoute(
+        parentNavigatorKey: _rootNavigatorKey,
+        path: AppRoutes.onboarding,
+        redirect: (context, state) {
+          final auth = ref.read(authStateProvider);
+          if (auth is Unauthenticated) {
+            return AppRoutes.login;
+          }
+          if (auth is Authenticated && auth.user.profileCompleted) {
+            return AppRoutes.discover;
+          }
+          return null;
+        },
+        pageBuilder: (context, state) => buildAniRoutePage(
+          key: state.pageKey,
+          style: AniRouteStyle.fade,
+          child: const ProfileOnboardingScreen(),
+        ),
       ),
       GoRoute(
         parentNavigatorKey: _rootNavigatorKey,

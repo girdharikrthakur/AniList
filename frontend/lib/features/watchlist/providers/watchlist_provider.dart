@@ -39,6 +39,21 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
   final DataCacheService _cache;
   final OfflineMutationQueue _queue;
   final Ref _ref;
+  String? _lastErrorMessage;
+  final Map<int, int> _progressSeq = <int, int>{};
+  final Map<int, WatchlistEntryModel> _confirmedEntries =
+      <int, WatchlistEntryModel>{};
+
+  String? get lastErrorMessage => _lastErrorMessage;
+
+  static const _statusCacheBuckets = [
+    'WATCHING',
+    'REWATCHING',
+    'PLAN_TO_WATCH',
+    'COMPLETED',
+    'PAUSED',
+    'DROPPED',
+  ];
 
   WatchlistNotifier(
     this._dio,
@@ -48,10 +63,12 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
   })  : _queue = queue ?? OfflineMutationQueue(),
         super(const WatchlistInitial()) {
     _loadFromCache();
-    _syncPendingCountSignal();
+    Future.microtask(_syncPendingCountSignal);
     if (_ref.read(isAuthenticatedProvider)) {
       Future.microtask(() async {
+        if (!mounted) return;
         await replayPendingMutations(refreshAfter: false);
+        if (!mounted) return;
         await fetchWatchlist();
       });
     }
@@ -62,6 +79,9 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
           await fetchWatchlist(force: true);
         });
       } else {
+        // Preserve offline queue across expiry/transient logouts; explicit logout
+        // or account deletion clears user-scoped items via AuthStateNotifier.
+        _syncPendingCountSignal();
         state = const WatchlistInitial();
       }
     });
@@ -69,7 +89,9 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
 
   void _syncPendingCountSignal() {
     try {
-      _ref.read(offlinePendingCountProvider.notifier).state = _queue.pendingCount;
+      final uid = _ref.read(currentUserProvider)?.id;
+      _ref.read(offlinePendingCountProvider.notifier).state =
+          _queue.pendingCountForUser(uid);
     } catch (_) {}
   }
 
@@ -82,7 +104,7 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
 
   Future<void> _persistOfflineSummary(WatchlistSummaryModel summary) async {
     await _cache.writeEnvelope(CacheDomain.user, 'user_watchlist', summary.toJson());
-    for (final s in ['WATCHING', 'PLAN_TO_WATCH', 'COMPLETED', 'PAUSED', 'DROPPED']) {
+    for (final s in _statusCacheBuckets) {
       await _cache.deleteKey(CacheDomain.user, 'user_watchlist_$s');
     }
     await _cache.deleteKey(CacheDomain.user, 'user_watchlist_stats');
@@ -93,14 +115,16 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
   Future<OfflineQueueReplayResult> replayPendingMutations({
     bool refreshAfter = true,
   }) async {
-    if (!_ref.read(isAuthenticatedProvider)) {
+    if (!mounted || !_ref.read(isAuthenticatedProvider)) {
       return const OfflineQueueReplayResult();
     }
-    final result = await _queue.replay(_dio);
+    final currentUserId = _ref.read(currentUserProvider)?.id;
+    final result = await _queue.replay(_dio, currentUserId: currentUserId);
+    if (!mounted) return result;
     _syncPendingCountSignal();
     if (result.replayedCount > 0) {
       await _cache.syncAfterLocalMutation(_dio);
-      if (refreshAfter) {
+      if (refreshAfter && mounted) {
         await fetchWatchlist(force: true);
       }
     }
@@ -132,6 +156,7 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
   }
 
   Future<void> fetchWatchlist({String? statusFilter, bool force = false}) async {
+    if (!mounted) return;
     final isAuthenticated = _ref.read(isAuthenticatedProvider);
     if (!isAuthenticated) {
       _loadFromCache(statusFilter);
@@ -161,22 +186,31 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
 
       final raw = res.data as Map<String, dynamic>;
       final summary = WatchlistSummaryModel.fromJson(raw);
+      if (statusFilter == null) {
+        _confirmedEntries
+          ..clear()
+          ..addEntries(summary.items.map((e) => MapEntry(e.animeId, e)));
+      } else {
+        for (final item in summary.items) {
+          _confirmedEntries[item.animeId] = item;
+        }
+      }
+      _lastErrorMessage = null;
       await _cache.writeEnvelope(CacheDomain.user, _cacheKey(statusFilter), raw);
       if (mounted) {
         state = WatchlistLoaded(summary);
       }
     } on DioException catch (e) {
-      final data = e.response?.data;
-      final msg = (data is Map ? data['detail'] : null) ?? 'Failed to load watchlist';
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'watchlist');
+      _lastErrorMessage = msg;
       if (mounted) {
-        state = WatchlistError(msg.toString(), cachedData: currentData);
+        state = WatchlistError(msg, cachedData: currentData);
       }
     } catch (e) {
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'watchlist');
+      _lastErrorMessage = msg;
       if (mounted) {
-        state = WatchlistError(
-          AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'watchlist'),
-          cachedData: currentData,
-        );
+        state = WatchlistError(msg, cachedData: currentData);
       }
     }
   }
@@ -209,7 +243,7 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
   Future<void> _persistLocalSummary(WatchlistSummaryModel summary) async {
     await _cache.syncAfterLocalMutation(_dio);
     await _cache.writeEnvelope(CacheDomain.user, 'user_watchlist', summary.toJson());
-    for (final s in ['WATCHING', 'PLAN_TO_WATCH', 'COMPLETED', 'PAUSED', 'DROPPED']) {
+    for (final s in _statusCacheBuckets) {
       await _cache.deleteKey(CacheDomain.user, 'user_watchlist_$s');
     }
     await _cache.deleteKey(CacheDomain.user, 'user_watchlist_stats');
@@ -219,7 +253,7 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
   Future<void> _syncAndInvalidateUserCaches() async {
     await _cache.syncAfterLocalMutation(_dio);
     await _cache.deleteKey(CacheDomain.user, 'user_watchlist');
-    for (final s in ['WATCHING', 'PLAN_TO_WATCH', 'COMPLETED', 'PAUSED', 'DROPPED']) {
+    for (final s in _statusCacheBuckets) {
       await _cache.deleteKey(CacheDomain.user, 'user_watchlist_$s');
     }
     await _cache.deleteKey(CacheDomain.user, 'user_watchlist_stats');
@@ -230,7 +264,12 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
     required int animeId,
     String status = 'PLAN_TO_WATCH',
     int progress = 0,
+    int totalRewatches = 0,
     double? score,
+    String? notes,
+    bool isPrivate = false,
+    DateTime? startedAt,
+    DateTime? completedAt,
     AnimeModel? animeFallback,
   }) async {
     final normalizedStatus = status == 'ON_HOLD' ? 'PAUSED' : status;
@@ -238,12 +277,18 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
       'anime_id': animeId,
       'status': normalizedStatus,
       'progress': progress,
+      if (totalRewatches > 0) 'total_rewatches': totalRewatches,
+      if (isPrivate) 'is_private': true,
+      if (startedAt != null) 'started_at': startedAt.toUtc().toIso8601String(),
+      if (completedAt != null) 'completed_at': completedAt.toUtc().toIso8601String(),
     };
     if (score != null) body['score'] = score;
+    if (notes != null && notes.isNotEmpty) body['notes'] = notes;
 
     try {
       final res = await _dio.post('/watchlist', data: body);
       if (res.statusCode == 201) {
+        _lastErrorMessage = null;
         _ref.read(analyticsServiceProvider).trackWatchlistAction(
               animeId: animeId,
               eventName: normalizedStatus == 'COMPLETED'
@@ -261,11 +306,17 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
         await _queue.enqueue(
           OfflineWatchlistMutation(
             animeId: animeId,
+            userId: _ref.read(currentUserProvider)?.id,
             op: OfflineWatchlistOpType.add,
             payload: {
               'status': normalizedStatus,
               'progress': progress,
+              if (totalRewatches > 0) 'total_rewatches': totalRewatches,
+              if (isPrivate) 'is_private': true,
+              if (startedAt != null) 'started_at': startedAt.toUtc().toIso8601String(),
+              if (completedAt != null) 'completed_at': completedAt.toUtc().toIso8601String(),
               'score': ?score,
+              if (notes != null && notes.isNotEmpty) 'notes': notes,
             },
             queuedAt: DateTime.now().toUtc(),
           ),
@@ -283,7 +334,12 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
                 animeId: animeId,
                 status: normalizedStatus,
                 progress: progress,
+                totalRewatches: totalRewatches,
                 score: score,
+                notes: notes,
+                isPrivate: isPrivate,
+                startedAt: startedAt,
+                completedAt: completedAt,
                 syncStatus: 'PENDING_LOCAL',
                 anime: animeFallback,
               ),
@@ -299,45 +355,51 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
         }
         return true;
       }
+      _lastErrorMessage =
+          AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'watchlist');
       developer.log('Failed to add anime $animeId to watchlist: $e',
           name: 'AniTrack.Watchlist', error: e, stackTrace: st);
     }
     return false;
   }
 
-  Future<void> incrementProgress(int animeId) async {
-    if (state is! WatchlistLoaded) return;
+  Future<bool> incrementProgress(int animeId) async {
+    if (state is! WatchlistLoaded) return false;
     final current = (state as WatchlistLoaded).data;
 
     final index = current.items.indexWhere((e) => e.animeId == animeId);
-    if (index == -1) return;
+    if (index == -1) return false;
 
     final entry = current.items[index];
     final availableEps = entry.anime.effectiveAvailableEpisodes;
     if (availableEps != null && entry.progress >= availableEps) {
-      return;
+      return false;
     }
 
     final newProgress = (availableEps != null)
         ? (entry.progress + 1).clamp(0, availableEps)
         : entry.progress + 1;
 
-    await updateProgress(animeId, newProgress);
+    return updateProgress(animeId, newProgress);
   }
 
-  Future<void> updateProgress(int animeId, int newProgress) async {
-    if (state is! WatchlistLoaded) return;
+  Future<bool> updateProgress(int animeId, int newProgress) async {
+    if (state is! WatchlistLoaded) return false;
     final current = (state as WatchlistLoaded).data;
 
     final index = current.items.indexWhere((e) => e.animeId == animeId);
-    if (index == -1) return;
+    if (index == -1) return false;
 
     final entry = current.items[index];
     final availableEps = entry.anime.effectiveAvailableEpisodes;
     final clampedProgress = (availableEps != null)
         ? newProgress.clamp(0, availableEps)
         : newProgress.clamp(0, 999999);
-    if (clampedProgress == entry.progress) return;
+    if (clampedProgress == entry.progress) return true;
+
+    final seq = (_progressSeq[animeId] ?? 0) + 1;
+    _progressSeq[animeId] = seq;
+    _confirmedEntries.putIfAbsent(animeId, () => entry);
 
     final updatedItems = List<WatchlistEntryModel>.from(current.items);
     updatedItems[index] = entry.copyWith(progress: clampedProgress);
@@ -349,47 +411,81 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
         '/watchlist/$animeId',
         data: {'progress': clampedProgress},
       );
+      _lastErrorMessage = null;
       _ref.read(analyticsServiceProvider).trackWatchlistAction(
             animeId: animeId,
             eventName: 'watchlist_progress',
             progress: clampedProgress,
           );
 
-      var finalSummary = optimisticSummary;
+      var summaryToPersist = optimisticSummary;
       if (res.data is Map<String, dynamic>) {
-        final serverEntry = WatchlistEntryModel.fromJson(res.data as Map<String, dynamic>);
-        final syncedItems = List<WatchlistEntryModel>.from(updatedItems);
-        syncedItems[index] = serverEntry;
-        finalSummary = _recomputeSummary(syncedItems);
-        if (mounted) {
-          state = WatchlistLoaded(finalSummary);
+        final serverEntry =
+            WatchlistEntryModel.fromJson(res.data as Map<String, dynamic>);
+        _confirmedEntries[animeId] = serverEntry;
+        if ((_progressSeq[animeId] ?? 0) == seq && state is WatchlistLoaded) {
+          final liveItems =
+              List<WatchlistEntryModel>.from((state as WatchlistLoaded).data.items);
+          final liveIdx = liveItems.indexWhere((e) => e.animeId == animeId);
+          if (liveIdx != -1) {
+            liveItems[liveIdx] = serverEntry;
+            summaryToPersist = _recomputeSummary(liveItems);
+            if (mounted) {
+              state = WatchlistLoaded(summaryToPersist);
+            }
+          }
         }
       }
-      await _persistLocalSummary(finalSummary);
+      if ((_progressSeq[animeId] ?? 0) == seq) {
+        await _persistLocalSummary(summaryToPersist);
+      }
+      return true;
     } catch (e, st) {
       if (_shouldEnqueueOffline(e)) {
-        updatedItems[index] = entry.copyWith(
-          progress: clampedProgress,
-          syncStatus: 'PENDING_LOCAL',
-        );
-        final queuedSummary = _recomputeSummary(updatedItems);
+        if ((_progressSeq[animeId] ?? 0) != seq) {
+          return true;
+        }
+        final liveItems = state is WatchlistLoaded
+            ? List<WatchlistEntryModel>.from((state as WatchlistLoaded).data.items)
+            : updatedItems;
+        final liveIdx = liveItems.indexWhere((item) => item.animeId == animeId);
+        if (liveIdx != -1) {
+          liveItems[liveIdx] = liveItems[liveIdx].copyWith(
+            progress: clampedProgress,
+            syncStatus: 'PENDING_LOCAL',
+          );
+        }
+        final queuedSummary = _recomputeSummary(liveItems);
         if (mounted) state = WatchlistLoaded(queuedSummary);
         await _queue.enqueue(
           OfflineWatchlistMutation(
             animeId: animeId,
+            userId: _ref.read(currentUserProvider)?.id,
             op: OfflineWatchlistOpType.update,
             payload: {'progress': clampedProgress},
             queuedAt: DateTime.now().toUtc(),
           ),
         );
         await _persistOfflineSummary(queuedSummary);
-        return;
+        return true;
       }
-      developer.log('Failed to update progress for anime $animeId, reverting: $e',
+      _lastErrorMessage =
+          AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'episode progress');
+      developer.log('Failed to update progress for anime $animeId: $e',
           name: 'AniTrack.Watchlist', error: e, stackTrace: st);
-      if (mounted) {
-        state = WatchlistLoaded(current);
+      if (mounted &&
+          (_progressSeq[animeId] ?? 0) == seq &&
+          state is WatchlistLoaded) {
+        final fallback = _confirmedEntries[animeId] ?? entry;
+        final liveItems =
+            List<WatchlistEntryModel>.from((state as WatchlistLoaded).data.items);
+        final liveIdx = liveItems.indexWhere((item) => item.animeId == animeId);
+        if (liveIdx != -1) {
+          liveItems[liveIdx] = fallback;
+          state = WatchlistLoaded(_recomputeSummary(liveItems));
+        }
       }
+      return false;
     }
   }
 
@@ -397,24 +493,43 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
     int animeId, {
     String? status,
     int? progress,
+    int? totalRewatches,
     double? score,
     bool clearScore = false,
     String? notes,
+    bool? isPrivate,
+    DateTime? startedAt,
+    bool clearStartedAt = false,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
   }) async {
     final previousState = state;
     final current = previousState is WatchlistLoaded ? previousState.data : null;
     final normalizedStatus = status == 'ON_HOLD' ? 'PAUSED' : status;
+    final seq = (_progressSeq[animeId] ?? 0) + 1;
+    _progressSeq[animeId] = seq;
 
     final payload = <String, dynamic>{
       'status': ?normalizedStatus,
       'progress': ?progress,
+      'total_rewatches': ?totalRewatches,
       if (clearScore) 'score': 0.0 else 'score': ?score,
       'notes': ?notes,
+      'is_private': ?isPrivate,
+      if (clearStartedAt)
+        'clear_started_at': true
+      else if (startedAt != null)
+        'started_at': startedAt.toUtc().toIso8601String(),
+      if (clearCompletedAt)
+        'clear_completed_at': true
+      else if (completedAt != null)
+        'completed_at': completedAt.toUtc().toIso8601String(),
     };
     if (payload.isEmpty) return true;
 
     try {
       final res = await _dio.patch('/watchlist/$animeId', data: payload);
+      _lastErrorMessage = null;
       if (normalizedStatus != null || progress != null) {
         _ref.read(analyticsServiceProvider).trackWatchlistAction(
               animeId: animeId,
@@ -427,6 +542,7 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
       }
       if (current != null && res.data is Map<String, dynamic>) {
         final updatedEntry = WatchlistEntryModel.fromJson(res.data as Map<String, dynamic>);
+        _confirmedEntries[animeId] = updatedEntry;
         final nextItems = List<WatchlistEntryModel>.from(current.items);
         final idx = nextItems.indexWhere((e) => e.animeId == animeId);
         if (idx != -1) {
@@ -445,6 +561,7 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
         await _queue.enqueue(
           OfflineWatchlistMutation(
             animeId: animeId,
+            userId: _ref.read(currentUserProvider)?.id,
             op: OfflineWatchlistOpType.update,
             payload: payload,
             queuedAt: DateTime.now().toUtc(),
@@ -458,9 +575,16 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
             nextItems[idx] = existing.copyWith(
               status: normalizedStatus ?? existing.status,
               progress: progress ?? existing.progress,
+              totalRewatches: totalRewatches ?? existing.totalRewatches,
               score: clearScore ? null : (score ?? existing.score),
               clearScore: clearScore,
               notes: notes ?? existing.notes,
+              isPrivate: isPrivate ?? existing.isPrivate,
+              startedAt: clearStartedAt ? null : (startedAt ?? existing.startedAt),
+              clearStartedAt: clearStartedAt,
+              completedAt:
+                  clearCompletedAt ? null : (completedAt ?? existing.completedAt),
+              clearCompletedAt: clearCompletedAt,
               syncStatus: 'PENDING_LOCAL',
             );
             final nextSummary = _recomputeSummary(nextItems);
@@ -472,9 +596,13 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
         _syncPendingCountSignal();
         return true;
       }
+      _lastErrorMessage =
+          AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'watchlist');
       developer.log('Failed to update entry for anime $animeId: $e',
           name: 'AniTrack.Watchlist', error: e, stackTrace: st);
-      if (mounted && previousState is WatchlistLoaded) {
+      if (mounted &&
+          (_progressSeq[animeId] ?? 0) == seq &&
+          previousState is WatchlistLoaded) {
         state = previousState;
       }
       return false;
@@ -503,6 +631,7 @@ class WatchlistNotifier extends StateNotifier<WatchlistState> {
         await _queue.enqueue(
           OfflineWatchlistMutation(
             animeId: animeId,
+            userId: _ref.read(currentUserProvider)?.id,
             op: OfflineWatchlistOpType.delete,
             payload: const {},
             queuedAt: DateTime.now().toUtc(),

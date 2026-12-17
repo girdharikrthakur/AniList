@@ -2,6 +2,7 @@ import json
 from unittest.mock import AsyncMock
 import pytest
 from httpx import ASGITransport, AsyncClient
+from sqlalchemy import delete
 from app.main import app
 from app.models.anime import Anime
 from app.services.sync.anilist_client import anilist_client
@@ -24,6 +25,10 @@ async def test_franchise_relations_db_id_resolution(monkeypatch):
     monkeypatch.setattr(kitsu_client, "get_screenshots", AsyncMock(return_value=[]))
     monkeypatch.setattr(imdb_client, "get_imdb_details", AsyncMock(return_value={}))
     async with _test_session_factory() as session:
+        # Remove any stale rows from prior tests sharing these AniList IDs
+        await session.execute(delete(Anime).where(Anime.anilist_id.in_([20, 1735, 10460])))
+        await session.commit()
+
         # Seed test anime
         shippuden = Anime(
             title_romaji="NARUTO: Shippuuden",

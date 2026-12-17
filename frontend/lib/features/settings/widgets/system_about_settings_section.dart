@@ -1,12 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
-import 'package:anitrack/core/router/routes.dart';
-import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/reports/widgets/report_issue_dialog.dart';
+import 'package:anitrack/features/settings/utils/setting_availability.dart';
+import 'package:anitrack/features/settings/widgets/local_backend_section.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
 class SystemAboutSettingsSection extends ConsumerWidget {
@@ -50,24 +49,17 @@ class SystemAboutSettingsSection extends ConsumerWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final currentUser = ref.watch(currentUserProvider);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (SettingAvailability.supportsLocalBackendConfig()) ...[
+          const LocalBackendConfigCard(),
+          const SizedBox(height: 16),
+        ],
         _buildCard(
           context,
           children: [
-            if (currentUser?.isAdmin == true) ...[
-              ListTile(
-                leading: const Icon(Symbols.admin_panel_settings),
-                title: Text(l10n.systemAdminDashboard),
-                subtitle: Text(l10n.systemAdminDashboardSub),
-                trailing: const Icon(Symbols.chevron_right),
-                onTap: () => context.push(AppRoutes.adminDashboard),
-              ),
-              const Divider(height: 1, thickness: 0.5),
-            ],
             ListTile(
               leading: const Icon(Symbols.flag),
               title: Text(l10n.systemReportIssue),
@@ -127,7 +119,10 @@ class SystemAboutSettingsSection extends ConsumerWidget {
                     height: 48,
                     decoration: BoxDecoration(
                       color: colorScheme.primary,
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                        context,
+                        compact: true,
+                      ),
                     ),
                     child: const Center(
                       child: Icon(Symbols.movie, color: Colors.white, size: 28),

@@ -1033,6 +1033,12 @@ class AppLocalizationsHi extends AppLocalizations {
   String get upcomingViewAll => 'सभी आगामी देखें';
 
   @override
+  String get upcomingViewAllShort => 'सभी देखें';
+
+  @override
+  String get upcomingBackToHome => 'आगामी होम पर वापस जाएं';
+
+  @override
   String get quickPeekCloseTooltip => 'त्वरित झलक बंद करें';
 
   @override
@@ -1645,4 +1651,132 @@ class AppLocalizationsHi extends AppLocalizations {
 
   @override
   String get communityEditPostTitle => 'पोस्ट संपादित करें';
+
+  @override
+  String get watchlistEditEntryTitle => 'वॉचलिस्ट प्रविष्टि संपादित करें';
+
+  @override
+  String get watchlistEpisodeProgress => 'एपिसोड प्रगति';
+
+  @override
+  String get watchlistMyScore => 'मेरा स्कोर';
+
+  @override
+  String get watchlistTotalRewatches => 'कुल पुनः देखे गए';
+
+  @override
+  String get watchlistPrivateEntry => 'निजी प्रविष्टि';
+
+  @override
+  String get watchlistPrivateEntrySub =>
+      'सार्वजनिक प्रोफ़ाइल और गतिविधि फ़ीड से छिपाएं';
+
+  @override
+  String get watchlistRemove => 'हटाएं';
+
+  @override
+  String get watchlistSaving => 'सहेजा जा रहा है...';
+
+  @override
+  String get newEpisodesTitle => 'नए एपिसोड जारी';
+
+  @override
+  String get newEpisodesToday => 'आज';
+
+  @override
+  String get newEpisodesLast3Days => 'पिछले 3 दिन';
+
+  @override
+  String get newEpisodesThisWeek => 'इस सप्ताह';
+
+  @override
+  String get goblinListHeaderTag => 'गोबलिन सूची';
+
+  @override
+  String get goblinListSubtitle => 'साप्ताहिक चयनित अनुशंसाएं';
+
+  @override
+  String get goblinViewGrid => 'ग्रिड दृश्य';
+
+  @override
+  String get goblinViewList => 'सूची दृश्य';
+
+  @override
+  String get goblinConspiracyTitle => 'गोबलिन षड्यंत्र';
+
+  @override
+  String get goblinConspiracyBadge => 'गोबलिन सुराग जासूसी खेल';
+
+  @override
+  String get goblinMysteryOffline => 'मिस्ट्री बोर्ड ऑफ़लाइन';
+
+  @override
+  String get goblinMysteryOfflineSub => 'अभी गोबलिन सुराग लोड नहीं हो सके।';
+
+  @override
+  String goblinMysteryBoardTab(int count) {
+    return 'मिस्ट्री बोर्ड ($count)';
+  }
+
+  @override
+  String goblinGossipTab(int count) {
+    return 'गोबलिन गपशप ($count)';
+  }
+
+  @override
+  String get profilePublicProfilesTitle => 'सार्वजनिक प्रोफ़ाइल';
+
+  @override
+  String get profilePublicProfilesDisabled => 'सार्वजनिक प्रोफ़ाइल अक्षम हैं';
+
+  @override
+  String get profilePublicProfilesDisabledMsg =>
+      'एक प्रशासक द्वारा सार्वजनिक उपयोगकर्ता प्रोफ़ाइल अस्थायी रूप से बंद कर दिए गए हैं।';
+
+  @override
+  String get profileTabPosts => 'पोस्ट';
+
+  @override
+  String get profileTabReplies => 'जवाब';
+
+  @override
+  String get profileTabMedia => 'मीडिया';
+
+  @override
+  String get profileTabLikes => 'पसंद';
+
+  @override
+  String get profileTabAnimeLists => 'एनीमे और सूचियां';
+
+  @override
+  String get voiceActorProfileTitle => 'वॉयस एक्टर प्रोफ़ाइल';
+
+  @override
+  String get voiceActorNoRolesTitle => 'कोई रिकॉर्ड की गई भूमिका नहीं';
+
+  @override
+  String get voiceActorNoRolesMsg =>
+      'इस कलाकार के लिए अभी कोई वॉयस भूमिका सूचीबद्ध नहीं है।';
+
+  @override
+  String get onboardingPersonalizeTitle => 'अपना खाता निजीकृत करें';
+
+  @override
+  String get onboardingPersonalizeSubtitle =>
+      'सेटअप पूरा करने के लिए प्रोफ़ाइल फ़ोटो अपलोड करें, अपना यूज़रनेम चुनें और क्षेत्र चुनें।';
+
+  @override
+  String get onboardingFinishContinue => 'समाप्त करें और जारी रखें';
+
+  @override
+  String get onboardingSavingSetup => 'सेटअप सहेजा जा रहा है...';
+
+  @override
+  String get anilistCompletingSignIn => 'AniList साइन-इन पूरा हो रहा है';
+
+  @override
+  String get anilistConnectionIssue => 'AniList कनेक्शन समस्या';
+
+  @override
+  String get anilistReturnToSignIn => 'साइन-इन पर वापस जाएं';
 }

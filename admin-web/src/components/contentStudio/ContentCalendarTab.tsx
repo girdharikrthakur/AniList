@@ -1,22 +1,21 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { CustomSelect } from '../CustomDropdown';
+import { AppDialog } from '../ui/AppDialog';
 import {
   IconCalendar,
-  IconArrowRight,
   IconPlus,
   IconClock,
-  IconLayers,
-  IconCheckCircle,
   IconChevronLeft,
   IconChevronRight,
   IconTrash,
   IconRefresh,
-  IconPlatformYoutube,
-  IconPlatformTikTok,
-  IconPlatformInstagram,
-  IconPlatformX,
-  IconPlatformCarousel,
 } from '../MinimalistIcons';
+import {
+  STUDIO_PLATFORMS,
+  renderPlatformIcon,
+  parseBackendDate,
+  toLocalDateTimeInputValue,
+} from './studioUtils';
 import type {
   ContentScheduleItem,
   GeneratedContentItem,
@@ -58,36 +57,23 @@ export const ContentCalendarTab: React.FC<ContentCalendarTabProps> = ({
   const [anchorDate, setAnchorDate] = useState<Date>(() => new Date());
   const [modalOpen, setModalOpen] = useState<boolean>(false);
   const [selectedDraftId, setSelectedDraftId] = useState<number>(availableDrafts[0]?.id || 0);
-
-  useEffect(() => {
-    if ((!selectedDraftId || selectedDraftId === 0) && availableDrafts.length > 0) {
-      setSelectedDraftId(availableDrafts[0].id);
-    }
-  }, [availableDrafts, selectedDraftId]);
-  const [scheduledDateTime, setScheduledDateTime] = useState<string>(
-    new Date(Date.now() + 86400000 * 2).toISOString().slice(0, 16)
+  const [scheduledDateTime, setScheduledDateTime] = useState<string>(() =>
+    toLocalDateTimeInputValue(new Date(Date.now() + 86400000 * 2))
   );
-  const [schedulePlatform, setSchedulePlatform] = useState<ContentPlatform>('youtube');
+  const [schedulePlatform, setSchedulePlatform] = useState<ContentPlatform>(
+    availableDrafts[0]?.platform || 'youtube'
+  );
   const [scheduleNotes, setScheduleNotes] = useState<string>('');
 
-  const getPlatformIcon = (platform: ContentPlatform) => {
-    switch (platform) {
-      case 'youtube':
-        return <IconPlatformYoutube className="h-3.5 w-3.5 text-red-500" />;
-      case 'shorts':
-      case 'tiktok':
-        return <IconPlatformTikTok className="h-3.5 w-3.5 text-cyan-400" />;
-      case 'reels':
-        return <IconPlatformInstagram className="h-3.5 w-3.5 text-pink-500" />;
-      case 'x_thread':
-      case 'facebook':
-        return <IconPlatformX className="h-3.5 w-3.5 text-slate-400" />;
-      case 'carousel':
-        return <IconPlatformCarousel className="h-3.5 w-3.5 text-amber-500" />;
-      default:
-        return <IconLayers className="h-3.5 w-3.5 text-slate-400" />;
+  useEffect(() => {
+    const exists = availableDrafts.some((d) => d.id === selectedDraftId);
+    if ((!selectedDraftId || !exists) && availableDrafts.length > 0) {
+      setSelectedDraftId(availableDrafts[0].id);
+      setSchedulePlatform(availableDrafts[0].platform);
+    } else if (availableDrafts.length === 0) {
+      setSelectedDraftId(0);
     }
-  };
+  }, [availableDrafts, selectedDraftId]);
 
   const handleCreateSchedule = (e: React.FormEvent) => {
     e.preventDefault();
@@ -95,9 +81,14 @@ export const ContentCalendarTab: React.FC<ContentCalendarTabProps> = ({
       onToast('Please select a draft to schedule', 'error');
       return;
     }
+    const parsedDate = new Date(scheduledDateTime);
+    if (!scheduledDateTime || Number.isNaN(parsedDate.getTime())) {
+      onToast('Please enter a valid broadcast date and time', 'error');
+      return;
+    }
     onScheduleItem({
       content_id: selectedDraftId,
-      scheduled_for: new Date(scheduledDateTime).toISOString(),
+      scheduled_for: parsedDate.toISOString(),
       platform: schedulePlatform,
       notes: scheduleNotes.trim() || undefined,
     });
@@ -240,85 +231,87 @@ export const ContentCalendarTab: React.FC<ContentCalendarTabProps> = ({
       </div>
 
       {/* Calendar Grid Container */}
-      <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141b29]/80 p-5 backdrop-blur-md shadow-xs space-y-4">
-        {/* Days of week header */}
-        <div className="grid grid-cols-7 gap-2 text-center text-xs font-bold uppercase tracking-wider text-slate-400 pb-2 border-b border-slate-200/80 dark:border-white/[0.08]">
-          <span>Sun</span>
-          <span>Mon</span>
-          <span>Tue</span>
-          <span>Wed</span>
-          <span>Thu</span>
-          <span>Fri</span>
-          <span>Sat</span>
-        </div>
+      <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141b29]/80 p-5 backdrop-blur-md shadow-xs overflow-x-auto">
+        <div className="min-w-[680px] space-y-4">
+          {/* Days of week header */}
+          <div className="grid grid-cols-7 gap-2 text-center text-xs font-bold uppercase tracking-wider text-slate-400 pb-2 border-b border-slate-200/80 dark:border-white/[0.08]">
+            <span>Sun</span>
+            <span>Mon</span>
+            <span>Tue</span>
+            <span>Wed</span>
+            <span>Thu</span>
+            <span>Fri</span>
+            <span>Sat</span>
+          </div>
 
-        {/* Days grid */}
-        <div className="grid grid-cols-7 gap-2">
-          {daysInCalendar.map((d, index) => {
-            if (!d.day || !d.dateStr) {
+          {/* Days grid */}
+          <div className="grid grid-cols-7 gap-2">
+            {daysInCalendar.map((d, index) => {
+              if (!d.day || !d.dateStr) {
+                return (
+                  <div
+                    key={`empty-${index}`}
+                    className="min-h-[100px] rounded-xl bg-slate-50/30 dark:bg-white/[0.01] border border-transparent p-2 opacity-30"
+                  />
+                );
+              }
+
+              const dayItems = scheduleItems.filter((item) => {
+                const itemDate = parseBackendDate(item.scheduled_for);
+                return toLocalDateStr(itemDate) === d.dateStr;
+              });
+
+              const isToday = toLocalDateStr(new Date()) === d.dateStr;
+
               return (
                 <div
-                  key={`empty-${index}`}
-                  className="min-h-[100px] rounded-xl bg-slate-50/30 dark:bg-white/[0.01] border border-transparent p-2 opacity-30"
-                />
-              );
-            }
-
-            const dayItems = scheduleItems.filter((item) => {
-              const itemDate = new Date(item.scheduled_for);
-              return toLocalDateStr(itemDate) === d.dateStr;
-            });
-
-            const isToday = toLocalDateStr(new Date()) === d.dateStr;
-
-            return (
-              <div
-                key={d.dateStr}
-                className={`min-h-[100px] rounded-xl border p-2 flex flex-col justify-between transition ${
-                  isToday
-                    ? 'border-sky-500 bg-sky-500/[0.03]'
-                    : 'border-slate-200/80 dark:border-white/[0.08] bg-white/50 dark:bg-white/[0.02]'
-                }`}
-              >
-                <div className="flex items-center justify-between text-xs">
-                  <span
-                    className={`font-mono font-bold ${
-                      isToday ? 'text-sky-500' : 'text-slate-700 dark:text-slate-300'
-                    }`}
-                  >
-                    {d.day}
-                  </span>
-                  {dayItems.length > 0 && (
-                    <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
-                  )}
-                </div>
-
-                <div className="space-y-1 mt-1 overflow-y-auto max-h-[80px]">
-                  {dayItems.map((item) => (
-                    <div
-                      key={item.id}
-                      className="rounded-lg p-1.5 bg-slate-100 dark:bg-slate-800/80 border border-slate-200/60 dark:border-white/[0.06] text-[10px] space-y-0.5"
+                  key={d.dateStr}
+                  className={`min-h-[100px] rounded-xl border p-2 flex flex-col justify-between transition ${
+                    isToday
+                      ? 'border-sky-500 bg-sky-500/[0.03]'
+                      : 'border-slate-200/80 dark:border-white/[0.08] bg-white/50 dark:bg-white/[0.02]'
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs">
+                    <span
+                      className={`font-mono font-bold ${
+                        isToday ? 'text-sky-500' : 'text-slate-700 dark:text-slate-300'
+                      }`}
                     >
-                      <div className="flex items-center justify-between gap-1">
-                        <div className="flex items-center gap-1">
-                          {getPlatformIcon(item.platform)}
-                          <span className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[60px]">
-                            {item.title || 'Broadcast'}
+                      {d.day}
+                    </span>
+                    {dayItems.length > 0 && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-sky-500" />
+                    )}
+                  </div>
+
+                  <div className="space-y-1 mt-1 overflow-y-auto max-h-[80px]">
+                    {dayItems.map((item) => (
+                      <div
+                        key={item.id}
+                        className="rounded-lg p-1.5 bg-slate-100 dark:bg-slate-800/80 border border-slate-200/60 dark:border-white/[0.06] text-[10px] space-y-0.5"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex items-center gap-1 min-w-0">
+                            {renderPlatformIcon(item.platform, 'h-3.5 w-3.5 shrink-0')}
+                            <span className="font-semibold text-slate-800 dark:text-slate-200 truncate max-w-[70px]">
+                              {item.content_title || item.title || 'Broadcast'}
+                            </span>
+                          </div>
+                          <span className="font-mono text-slate-400 shrink-0">
+                            {parseBackendDate(item.scheduled_for).toLocaleTimeString([], {
+                              hour: '2-digit',
+                              minute: '2-digit',
+                            })}
                           </span>
                         </div>
-                        <span className="font-mono text-slate-400">
-                          {new Date(item.scheduled_for).toLocaleTimeString([], {
-                            hour: '2-digit',
-                            minute: '2-digit',
-                          })}
-                        </span>
                       </div>
-                    </div>
-                  ))}
+                    ))}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -331,7 +324,7 @@ export const ContentCalendarTab: React.FC<ContentCalendarTabProps> = ({
         <div className="divide-y divide-slate-200/80 dark:divide-white/[0.08]">
           {scheduleItems.length === 0 ? (
             <div className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
-              No publication slots scheduled for this period. Click &quot;Schedule Post&quot; above to schedule a release.
+              No publication slots scheduled for this period. Click &quot;Schedule New Slot&quot; above to schedule a release.
             </div>
           ) : (
             scheduleItems.map((item) => (
@@ -341,11 +334,11 @@ export const ContentCalendarTab: React.FC<ContentCalendarTabProps> = ({
               >
                 <div className="flex items-start gap-3">
                   <div className="p-2 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800">
-                    {getPlatformIcon(item.platform)}
+                    {renderPlatformIcon(item.platform, 'h-3.5 w-3.5')}
                   </div>
                   <div className="space-y-0.5">
                     <div className="font-bold text-slate-900 dark:text-white">
-                      {item.title || `Content Item #${item.content_id}`}
+                      {item.content_title || item.title || `Content Item #${item.content_id}`}
                     </div>
                     {item.notes && (
                       <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -358,7 +351,7 @@ export const ContentCalendarTab: React.FC<ContentCalendarTabProps> = ({
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
                   <div className="flex items-center gap-1.5 font-mono text-slate-500 dark:text-slate-400">
                     <IconClock size={13} />
-                    <span>{new Date(item.scheduled_for).toLocaleString()}</span>
+                    <span>{parseBackendDate(item.scheduled_for).toLocaleString()}</span>
                   </div>
                   <span className="px-2.5 py-0.5 rounded-full text-[10px] font-semibold uppercase tracking-wider bg-sky-500/10 text-sky-500 border border-sky-500/20">
                     {item.status}
@@ -391,105 +384,104 @@ export const ContentCalendarTab: React.FC<ContentCalendarTabProps> = ({
       </div>
 
       {/* Schedule Item Modal */}
-      {modalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-modal-backdrop">
-          <div className="glass-surface-overlay w-full max-w-md rounded-2xl border border-slate-200/80 dark:border-white/[0.08] p-6 space-y-4 animate-modal-dialog">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 dark:border-white/[0.08]">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Schedule Publication Slot
-              </h3>
-              <button
-                type="button"
-                onClick={() => setModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
-              >
-                Close
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateSchedule} className="space-y-4">
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Select Draft to Schedule
-                </label>
-                <CustomSelect
-                  value={String(selectedDraftId)}
-                  onChange={(val) => setSelectedDraftId(Number(val))}
-                  size="md"
-                  searchable={availableDrafts.length > 6}
-                  className="w-full"
-                  options={availableDrafts.map((d) => ({
-                    value: String(d.id),
-                    label: d.title,
-                    hint: d.platform,
-                  }))}
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Target Platform
-                </label>
-                <CustomSelect
-                  value={schedulePlatform}
-                  onChange={(val) => setSchedulePlatform(val as ContentPlatform)}
-                  size="md"
-                  className="w-full"
-                  options={[
-                    { value: 'youtube', label: 'YouTube' },
-                    { value: 'shorts', label: 'YouTube Shorts' },
-                    { value: 'reels', label: 'Instagram Reels' },
-                    { value: 'tiktok', label: 'TikTok' },
-                    { value: 'carousel', label: 'Instagram Carousel' },
-                    { value: 'x_thread', label: 'X Thread' },
-                  ]}
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Broadcast Date &amp; Time
-                </label>
-                <input
-                  type="datetime-local"
-                  value={scheduledDateTime}
-                  onChange={(e) => setScheduledDateTime(e.target.value)}
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs text-slate-900 dark:text-white"
-                />
-              </div>
-
-              <div className="space-y-1">
-                <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
-                  Distribution Notes
-                </label>
-                <textarea
-                  rows={2}
-                  value={scheduleNotes}
-                  onChange={(e) => setScheduleNotes(e.target.value)}
-                  placeholder="e.g. Saturday 2 PM release window aligned with episode drop"
-                  className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs text-slate-900 dark:text-white resize-none"
-                />
-              </div>
-
-              <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setModalOpen(false)}
-                  className="rounded-xl border border-slate-200 dark:border-white/10 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500 transition"
-                >
-                  Confirm Slot
-                </button>
-              </div>
-            </form>
+      <AppDialog
+        open={modalOpen}
+        onClose={() => setModalOpen(false)}
+        title="Schedule Publication Slot"
+        icon={<IconCalendar size={16} />}
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleCreateSchedule} className="space-y-4">
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Select Draft to Schedule
+            </label>
+            {availableDrafts.length === 0 ? (
+              <p className="text-[11px] text-amber-500 py-1.5">
+                No saved drafts in Content Library yet. Save a draft first before scheduling.
+              </p>
+            ) : (
+              <CustomSelect
+                value={String(selectedDraftId)}
+                onChange={(val) => {
+                  const nextId = Number(val);
+                  setSelectedDraftId(nextId);
+                  const chosen = availableDrafts.find((d) => d.id === nextId);
+                  if (chosen) setSchedulePlatform(chosen.platform);
+                }}
+                size="md"
+                searchable={availableDrafts.length > 6}
+                className="w-full"
+                options={availableDrafts.map((d) => ({
+                  value: String(d.id),
+                  label: d.title,
+                  hint: d.platform,
+                }))}
+              />
+            )}
           </div>
-        </div>
-      )}
+
+          <div className="space-y-1">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Target Platform
+            </label>
+            <CustomSelect
+              value={schedulePlatform}
+              onChange={(val) => setSchedulePlatform(val as ContentPlatform)}
+              size="md"
+              className="w-full"
+              options={STUDIO_PLATFORMS.map((p) => ({
+                value: p.id,
+                label: p.shortLabel,
+              }))}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="calendar-broadcast-dt" className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Broadcast Date &amp; Time
+            </label>
+            <input
+              id="calendar-broadcast-dt"
+              type="datetime-local"
+              value={scheduledDateTime}
+              onChange={(e) => setScheduledDateTime(e.target.value)}
+              className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs text-slate-900 dark:text-white"
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="calendar-dist-notes" className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+              Distribution Notes
+            </label>
+            <textarea
+              id="calendar-dist-notes"
+              rows={2}
+              value={scheduleNotes}
+              onChange={(e) => setScheduleNotes(e.target.value)}
+              placeholder="e.g. Saturday 2 PM release window aligned with episode drop"
+              className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs text-slate-900 dark:text-white resize-none"
+            />
+          </div>
+
+          <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setModalOpen(false)}
+              className="rounded-xl border border-slate-200 dark:border-white/10 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={availableDrafts.length === 0}
+              className="rounded-xl bg-sky-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-sky-500 transition disabled:opacity-50"
+            >
+              Confirm Slot
+            </button>
+          </div>
+        </form>
+      </AppDialog>
     </div>
   );
 };

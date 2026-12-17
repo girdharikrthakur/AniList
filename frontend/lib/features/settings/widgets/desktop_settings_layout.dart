@@ -2,9 +2,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
+import 'package:anitrack/core/providers/shell_top_bar_provider.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/widgets/ani_shell_top_bar.dart';
 import 'package:anitrack/features/settings/models/setting_category.dart';
 import 'package:anitrack/features/settings/screens/category_settings_screen.dart';
+import 'package:anitrack/features/settings/utils/setting_availability.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
 class _SettingSearchEntry {
@@ -13,6 +17,7 @@ class _SettingSearchEntry {
   final String description;
   final IconData icon;
   final String keywords;
+  final bool Function(FeatureFlagsState flags)? isAvailable;
 
   const _SettingSearchEntry({
     required this.category,
@@ -20,23 +25,24 @@ class _SettingSearchEntry {
     required this.description,
     required this.icon,
     required this.keywords,
+    this.isAvailable,
   });
 }
 
-const List<_SettingSearchEntry> _kSettingsSearchIndex = [
-  _SettingSearchEntry(
+final List<_SettingSearchEntry> _kSettingsSearchIndex = [
+  const _SettingSearchEntry(
     category: SettingCategory.account,
-    title: 'Otaku Profile, Analytics & Taste DNA',
-    description: 'View rank progression, watch time stats, Wrapped & saved OSTs',
+    title: 'Otaku Profile, Watch Time & Wrapped',
+    description: 'View rank progression, watch time stats, and Anime Wrapped',
     icon: Symbols.person,
-    keywords: 'profile rank analytics wrapped taste dna ost soundtrack account',
+    keywords: 'profile rank analytics wrapped watch time account',
   ),
   _SettingSearchEntry(
     category: SettingCategory.account,
-    title: 'Sign In, Verification & Password',
-    description: 'Manage authentication, email verification, password reset & sign out',
+    title: 'Sign In, Verification, Sync & Password',
+    description: 'Manage authentication, email verification, AniList sync, password reset & sign out',
     icon: Symbols.manage_accounts,
-    keywords: 'login sign in sign out password email verified security',
+    keywords: 'login sign in sign out password email verified security anilist sync 2fa',
   ),
   _SettingSearchEntry(
     category: SettingCategory.appearance,
@@ -47,17 +53,24 @@ const List<_SettingSearchEntry> _kSettingsSearchIndex = [
   ),
   _SettingSearchEntry(
     category: SettingCategory.appearance,
-    title: 'Color Palettes & Presets',
-    description: 'Choose curated dark/light palettes and OLED pure black mode',
+    title: 'Color Palettes, Custom Hex & Contrast',
+    description: 'Choose curated dark/light palettes, custom #RRGGBB accent, OLED, and high contrast',
     icon: Symbols.palette,
-    keywords: 'color palette preset theme oled pure black accent swatch',
+    keywords: 'color palette preset theme oled pure black accent swatch hex custom contrast',
   ),
   _SettingSearchEntry(
     category: SettingCategory.appearance,
-    title: 'Typography, Font Size & Language',
-    description: 'Configure font family, text size, app UI language, and anime title display',
+    title: 'Workspace Layout, Card Sizes & Startup',
+    description: 'Configure information density, grid & list card size, corner radius, max width, and launch tab',
+    icon: Symbols.tune,
+    keywords: 'theme studio workspace layout density grid card size list card size compact large discover sharp pill full width 1400px launch tab',
+  ),
+  _SettingSearchEntry(
+    category: SettingCategory.appearance,
+    title: 'Typography, Motion & Studio Presets',
+    description: 'Configure font family, text size, tabular numerals, reduced motion, language, and JSON presets',
     icon: Symbols.font_download,
-    keywords: 'font size text scale typography google sans outfit poppins inter language romaji english',
+    keywords: 'font size text scale typography tabular reduced motion language romaji json preset import export reset',
   ),
   _SettingSearchEntry(
     category: SettingCategory.playback,
@@ -101,12 +114,20 @@ const List<_SettingSearchEntry> _kSettingsSearchIndex = [
     icon: Symbols.sync,
     keywords: 'activity background sync queue tasks progress',
   ),
-  _SettingSearchEntry(
+  const _SettingSearchEntry(
     category: SettingCategory.system,
     title: 'System, Reports & Licenses',
     description: 'App version info, feedback reporting, and open-source licenses',
     icon: Symbols.info,
     keywords: 'system version about license legal report bug feedback',
+  ),
+  _SettingSearchEntry(
+    category: SettingCategory.system,
+    title: 'Local Network Backend Endpoint',
+    description: 'Configure custom LAN or local server host and port',
+    icon: Symbols.dns,
+    keywords: 'local backend server host ip port lan emulator localhost api',
+    isAvailable: (_) => SettingAvailability.supportsLocalBackendConfig(),
   ),
 ];
 
@@ -146,11 +167,25 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final flags = ref.watch(featureFlagsProvider);
+    final visibleCategories = SettingAvailability.visibleCategories(flags: flags);
+    final activeCategory = visibleCategories.contains(_selectedCategory)
+        ? _selectedCategory
+        : visibleCategories.first;
     final trimmedQuery = _searchQuery.trim().toLowerCase();
 
     final searchMatches = trimmedQuery.isEmpty
         ? const <_SettingSearchEntry>[]
         : _kSettingsSearchIndex.where((item) {
+            if (!SettingAvailability.isCategoryAvailable(
+              item.category,
+              flags: flags,
+            )) {
+              return false;
+            }
+            if (item.isAvailable != null && !item.isAvailable!(flags)) {
+              return false;
+            }
             final catTitle = item.category.localizedTitle(l10n).toLowerCase();
             return item.title.toLowerCase().contains(trimmedQuery) ||
                 item.description.toLowerCase().contains(trimmedQuery) ||
@@ -158,6 +193,7 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
                 catTitle.contains(trimmedQuery);
           }).toList();
 
+    final topClearance = AniShellTopBarScope.clearanceOf(context);
     return Scaffold(
       body: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -172,16 +208,34 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 18, 16, 12),
+                  padding: EdgeInsets.fromLTRB(8, 14 + topClearance, 14, 12),
                   child: Row(
                     children: [
+                      IconButton(
+                        key: const Key('desktop_settings_back_btn'),
+                        tooltip: l10n.back,
+                        constraints: const BoxConstraints.tightFor(width: 34, height: 34),
+                        padding: EdgeInsets.zero,
+                        alignment: Alignment.center,
+                        icon: Icon(
+                          Symbols.arrow_back,
+                          size: 20,
+                          weight: 600,
+                          color: cs.onSurface,
+                        ),
+                        onPressed: () => navigateBackFromSettings(context, ref),
+                      ),
+                      const SizedBox(width: 4),
                       Container(
                         padding: const EdgeInsets.all(6),
                         decoration: BoxDecoration(
                           color: isDark
                               ? cs.surfaceContainer
                               : cs.surfaceContainerLowest,
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                            context,
+                            compact: true,
+                          ),
                           border: Border.all(
                             color: cs.outlineVariant.withValues(alpha: 0.28),
                           ),
@@ -189,11 +243,15 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
                         child: Icon(Symbols.settings, size: 17, color: cs.onSurface),
                       ),
                       const SizedBox(width: 10),
-                      Text(
-                        l10n.settingsTitle,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.bold,
-                          letterSpacing: -0.2,
+                      Expanded(
+                        child: Text(
+                          l10n.settingsTitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.bold,
+                            letterSpacing: -0.2,
+                          ),
                         ),
                       ),
                     ],
@@ -202,11 +260,11 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
                 Expanded(
                   child: ListView.separated(
                     padding: const EdgeInsets.fromLTRB(12, 4, 12, 16),
-                    itemCount: SettingCategory.values.length,
+                    itemCount: visibleCategories.length,
                     separatorBuilder: (_, _) => const SizedBox(height: 8),
                     itemBuilder: (context, index) {
-                      final cat = SettingCategory.values[index];
-                      final isSelected = _selectedCategory == cat && trimmedQuery.isEmpty;
+                      final cat = visibleCategories[index];
+                      final isSelected = activeCategory == cat && trimmedQuery.isEmpty;
 
                       return AniNavCard(
                         key: Key('desktop_settings_nav_${cat.id}'),
@@ -246,7 +304,7 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
               children: [
                 // Top Header Bar with Active Category Title + Search Pill
                 Container(
-                  padding: const EdgeInsets.fromLTRB(24, 12, 24, 10),
+                  padding: EdgeInsets.fromLTRB(24, 12 + topClearance, 24, 10),
                   decoration: BoxDecoration(
                     border: Border(
                       bottom: BorderSide(
@@ -318,7 +376,6 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
                         child: AniTextField(
                           controller: _searchController,
                           height: 36,
-                          borderRadius: 999,
                           hintText: 'Search all settings...',
                           prefixIcon: Symbols.search,
                           showClearButton: true,
@@ -345,8 +402,8 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
                                   child: _buildSearchResults(context, l10n, searchMatches),
                                 )
                               : KeyedSubtree(
-                                  key: ValueKey(_selectedCategory),
-                                  child: buildSettingCategoryContent(_selectedCategory),
+                                  key: ValueKey(activeCategory),
+                                  child: buildSettingCategoryContent(activeCategory),
                                 ),
                         ),
                       ),
@@ -394,7 +451,7 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
     return Container(
       decoration: AppSurfaces.cardDecoration(context),
       child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
+        borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
         child: Material(
           type: MaterialType.transparency,
           child: Column(
@@ -409,7 +466,10 @@ class _DesktopSettingsLayoutState extends ConsumerState<DesktopSettingsLayout> {
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         color: cs.primary.withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(8),
+                        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                          context,
+                          compact: true,
+                        ),
                       ),
                       child: Icon(item.icon, size: 18, color: cs.primary),
                     ),

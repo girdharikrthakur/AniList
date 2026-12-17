@@ -1,11 +1,14 @@
 from typing import Optional
-from sqlalchemy import Boolean, ForeignKey, Integer, String
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.database import Base
 
 
 class StreamingLink(Base):
     __tablename__ = "streaming_links"
+    __table_args__ = (
+        Index("ix_streaming_links_anime_site", "anime_id", "site"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), index=True, nullable=False)

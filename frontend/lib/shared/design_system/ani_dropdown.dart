@@ -1,11 +1,12 @@
 import 'dart:math' as math;
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
+import 'ani_text_field.dart';
 
 class AniDropdownItem<T> {
   final T value;
@@ -348,25 +349,29 @@ class _AniDropdownState<T> extends State<AniDropdown<T>>
                 child: AnimatedContainer(
                   duration: const Duration(milliseconds: 150),
                   width: widget.width,
-                  height: widget.height,
+                  height: widget.height == AppDimensions.controlMd
+                      ? context.aniSpacing.controlHeightMd
+                      : widget.height,
                   padding: EdgeInsets.symmetric(
-                    horizontal: widget.isDense ? 10 : 12,
+                    horizontal: widget.isDense
+                        ? context.aniSpacing.controlPadH - 2.0
+                        : context.aniSpacing.controlPadH,
                   ),
                   decoration: BoxDecoration(
                     color: bgColor,
-                    borderRadius: BorderRadius.circular(AppRadius.input),
+                    borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
                     border: Border.all(
                       color: borderColor,
                       width: _isOpen || hasError ? 1.4 : 1.0,
                     ),
                     boxShadow: _isOpen
-                        ? [
-                            BoxShadow(
-                              color: colorScheme.primary.withValues(alpha: 0.16),
-                              blurRadius: 10,
-                              offset: const Offset(0, 2),
-                            ),
-                          ]
+                        ? AppShadows.customGlow(
+                            context,
+                            color: colorScheme.primary,
+                            alpha: 0.16,
+                            blurRadius: 10,
+                            offset: const Offset(0, 2),
+                          )
                         : null,
                   ),
                   child: Row(
@@ -410,6 +415,7 @@ class _AniDropdownState<T> extends State<AniDropdown<T>>
                                         .withValues(alpha: 0.72),
                           ),
                           maxLines: 1,
+                          softWrap: false,
                           overflow: TextOverflow.ellipsis,
                         ),
                       ),
@@ -446,9 +452,12 @@ class _AniDropdownState<T> extends State<AniDropdown<T>>
       children: [
         if (widget.label != null) ...[
           Padding(
-            padding: const EdgeInsets.only(left: 2, bottom: 5),
+            padding: EdgeInsets.only(left: 2, bottom: context.aniSpacing.xs + 1.0),
             child: Text(
               widget.label!,
+              maxLines: 1,
+              softWrap: false,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11.5,
                 fontWeight: FontWeight.w600,
@@ -493,11 +502,15 @@ class _AniDropdownState<T> extends State<AniDropdown<T>>
         ),
         child: DecoratedBox(
           decoration: BoxDecoration(
-            borderRadius: BorderRadius.circular(AppRadius.card),
+            borderRadius: AniSurfaceStyle.menuBorderRadiusOf(context),
             boxShadow: AppShadows.elevation2(context),
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(AppRadius.card),
+            borderRadius: AniSurfaceStyle.menuBorderRadiusOf(context),
+            clipBehavior: PlatformGuard.resolvedBlurClipBehavior(
+              hasBackdropBlur: AniSurfaceStyle.isGlassEnabled(context) &&
+                  PlatformGuard.allowModalBackdropBlur,
+            ),
             child: Builder(
               builder: (context) {
                 final glassEnabled = AniSurfaceStyle.isGlassEnabled(context);
@@ -507,7 +520,7 @@ class _AniDropdownState<T> extends State<AniDropdown<T>>
                       context,
                       tier: GlassSurfaceTier.overlay,
                     ),
-                    borderRadius: BorderRadius.circular(AppRadius.card),
+                    borderRadius: AniSurfaceStyle.menuBorderRadiusOf(context),
                     border: Border.all(
                       color: AppSurfaces.borderColor(
                         context,
@@ -552,56 +565,70 @@ class _AniDropdownState<T> extends State<AniDropdown<T>>
                             ),
                           ),
                         ),
-                        child: TextField(
-                          controller: _searchController,
-                          autofocus: false,
-                          onChanged: (v) {
-                            setState(() => _searchQuery = v);
-                          },
-                          style: const TextStyle(fontSize: 12),
-                          decoration: InputDecoration(
-                            isDense: true,
-                            contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 10,
-                              vertical: 7,
-                            ),
-                            hintText: 'Filter options...',
-                            hintStyle: TextStyle(
-                              fontSize: 11.5,
-                              color: colorScheme.onSurfaceVariant
-                                  .withValues(alpha: 0.65),
-                            ),
-                            prefixIcon: Icon(
-                              Symbols.search,
-                              size: 15,
-                              color: colorScheme.onSurfaceVariant,
-                            ),
-                            prefixIconConstraints: const BoxConstraints(
-                              minWidth: 32,
-                              minHeight: 28,
-                            ),
-                            suffixIcon: _searchQuery.isNotEmpty
-                                ? IconButton(
-                                    icon: const Icon(Symbols.close, size: 14),
-                                    padding: EdgeInsets.zero,
-                                    constraints: const BoxConstraints(
-                                      minWidth: 26,
-                                      minHeight: 26,
-                                    ),
-                                    onPressed: () {
-                                      _searchController.clear();
-                                      setState(() => _searchQuery = '');
-                                    },
-                                  )
-                                : null,
-                            filled: true,
-                            fillColor: isDark
-                                ? Colors.white.withValues(alpha: 0.05)
-                                : Colors.black.withValues(alpha: 0.04),
-                            border: OutlineInputBorder(
-                              borderRadius: BorderRadius.circular(8),
-                              borderSide: BorderSide.none,
-                            ),
+                        child: AniInputScrollGuard(
+                          child: TextField(
+                            controller: _searchController,
+                            scrollPhysics: aniInputScrollPhysics,
+                            autofocus: false,
+                            onChanged: (v) {
+                              setState(() => _searchQuery = v);
+                            },
+                            style: const TextStyle(fontSize: 12),
+                            decoration: () {
+                              final noBorder = OutlineInputBorder(
+                                borderRadius:
+                                    AniSurfaceStyle.inputBorderRadiusOf(context),
+                                borderSide: BorderSide.none,
+                              );
+                              return InputDecoration(
+                                isDense: true,
+                                contentPadding: const EdgeInsets.symmetric(
+                                  horizontal: 10,
+                                  vertical: 7,
+                                ),
+                                hintText: 'Filter options...',
+                                hintStyle: TextStyle(
+                                  fontSize: 11.5,
+                                  color: colorScheme.onSurfaceVariant
+                                      .withValues(alpha: 0.65),
+                                ),
+                                prefixIcon: Icon(
+                                  Symbols.search,
+                                  size: 15,
+                                  color: colorScheme.onSurfaceVariant,
+                                ),
+                                prefixIconConstraints: const BoxConstraints(
+                                  minWidth: 32,
+                                  minHeight: 28,
+                                ),
+                                suffixIcon: _searchQuery.isNotEmpty
+                                    ? IconButton(
+                                        tooltip: 'Clear search',
+                                        icon:
+                                            const Icon(Symbols.close, size: 14),
+                                        padding: EdgeInsets.zero,
+                                        constraints: const BoxConstraints(
+                                          minWidth: 26,
+                                          minHeight: 26,
+                                        ),
+                                        onPressed: () {
+                                          _searchController.clear();
+                                          setState(() => _searchQuery = '');
+                                        },
+                                      )
+                                    : null,
+                                filled: true,
+                                fillColor: isDark
+                                    ? Colors.white.withValues(alpha: 0.05)
+                                    : Colors.black.withValues(alpha: 0.04),
+                                border: noBorder,
+                                enabledBorder: noBorder,
+                                focusedBorder: noBorder,
+                                disabledBorder: noBorder,
+                                errorBorder: noBorder,
+                                focusedErrorBorder: noBorder,
+                              );
+                            }(),
                           ),
                         ),
                       ),
@@ -639,12 +666,16 @@ class _AniDropdownState<T> extends State<AniDropdown<T>>
                   ],
                 ),
               );
-              return glassEnabled
-                  ? BackdropFilter(
-                      filter: ImageFilter.blur(
-                        sigmaX: AppSurfaces.overlayBlurSigma,
-                        sigmaY: AppSurfaces.overlayBlurSigma,
-                      ),
+              final menuBlur = PlatformGuard.resolvedBlurSigma(
+                AppSurfaces.overlayBlurSigma,
+                isOverlayOrChrome: true,
+              );
+              return (glassEnabled &&
+                      PlatformGuard.allowModalBackdropBlur &&
+                      menuBlur > 0.1)
+                  ? AppSurfaces.buildBackdropFilter(
+                      context,
+                      sigma: menuBlur,
                       child: menuBody,
                     )
                   : menuBody;
@@ -741,7 +772,7 @@ class _AniDropdownOptionTileState<T> extends State<_AniDropdownOptionTile<T>> {
           ),
           decoration: BoxDecoration(
             color: rowBg,
-            borderRadius: BorderRadius.circular(AppRadius.sm + 2),
+            borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
           ),
           child: Row(
             children: [

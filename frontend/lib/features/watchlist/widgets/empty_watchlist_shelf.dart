@@ -249,7 +249,9 @@ class EmptyWatchlistShelf extends ConsumerWidget {
                     ShimmerBox(
                       width: cardWidth,
                       height: 30,
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(
+                        AniSurfaceStyle.buttonRadiusOf(context, compact: true),
+                      ),
                     ),
                   ],
                 ),

@@ -458,6 +458,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
 
               {/* Code Input */}
               <div>
+                <label htmlFor="two-factor-code" className="sr-only">
+                  Two-factor verification or recovery code
+                </label>
                 <input
                   id="two-factor-code"
                   type="text"
@@ -600,9 +603,9 @@ export const LoginPage: React.FC<LoginPageProps> = ({ onSuccess }) => {
           </form>
         )}
 
-        <div className="text-center text-xs text-slate-400 dark:text-slate-500 space-y-1">
+        <div className="text-center text-xs text-slate-600 dark:text-slate-400 space-y-1">
           <div>AniTrack High-Performance Anime Telemetry & Catalog Architecture</div>
-          <div className="font-mono text-[11px] text-slate-500 dark:text-slate-600">
+          <div className="font-mono text-[11px] text-slate-600 dark:text-slate-400">
             Encrypted TLS • Session Guard • Zero Emojis
           </div>
         </div>

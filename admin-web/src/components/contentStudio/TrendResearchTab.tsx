@@ -7,9 +7,11 @@ import {
   IconArrowRight,
   IconLayers,
   IconGlobe,
-  IconBookmarkRibbon,
   IconDownload,
+  IconTrash,
 } from '../MinimalistIcons';
+import { useConfirm } from '../ConfirmModal';
+import { sanitizeSafeUrl } from '../../lib/urlSafety';
 import type {
   ContentResearchRecord,
   ResearchFindingItem,
@@ -23,6 +25,7 @@ interface TrendResearchTabProps {
   onExecuteResearch: (query: string, sources: string[]) => void;
   isSearching: boolean;
   onExtractFindings: (recordId: number) => Promise<ResearchFindingItem[]>;
+  onDeleteRecord?: (recordId: number) => Promise<void>;
   onSendFindingsToGenerator: (findingsSummary: string, topic: string) => void;
   onToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -51,9 +54,11 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
   onExecuteResearch,
   isSearching,
   onExtractFindings,
+  onDeleteRecord,
   onSendFindingsToGenerator,
   onToast,
 }) => {
+  const confirm = useConfirm();
   const [query, setQuery] = useState<string>(initialQuery || '');
 
   React.useEffect(() => {
@@ -64,6 +69,7 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
   const [selectedSources, setSelectedSources] = useState<string[]>(['toho', 'jikan', 'editorial']);
   const [statusFilter, setStatusFilter] = useState<string>('all');
   const [extractedFacts, setExtractedFacts] = useState<ResearchFindingItem[]>([]);
+  const [extractedTopic, setExtractedTopic] = useState<string>('');
   const [isExtracting, setIsExtracting] = useState<boolean>(false);
 
   const toggleSource = (id: string) => {
@@ -81,14 +87,38 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
     onExecuteResearch(query.trim(), selectedSources);
   };
 
-  const parseFindings = (findingsJson: ContentResearchRecord['findings_json']): ResearchFindingItem[] => {
+  const normalizeFinding = (item: ResearchFindingItem, fallbackSource?: string): ResearchFindingItem => ({
+    ...item,
+    claim: item.claim || item.statement || '',
+    context: item.context || item.notes,
+    source_name: item.source_name || item.source || fallbackSource,
+  });
+
+  const formatReliabilityPct = (score: number): number => {
+    if (!Number.isFinite(score)) return 0;
+    return score <= 1 ? Math.round(score * 100) : Math.round(score);
+  };
+
+  const parseFindings = (findingsJson: ContentResearchRecord['findings_json'], fallbackSource?: string): ResearchFindingItem[] => {
     if (!findingsJson) return [];
-    if (Array.isArray(findingsJson)) return findingsJson as ResearchFindingItem[];
+    if (Array.isArray(findingsJson)) {
+      return (findingsJson as ResearchFindingItem[])
+        .map((item) => normalizeFinding(item, fallbackSource))
+        .filter((f) => Boolean(f.claim?.trim()));
+    }
     if (typeof findingsJson === 'string') {
       try {
         const parsed = JSON.parse(findingsJson);
-        if (Array.isArray(parsed)) return parsed;
-        if (parsed.claims) return parsed.claims;
+        if (Array.isArray(parsed)) {
+          return parsed
+            .map((item: ResearchFindingItem) => normalizeFinding(item, fallbackSource))
+            .filter((f) => Boolean(f.claim?.trim()));
+        }
+        if (Array.isArray(parsed?.claims)) {
+          return parsed.claims
+            .map((item: ResearchFindingItem) => normalizeFinding(item, fallbackSource))
+            .filter((f: ResearchFindingItem) => Boolean(f.claim?.trim()));
+        }
       } catch {
         return [];
       }
@@ -125,31 +155,27 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
   const handleExtractSummary = async () => {
     setIsExtracting(true);
     try {
-      // Gather findings from all records
+      const targetList = filteredRecords.length > 0 ? filteredRecords : records;
       const allFindings: ResearchFindingItem[] = [];
-      records.forEach((r) => {
-        const items = parseFindings(r.findings_json);
-        items.forEach((item) => {
-          allFindings.push({
-            ...item,
-            source_name: r.source_name,
-          });
-        });
+      targetList.forEach((r) => {
+        const items = parseFindings(r.findings_json, r.source_name);
+        allFindings.push(...items);
       });
 
-      if (allFindings.length === 0 && records.length > 0 && onExtractFindings) {
-        const extracted = await onExtractFindings(records[0].id);
+      if (allFindings.length === 0 && targetList.length > 0 && onExtractFindings) {
+        const extracted = await onExtractFindings(targetList[0].id);
         if (Array.isArray(extracted)) {
           extracted.forEach((item) => {
-            allFindings.push({
-              ...item,
-              source_name: item.source_name || records[0].source_name,
-            });
+            const normalized = normalizeFinding(item, targetList[0].source_name);
+            if (normalized.claim?.trim()) {
+              allFindings.push(normalized);
+            }
           });
         }
       }
 
       setExtractedFacts(allFindings);
+      setExtractedTopic(query.trim() || targetList[0]?.query || '');
       if (allFindings.length > 0) {
         onToast('Research findings extracted and synthesized successfully', 'success');
       } else {
@@ -190,6 +216,7 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
             <div className="relative flex-1">
               <input
                 type="text"
+                aria-label="Enter anime, character, manga chapter, or controversy to research"
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
                 placeholder="Enter anime, character, manga chapter, or controversy to research..."
@@ -246,9 +273,10 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
             <button
               onClick={() => {
                 const summary = extractedFacts
-                  .map((f) => `[${f.verification_status.toUpperCase()}] ${f.claim}`)
+                  .map((f) => `[${f.verification_status.toUpperCase()}] ${f.claim || f.statement || ''}`)
+                  .filter(Boolean)
                   .join('\n');
-                onSendFindingsToGenerator(summary, query);
+                onSendFindingsToGenerator(summary, query.trim() || extractedTopic || 'Anime Research');
               }}
               className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-1.5 text-xs font-semibold text-white shadow-xs hover:bg-emerald-500 transition"
             >
@@ -272,7 +300,7 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
                   )}
                 </div>
                 <p className="text-xs font-medium text-slate-800 dark:text-slate-200 leading-relaxed">
-                  {fact.claim}
+                  {fact.claim || fact.statement}
                 </p>
                 {fact.context && (
                   <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -322,7 +350,7 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
 
         <div className="space-y-3">
           {filteredRecords.map((record) => {
-            const findings = parseFindings(record.findings_json);
+            const findings = parseFindings(record.findings_json, record.source_name);
 
             return (
               <div
@@ -330,43 +358,64 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
                 className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141b29]/80 p-5 backdrop-blur-md shadow-xs space-y-3"
               >
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-white/[0.08]">
-                  <div className="space-y-0.5">
-                    <div className="flex items-center gap-2">
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
                       {getVerificationBadge(record.verification_status)}
-                      <h4 className="text-xs font-bold text-slate-900 dark:text-white">
-                        {record.source_name}
+                      <h4 className="text-xs font-bold text-slate-900 dark:text-white truncate">
+                        {record.query}
                       </h4>
                     </div>
-                    {record.publication_date && (
-                      <span className="text-[10px] text-slate-400">
-                        Published: {record.publication_date}
-                      </span>
-                    )}
+                    <div className="flex flex-wrap items-center gap-2 text-[10px] text-slate-400">
+                      <span>Sources: {record.source_name}</span>
+                      {record.publication_date && (
+                        <span>• Published: {record.publication_date}</span>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 shrink-0">
                     <div className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 dark:bg-slate-800 text-xs font-semibold text-slate-700 dark:text-slate-300">
                       <span>Reliability:</span>
                       <span className="font-mono text-blue-600 dark:text-blue-400">
-                        {record.reliability_score}%
+                        {formatReliabilityPct(record.reliability_score)}%
                       </span>
                     </div>
 
-                    {isSafeUrl(record.url) ? (
-                      <a
-                        href={record.url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                    {(() => {
+                      const safeUrl = sanitizeSafeUrl(record.url);
+                      return safeUrl ? (
+                        <a
+                          href={safeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1 text-xs text-blue-600 dark:text-blue-400 hover:underline"
+                        >
+                          <IconGlobe size={13} />
+                          <span>Source Link</span>
+                        </a>
+                      ) : null;
+                    })()}
+
+                    {onDeleteRecord && (
+                      <button
+                        type="button"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: 'Delete Research Record?',
+                            message: `Remove dossier for "${record.query}"?`,
+                            confirmLabel: 'Delete',
+                            variant: 'danger',
+                          });
+                          if (ok) {
+                            await onDeleteRecord(record.id);
+                          }
+                        }}
+                        className="p-1.5 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition"
+                        title="Delete research record"
+                        aria-label="Delete research record"
                       >
-                        <IconGlobe size={13} />
-                        <span>Source Link</span>
-                      </a>
-                    ) : (
-                      <span className="inline-flex items-center gap-1 text-xs text-slate-400 cursor-not-allowed">
-                        <IconGlobe size={13} />
-                        <span>Source Link</span>
-                      </span>
+                        <IconTrash size={13} />
+                      </button>
                     )}
                   </div>
                 </div>
@@ -380,8 +429,13 @@ export const TrendResearchTab: React.FC<TrendResearchTabProps> = ({
                         className="rounded-xl border border-slate-200/60 dark:border-white/[0.04] bg-slate-50/60 dark:bg-white/[0.01] p-3 text-xs space-y-1"
                       >
                         <div className="font-medium text-slate-800 dark:text-slate-200">
-                          {item.claim}
+                          {item.claim || item.statement}
                         </div>
+                        {item.context && (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400">
+                            {item.context}
+                          </div>
+                        )}
                         {item.source_quote && (
                           <div className="text-[11px] text-slate-500 italic pl-2 border-l border-blue-500/40">
                             &quot;{item.source_quote}&quot;

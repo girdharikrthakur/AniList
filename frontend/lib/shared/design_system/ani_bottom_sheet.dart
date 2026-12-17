@@ -1,8 +1,8 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class AniBottomSheet extends StatelessWidget {
@@ -41,7 +41,7 @@ class AniBottomSheet extends StatelessWidget {
       isScrollControlled: true,
       useSafeArea: true,
       backgroundColor: Colors.transparent,
-      barrierColor: Colors.black.withValues(alpha: 0.42),
+      barrierColor: Colors.black.withValues(alpha: 0.54),
       sheetAnimationStyle: AnimationStyle(
         duration: AppMotion.sheetDuration,
         reverseDuration: AppMotion.dialogReverseDuration,
@@ -49,34 +49,41 @@ class AniBottomSheet extends StatelessWidget {
         reverseCurve: AppMotion.exitCurve,
       ),
       builder: (ctx) {
-        final glassEnabled = AniSurfaceStyle.isGlassEnabled(ctx);
-        return Stack(
-          children: [
-            if (glassEnabled)
-              Positioned.fill(
-                child: IgnorePointer(
-                  child: RepaintBoundary(
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(
-                        sigmaX: AppSurfaces.defaultBlurSigma,
-                        sigmaY: AppSurfaces.defaultBlurSigma,
+        final glassEnabled = AniSurfaceStyle.isGlassEnabled(ctx) &&
+            PlatformGuard.allowModalBackdropBlur;
+        final scrimBlur = PlatformGuard.resolvedBlurSigma(
+          AppSurfaces.platformOverlayBlurSigma,
+          isOverlayOrChrome: true,
+        );
+        return BackdropGroup(
+          child: Stack(
+            children: [
+              if (glassEnabled && scrimBlur > 0.1)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: ClipRect(
+                      child: RepaintBoundary(
+                        child: AppSurfaces.buildBackdropFilter(
+                          ctx,
+                          sigma: scrimBlur,
+                          child: const SizedBox.expand(),
+                        ),
                       ),
-                      child: const SizedBox.expand(),
                     ),
                   ),
                 ),
+              RepaintBoundary(
+                child: AniBottomSheet(
+                  icon: icon,
+                  title: title,
+                  subtitle: subtitle,
+                  maxWidth: maxWidth,
+                  initialChildSize: initialChildSize,
+                  child: child,
+                ),
               ),
-            RepaintBoundary(
-              child: AniBottomSheet(
-                icon: icon,
-                title: title,
-                subtitle: subtitle,
-                maxWidth: maxWidth,
-                initialChildSize: initialChildSize,
-                child: child,
-              ),
-            ),
-          ],
+            ],
+          ),
         );
       },
     );
@@ -101,19 +108,25 @@ class AniBottomSheet extends StatelessWidget {
           minChildSize: minChildSize,
           maxChildSize: maxChildSize,
           builder: (context, scrollController) {
-            return Container(
+            final sheetRadius = AniSurfaceStyle.sheetBorderRadiusOf(context);
+            final glassEnabled = AniSurfaceStyle.isGlassEnabled(context) &&
+                PlatformGuard.allowModalBackdropBlur;
+            final surfaceBlur = PlatformGuard.resolvedBlurSigma(
+              AppSurfaces.platformOverlayBlurSigma,
+              isOverlayOrChrome: true,
+            );
+            final sheetInner = Container(
               decoration: BoxDecoration(
                 gradient: AppSurfaces.cardGradient(
                   context,
                   tier: GlassSurfaceTier.overlay,
                 ),
-                borderRadius: const BorderRadius.vertical(top: Radius.circular(20)),
+                borderRadius: sheetRadius,
                 border: Border(
                   top: BorderSide(color: sheetBorder, width: 1),
                   left: BorderSide(color: sheetBorder, width: 1),
                   right: BorderSide(color: sheetBorder, width: 1),
                 ),
-                boxShadow: AppShadows.elevation2(context),
               ),
               child: GlassSurfaceScope(
                 insideGlassSurface: true,
@@ -122,7 +135,10 @@ class AniBottomSheet extends StatelessWidget {
                   // Drag Handle
                   Center(
                     child: Container(
-                      margin: const EdgeInsets.only(top: 10, bottom: 8),
+                      margin: EdgeInsets.only(
+                        top: context.aniSpacing.sm + 2.0,
+                        bottom: context.aniSpacing.sm,
+                      ),
                       width: 36,
                       height: 4,
                       decoration: BoxDecoration(
@@ -135,7 +151,12 @@ class AniBottomSheet extends StatelessWidget {
                   // Header (if provided)
                   if (title != null) ...[
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 4, 12, 10),
+                      padding: EdgeInsets.fromLTRB(
+                        context.aniSpacing.dialogPadH,
+                        context.aniSpacing.xs,
+                        context.aniSpacing.dialogPadH - 6.0,
+                        context.aniSpacing.sm + 2.0,
+                      ),
                       child: Row(
                         children: [
                           if (icon != null) ...[
@@ -143,7 +164,7 @@ class AniBottomSheet extends StatelessWidget {
                               padding: const EdgeInsets.all(6),
                               decoration: BoxDecoration(
                                 color: colorScheme.primary.withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                               ),
                               child: Icon(icon, size: 16, color: colorScheme.primary),
                             ),
@@ -173,6 +194,7 @@ class AniBottomSheet extends StatelessWidget {
                             ),
                           ),
                           IconButton(
+                            tooltip: 'Close',
                             visualDensity: VisualDensity.compact,
                             icon: Icon(Symbols.close, size: 18, color: colorScheme.onSurfaceVariant),
                             onPressed: () => Navigator.of(context).pop(),
@@ -192,6 +214,25 @@ class AniBottomSheet extends StatelessWidget {
                   ),
                 ],
               ),
+              ),
+            );
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                borderRadius: sheetRadius,
+                boxShadow: AppShadows.elevation2(context),
+              ),
+              child: ClipRRect(
+                borderRadius: sheetRadius,
+                clipBehavior: PlatformGuard.resolvedBlurClipBehavior(
+                  hasBackdropBlur: glassEnabled && surfaceBlur > 0.1,
+                ),
+                child: (glassEnabled && surfaceBlur > 0.1)
+                    ? AppSurfaces.buildBackdropFilter(
+                        context,
+                        sigma: surfaceBlur,
+                        child: sheetInner,
+                      )
+                    : sheetInner,
               ),
             );
           },

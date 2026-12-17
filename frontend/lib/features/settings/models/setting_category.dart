@@ -11,7 +11,7 @@ enum SettingCategory {
   ),
   appearance(
     id: 'appearance',
-    title: 'Appearance & Theme',
+    title: 'Personalization',
     icon: Symbols.palette,
   ),
   playback(

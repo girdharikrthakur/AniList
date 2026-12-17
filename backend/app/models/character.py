@@ -26,6 +26,9 @@ class Character(Base):
 
 class VoiceActor(Base):
     __tablename__ = "voice_actors"
+    __table_args__ = (
+        UniqueConstraint("character_id", "name_full", "language", name="uq_voice_actor_char_name_lang"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     character_id: Mapped[int] = mapped_column(Integer, ForeignKey("characters.id", ondelete="CASCADE"), index=True, nullable=False)

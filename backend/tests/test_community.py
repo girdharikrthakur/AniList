@@ -81,6 +81,7 @@ async def test_community_feed_social_editor_interactions_and_comments():
 
         social_payload = {
             "post_type": "social",
+            "status": "published",
             "title": "My Top 3 Sakuga Moments",
             "category_tag": "Discussion",
             "content_blocks": [
@@ -92,16 +93,8 @@ async def test_community_feed_social_editor_interactions_and_comments():
         assert res2.status_code == 201, res2.text
         social_post = res2.json()
         post_id = social_post["id"]
-        assert social_post["status"] == "pending_review"
-
-        # Admin reviews and approves the user post (Verification Hierarchy)
-        rev_res = await client.post(
-            f"/api/v1/admin/community/posts/{post_id}/review",
-            json={"action": "approve", "review_notes": "Approved for community feed"},
-            headers=admin_headers,
-        )
-        assert rev_res.status_code == 200
-        assert rev_res.json()["status"] == "published"
+        # Lightweight social posts publish directly when the user clicks Post
+        assert social_post["status"] == "published"
 
         # 3. Feed listing returns cards with interactions only (NO comments field!)
         feed_res = await client.get("/api/v1/community/posts?post_type=social", headers=admin_headers)
@@ -122,7 +115,7 @@ async def test_community_feed_social_editor_interactions_and_comments():
         assert inter_res.json()["viewer_liked"] is True
         assert inter_res.json()["viewer_reaction"] == "fire"
 
-        # 5. Author edits their rich post -> content modifications trigger re-verification hierarchy
+        # 5. Author edits their published social post -> stays published
         edit_res = await client.patch(
             f"/api/v1/community/posts/{post_id}",
             json={
@@ -136,9 +129,25 @@ async def test_community_feed_social_editor_interactions_and_comments():
         assert edit_res.status_code == 200
         assert edit_res.json()["title"] == "My Top 5 Sakuga Moments (Updated)"
         assert edit_res.json()["edited_at"] is not None
-        assert edit_res.json()["status"] == "pending_review"
+        assert edit_res.json()["status"] == "published"
 
-        # Manager re-approves modified post before comments can be posted
+        # Moderator can reject a post, and author editing a rejected post goes to pending_review until re-approved
+        rej_res = await client.post(
+            f"/api/v1/admin/community/posts/{post_id}/review",
+            json={"action": "reject", "review_notes": "Needs clarification"},
+            headers=admin_headers,
+        )
+        assert rej_res.status_code == 200
+        assert rej_res.json()["status"] == "rejected"
+
+        resubmit_res = await client.patch(
+            f"/api/v1/community/posts/{post_id}",
+            json={"status": "published", "body": "Clarified details."},
+            headers=user_headers,
+        )
+        assert resubmit_res.status_code == 200
+        assert resubmit_res.json()["status"] == "pending_review"
+
         re_approve = await client.post(
             f"/api/v1/admin/community/posts/{post_id}/review",
             json={"action": "approve", "review_notes": "Modifications verified"},
@@ -196,6 +205,146 @@ async def test_community_feed_social_editor_interactions_and_comments():
         assert public_detail.json()["review_notes"] is None
         assert public_detail.json()["reviewer_username"] is None
         assert public_detail.json()["reviewer_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_community_moderation_policy_review_toggle_and_blocked_terms():
+    async with AsyncClient(
+        transport=ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        uid = uuid.uuid4().hex[:8]
+        async with async_session_factory() as db:
+            admin = User(
+                email=f"mod_admin_{uid}@anitrack.com",
+                username=f"mod_admin_{uid}",
+                role="admin",
+                is_active=True,
+            )
+            member = User(
+                email=f"mod_user_{uid}@anitrack.com",
+                username=f"mod_user_{uid}",
+                role="user",
+                is_active=True,
+            )
+            db.add_all([admin, member])
+            await db.commit()
+            await db.refresh(admin)
+            await db.refresh(member)
+
+            admin_headers = {
+                "Authorization": f"Bearer {create_access_token({'sub': str(admin.id), 'role': 'admin'})}"
+            }
+            user_headers = {
+                "Authorization": f"Bearer {create_access_token({'sub': str(member.id), 'role': 'user'})}"
+            }
+
+        try:
+            # Non-moderator user cannot read or update moderation policy
+            assert (
+                await client.get("/api/v1/admin/community/moderation-policy", headers=user_headers)
+            ).status_code == 403
+
+            # Admin enables social_post_review_required and sets blocked_post_terms
+            upd = await client.put(
+                "/api/v1/admin/community/moderation-policy",
+                json={
+                    "social_post_review_required": True,
+                    "blocked_post_terms": ["forbidden-spoiler-link", "  SPAMWORD  ", "spamword"],
+                },
+                headers=admin_headers,
+            )
+            assert upd.status_code == 200, upd.text
+            policy = upd.json()
+            assert policy["social_post_review_required"] is True
+            assert policy["blocked_post_terms"] == ["forbidden-spoiler-link", "SPAMWORD"]
+
+            # 1. Blocked word inside title, body, or block rejects with 422
+            blocked_res = await client.post(
+                "/api/v1/community/posts",
+                json={
+                    "post_type": "social",
+                    "status": "published",
+                    "title": "Check this spamword",
+                    "body": "Normal body",
+                    "category_tag": "Discussion",
+                },
+                headers=user_headers,
+            )
+            assert blocked_res.status_code == 422
+
+            blocked_blk_res = await client.post(
+                "/api/v1/community/posts",
+                json={
+                    "post_type": "social",
+                    "status": "published",
+                    "category_tag": "Discussion",
+                    "content_blocks": [
+                        {"id": "b1", "type": "spoiler", "title": "Safe", "text": "Contains FORBIDDEN-SPOILER-LINK"},
+                    ],
+                },
+                headers=user_headers,
+            )
+            assert blocked_blk_res.status_code == 422
+
+            # 2. Clean post enters pending_review when social_post_review_required is enabled
+            pending_res = await client.post(
+                "/api/v1/community/posts",
+                json={
+                    "post_type": "social",
+                    "status": "published",
+                    "title": "Clean Thoughts",
+                    "body": "Great episode direction!",
+                    "category_tag": "Discussion",
+                },
+                headers=user_headers,
+            )
+            assert pending_res.status_code == 201, pending_res.text
+            pending_post = pending_res.json()
+            assert pending_post["status"] == "pending_review"
+
+            # Admin approves it and blocked comment is still rejected
+            appr = await client.post(
+                f"/api/v1/admin/community/posts/{pending_post['id']}/review",
+                json={"action": "approve"},
+                headers=admin_headers,
+            )
+            assert appr.status_code == 200
+            assert appr.json()["status"] == "published"
+
+            bad_comment = await client.post(
+                f"/api/v1/community/posts/{pending_post['id']}/comments",
+                json={"body": "Click this forbidden-spoiler-link now"},
+                headers=user_headers,
+            )
+            assert bad_comment.status_code == 422
+
+            # 3. Disable review & clear blocked words -> direct publish & comment succeed
+            reset_pol = await client.put(
+                "/api/v1/admin/community/moderation-policy",
+                json={"social_post_review_required": False, "blocked_post_terms": []},
+                headers=admin_headers,
+            )
+            assert reset_pol.status_code == 200
+
+            direct_res = await client.post(
+                "/api/v1/community/posts",
+                json={
+                    "post_type": "social",
+                    "status": "published",
+                    "title": "Instant Post",
+                    "body": "Auto-published after disabling review.",
+                    "category_tag": "Discussion",
+                },
+                headers=user_headers,
+            )
+            assert direct_res.status_code == 201
+            assert direct_res.json()["status"] == "published"
+        finally:
+            await client.put(
+                "/api/v1/admin/community/moderation-policy",
+                json={"social_post_review_required": False, "blocked_post_terms": []},
+                headers=admin_headers,
+            )
 
 
 @pytest.mark.asyncio

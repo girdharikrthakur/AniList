@@ -1,7 +1,46 @@
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive/hive.dart';
+import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/features/schedule/models/airing_schedule_model.dart';
+
+enum ScheduleViewMode { grid, tree }
+
+const String _kScheduleViewModeKey = 'anitrack_schedule_view_mode';
+
+class ScheduleViewModeNotifier extends StateNotifier<ScheduleViewMode> {
+  ScheduleViewModeNotifier() : super(_loadInitial());
+
+  static ScheduleViewMode _loadInitial() {
+    try {
+      if (Hive.isBoxOpen(AppConstants.settingsBoxName)) {
+        final raw = Hive.box(AppConstants.settingsBoxName).get(_kScheduleViewModeKey);
+        if (raw is String && raw.trim().toLowerCase() == 'tree') {
+          return ScheduleViewMode.tree;
+        }
+      }
+    } catch (_) {
+      // Fallback to default grid mode when Hive box is unavailable in tests.
+    }
+    return ScheduleViewMode.grid;
+  }
+
+  void setViewMode(ScheduleViewMode mode) {
+    if (state == mode) return;
+    state = mode;
+    try {
+      if (Hive.isBoxOpen(AppConstants.settingsBoxName)) {
+        Hive.box(AppConstants.settingsBoxName).put(_kScheduleViewModeKey, mode.name);
+      }
+    } catch (_) {}
+  }
+}
+
+final scheduleViewModeProvider =
+    StateNotifierProvider<ScheduleViewModeNotifier, ScheduleViewMode>(
+  (ref) => ScheduleViewModeNotifier(),
+);
 
 final selectedDayOffsetProvider = StateProvider<int>((ref) => 0);
 final scheduleWatchingOnlyProvider = StateProvider<bool>((ref) => false);
@@ -21,7 +60,7 @@ final airingScheduleProvider =
   final tzOffsetMin = now.timeZoneOffset.inMinutes.clamp(-720, 840);
 
   return cache.fetchWithTimestampCache<List<AiringScheduleItem>>(
-    domain: CacheDomain.catalog,
+    domain: watchingOnly ? CacheDomain.user : CacheDomain.catalog,
     key:
         'airing_schedule_${today}_tz${tzOffsetMin}_day_${dayOffset}_w${watchingOnly}_d${dubbedOnly}_${audioLanguage ?? "all"}',
     networkFetch: () async {

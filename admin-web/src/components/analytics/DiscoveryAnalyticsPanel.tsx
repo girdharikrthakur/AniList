@@ -6,6 +6,7 @@ import {
   IconUsers,
   IconArrowRight,
 } from '../MinimalistIcons';
+import { resolveMediaUrl } from '../../lib/api';
 import type { AnimeDiscoveryAnalytics } from '../../types/admin';
 
 interface DiscoveryAnalyticsPanelProps {
@@ -138,7 +139,7 @@ export const DiscoveryAnalyticsPanel: React.FC<DiscoveryAnalyticsPanelProps> = (
                         </span>
                         {anime.cover_image ? (
                           <img
-                            src={anime.cover_image}
+                            src={resolveMediaUrl(anime.cover_image)}
                             alt=""
                             className="h-10 w-7 rounded object-cover shadow-xs border border-slate-200 dark:border-white/10 shrink-0"
                           />

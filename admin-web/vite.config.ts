@@ -2,6 +2,8 @@ import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import path from 'path';
 
+const backendTarget = process.env.VITE_BACKEND_TARGET || 'http://127.0.0.1:8000';
+
 export default defineConfig(({ command }) => ({
   base: process.env.VITE_BASE_PATH || '/',
   plugins: [react()],
@@ -26,18 +28,26 @@ export default defineConfig(({ command }) => ({
     },
   },
   server: {
+    host: true,
     port: 3000,
+    allowedHosts: [
+      '.devtunnels.ms',
+      '.trycloudflare.com',
+      '.ngrok-free.app',
+      '.ngrok.app',
+    ],
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:8000',
+        target: backendTarget,
         changeOrigin: true,
+        ws: true,
       },
       '/media': {
-        target: 'http://127.0.0.1:8000',
+        target: backendTarget,
         changeOrigin: true,
       },
       '/health': {
-        target: 'http://127.0.0.1:8000',
+        target: backendTarget,
         changeOrigin: true,
       },
     },
@@ -47,16 +57,28 @@ export default defineConfig(({ command }) => ({
       output: {
         manualChunks(id) {
           if (id.includes('node_modules')) {
-            if (id.includes('recharts') || id.includes('d3')) {
+            if (id.includes('recharts') || id.includes('d3-')) {
               return 'vendor-charts';
+            }
+            if (id.includes('@tanstack/react-table')) {
+              return 'vendor-table';
             }
             if (id.includes('@tanstack/react-query')) {
               return 'vendor-query';
             }
+            if (id.includes('lucide-react')) {
+              return 'vendor-icons';
+            }
+            if (id.includes('axios') || id.includes('cmdk')) {
+              return 'vendor-utils';
+            }
             if (
-              id.includes('react') ||
-              id.includes('react-dom') ||
-              id.includes('scheduler') ||
+              id.includes('/react/') ||
+              id.includes('\\react\\') ||
+              id.includes('/react-dom/') ||
+              id.includes('\\react-dom\\') ||
+              id.includes('/scheduler/') ||
+              id.includes('\\scheduler\\') ||
               id.includes('use-sync-external-store')
             ) {
               return 'vendor-react';
@@ -65,6 +87,6 @@ export default defineConfig(({ command }) => ({
         },
       },
     },
-    chunkSizeWarningLimit: 1200,
+    chunkSizeWarningLimit: 500,
   },
 }));

@@ -2,6 +2,7 @@ import React from 'react';
 import { IconBug, IconShield, IconClock } from '../MinimalistIcons';
 import type { ErrorMonitoringResponse, ErrorGroupItem } from '../../types/admin';
 import { sanitizeErrorString } from '../../lib/errorUtils';
+import { copyTextToClipboard } from '../../lib/clipboard';
 
 interface ErrorMonitoringPanelProps {
   errors?: ErrorMonitoringResponse;
@@ -33,8 +34,10 @@ export const ErrorMonitoringPanel: React.FC<ErrorMonitoringPanelProps> = ({
 
   const handleCopyTrace = (err: ErrorGroupItem) => {
     const payload = JSON.stringify(err, null, 2);
-    navigator.clipboard.writeText(payload);
-    onToast(`Error fingerprint #${err.fingerprint} copied to clipboard.`, 'success');
+    void copyTextToClipboard(payload, {
+      onSuccess: () => onToast(`Error fingerprint #${err.fingerprint} copied to clipboard.`, 'success'),
+      onError: () => onToast('Clipboard unavailable — please copy stack trace manually.', 'error'),
+    });
   };
 
   return (

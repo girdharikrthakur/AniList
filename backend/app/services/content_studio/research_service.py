@@ -16,6 +16,7 @@ from pydantic import BaseModel, Field
 
 from app.config import settings
 from app.services.content_studio.llm_client import LLMClient, default_llm_client
+from app.services.sync.http_pool import build_ssl_context
 
 logger = logging.getLogger("anitrack.content_studio.research_service")
 
@@ -129,7 +130,7 @@ class ResearchService:
         }
         """
         try:
-            async with httpx.AsyncClient(timeout=6.0) as client:
+            async with httpx.AsyncClient(timeout=6.0, verify=build_ssl_context()) as client:
                 resp = await client.post(
                     settings.ANILIST_GRAPHQL_URL,
                     json={"query": graphql_query, "variables": {"search": query}},
@@ -146,7 +147,9 @@ class ResearchService:
         """Queries Jikan v4 news for a MyAnimeList ID."""
         url = f"{settings.JIKAN_REST_URL.rstrip('/')}/anime/{mal_id}/news"
         try:
-            async with httpx.AsyncClient(timeout=settings.JIKAN_TIMEOUT_SECONDS) as client:
+            async with httpx.AsyncClient(
+                timeout=settings.JIKAN_TIMEOUT_SECONDS, verify=build_ssl_context()
+            ) as client:
                 resp = await client.get(url)
                 if resp.status_code == 200:
                     data = resp.json()
@@ -160,10 +163,12 @@ class ResearchService:
         query: str,
         topic: Optional[str] = None,
         anime_id: Optional[int] = None,
+        source_hints: Optional[List[str]] = None,
     ) -> CategorizedResearch:
         """Researches a topic, parses canon sources, and classifies facts with reliability scores."""
         clean_query = sanitize_input(query)
         effective_topic = topic or clean_query
+        source_focus = ", ".join(s for s in (source_hints or []) if s) or "All canonical & industry sources"
 
         # 1. Fetch live external context from AniList
         anilist_data = await self.fetch_anilist_media(effective_topic)
@@ -233,6 +238,7 @@ class ResearchService:
         prompt = (
             f"Topic: {effective_topic}\n"
             f"User Query: {clean_query}\n"
+            f"Verification Source Focus: {source_focus}\n"
             f"API Grounded Facts:\n{raw_facts_text}\n\n"
             "Dissect this topic into confirmed facts, manga developments, filler, and speculation."
         )

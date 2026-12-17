@@ -1,4 +1,5 @@
 import 'package:anitrack/features/anime_detail/models/episode_note_model.dart';
+import 'package:anitrack/shared/models/anime_model.dart';
 
 class AnimeJourneyReceiptModel {
   final int animeId;
@@ -33,7 +34,7 @@ class AnimeJourneyReceiptModel {
     return AnimeJourneyReceiptModel(
       animeId: json['anime_id'] as int,
       animeTitle: json['anime_title'] as String? ?? 'Anime Journey',
-      coverImage: json['cover_image'] as String?,
+      coverImage: resolveMediaUrl(json['cover_image']),
       userHandle: json['user_handle'] as String? ?? 'Otaku',
       episodesWatched: json['episodes_watched'] as int? ?? 0,
       totalEpisodes: json['total_episodes'] as int?,

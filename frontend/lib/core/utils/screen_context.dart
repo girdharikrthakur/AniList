@@ -39,21 +39,6 @@ class ScreenContext {
     final orientation = MediaQuery.orientationOf(context);
     final displayFeatures = MediaQuery.displayFeaturesOf(context);
 
-    final ScreenSizeClass sizeClass;
-    if (size.width < 380) {
-      sizeClass = ScreenSizeClass.compactMobile;
-    } else if (size.width < AppBreakpoints.mobile) {
-      sizeClass = ScreenSizeClass.mobile;
-    } else if (size.width < AppBreakpoints.tablet) {
-      sizeClass = ScreenSizeClass.tablet;
-    } else if (size.width < AppBreakpoints.desktop) {
-      sizeClass = ScreenSizeClass.compactDesktop;
-    } else if (size.width < AppBreakpoints.largeDesktop) {
-      sizeClass = ScreenSizeClass.desktop;
-    } else {
-      sizeClass = ScreenSizeClass.largeDesktop;
-    }
-
     return ScreenContext._(
       width: size.width,
       height: size.height,
@@ -61,8 +46,47 @@ class ScreenContext {
       viewPadding: viewPadding,
       viewInsets: viewInsets,
       displayFeatures: displayFeatures,
-      sizeClass: sizeClass,
+      sizeClass: _classifyWidth(size.width),
     );
+  }
+
+  /// Subscribes only to viewport dimensions, cutouts, orientation, and display
+  /// features — deliberately omitting [MediaQuery.viewInsetsOf] so callers do not
+  /// rebuild on every frame of soft-keyboard open/close animations.
+  factory ScreenContext.viewportOf(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    final viewPadding = MediaQuery.viewPaddingOf(context);
+    final orientation = MediaQuery.orientationOf(context);
+    final displayFeatures = MediaQuery.displayFeaturesOf(context);
+
+    return ScreenContext._(
+      width: size.width,
+      height: size.height,
+      orientation: orientation,
+      viewPadding: viewPadding,
+      viewInsets: EdgeInsets.zero,
+      displayFeatures: displayFeatures,
+      sizeClass: _classifyWidth(size.width),
+    );
+  }
+
+  static bool isKeyboardVisibleOf(BuildContext context) =>
+      MediaQuery.viewInsetsOf(context).bottom > 0;
+
+  static ScreenSizeClass _classifyWidth(double width) {
+    if (width < 380) {
+      return ScreenSizeClass.compactMobile;
+    } else if (width < AppBreakpoints.mobile) {
+      return ScreenSizeClass.mobile;
+    } else if (width < AppBreakpoints.tablet) {
+      return ScreenSizeClass.tablet;
+    } else if (width < AppBreakpoints.desktop) {
+      return ScreenSizeClass.compactDesktop;
+    } else if (width < AppBreakpoints.largeDesktop) {
+      return ScreenSizeClass.desktop;
+    } else {
+      return ScreenSizeClass.largeDesktop;
+    }
   }
 
   bool get isCompactMobile => sizeClass == ScreenSizeClass.compactMobile;
@@ -119,9 +143,13 @@ class ScreenContext {
     double minItemWidth = 170,
     int minColumns = 3,
     int maxColumns = 6,
+    double? maxContentWidth,
   }) {
-    final usableWidth =
-        (width - leftCutoutInset - rightCutoutInset).clamp(0.0, AppBreakpoints.maxContentWidth);
+    final rawUsableWidth =
+        (width - leftCutoutInset - rightCutoutInset).clamp(0.0, double.infinity);
+    final usableWidth = maxContentWidth != null && maxContentWidth.isFinite
+        ? rawUsableWidth.clamp(0.0, maxContentWidth)
+        : rawUsableWidth;
     final raw = (usableWidth / minItemWidth).floor();
     return raw.clamp(minColumns, maxColumns);
   }
@@ -132,20 +160,20 @@ class ScreenContext {
   /// Computes a card width for horizontal carousels so at least 3 complete
   /// cards fit horizontally across any mobile viewport (`>= 320px`).
   double horizontalCardWidth({
-    double horizontalPadding = 32.0,
+    double horizontalPadding = 16.0,
     double? spacing,
-    double visibleCardsOnMobile = 3.35,
-    double minMobileWidth = 76.0,
-    double maxMobileWidth = 114.0,
-    double tabletWidth = 148.0,
-    double desktopWidth = 164.0,
+    double visibleCardsOnMobile = 3.05,
+    double minMobileWidth = 96.0,
+    double maxMobileWidth = 148.0,
+    double tabletWidth = 160.0,
+    double desktopWidth = 180.0,
   }) {
     if (width >= AppBreakpoints.desktop) return desktopWidth;
     if (width >= AppBreakpoints.tablet) return tabletWidth;
-    if (!isMobile) return 124.0;
+    if (!isMobile) return 136.0;
     final gap = spacing ?? horizontalCardSpacing;
     final usable = (width - leftCutoutInset - rightCutoutInset - horizontalPadding)
-        .clamp(220.0, AppBreakpoints.mobile.toDouble());
+        .clamp(240.0, AppBreakpoints.mobile.toDouble());
     final raw = (usable - ((visibleCardsOnMobile - 1.0) * gap)) / visibleCardsOnMobile;
     return raw.clamp(minMobileWidth, maxMobileWidth);
   }

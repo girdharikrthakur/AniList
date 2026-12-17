@@ -1,3 +1,5 @@
+import 'package:anitrack/shared/models/anime_model.dart';
+
 class ScrobbleTokenItem {
   final int id;
   final String name;
@@ -164,7 +166,7 @@ class ScrobbleCandidateItem {
       animeId: (json['anime_id'] as num).toInt(),
       titleRomaji: (json['title_romaji'] as String?) ?? 'Unknown',
       titleEnglish: json['title_english'] as String?,
-      coverImage: json['cover_image'] as String?,
+      coverImage: resolveMediaUrl(json['cover_image']),
       format: json['format'] as String?,
       episodes: (json['episodes'] as num?)?.toInt(),
       seasonYear: (json['season_year'] as num?)?.toInt(),
@@ -233,7 +235,7 @@ class ScrobbleEventItem {
       userId: (json['user_id'] as num).toInt(),
       animeId: (json['anime_id'] as num?)?.toInt(),
       animeTitle: json['anime_title'] as String?,
-      animeCoverImage: json['anime_cover_image'] as String?,
+      animeCoverImage: resolveMediaUrl(json['anime_cover_image']),
       provider: (json['provider'] as String?) ?? 'unknown',
       providerSeriesId: json['provider_series_id'] as String?,
       rawTitle: (json['raw_title'] as String?) ?? '',

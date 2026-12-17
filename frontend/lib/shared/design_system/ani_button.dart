@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 enum AniButtonVariant {
   primary,
@@ -137,27 +139,29 @@ class _AniButtonState extends State<AniButton> {
     final primary = widget.customColor ?? colorScheme.primary;
     final isEnabled = widget.onPressed != null && !widget.isLoading;
 
+    final sp = context.aniSpacing;
+
     final (double height, double fontSize, double iconSize, EdgeInsets padding, double radius) = switch (widget.size) {
       AniButtonSize.small => (
-          AppDimensions.controlSm,
+          sp.controlHeightSm,
           11.5,
           AppDimensions.iconSm,
-          const EdgeInsets.symmetric(horizontal: AppSpacing.md),
-          AppRadius.chip,
+          EdgeInsets.symmetric(horizontal: sp.controlPadH - 2.0),
+          AniSurfaceStyle.buttonRadiusOf(context, compact: true),
         ),
       AniButtonSize.medium => (
-          AppDimensions.controlMd,
+          sp.controlHeightMd,
           12.0,
           AppDimensions.iconMd,
-          const EdgeInsets.symmetric(horizontal: 14),
-          AppRadius.input,
+          EdgeInsets.symmetric(horizontal: sp.controlPadH),
+          AniSurfaceStyle.buttonRadiusOf(context),
         ),
       AniButtonSize.large => (
-          AppDimensions.controlLg,
+          sp.controlHeightLg,
           13.5,
           18.0,
-          const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-          AppRadius.dialog,
+          EdgeInsets.symmetric(horizontal: sp.controlPadH + 2.0),
+          AniSurfaceStyle.buttonRadiusOf(context, large: true),
         ),
     };
 
@@ -176,13 +180,13 @@ class _AniButtonState extends State<AniButton> {
             : colorScheme.onPrimary;
         border = null;
         if (isEnabled && _isHovered) {
-          shadows = [
-            BoxShadow(
-              color: primary.withValues(alpha: 0.35),
-              blurRadius: 10,
-              offset: const Offset(0, 3),
-            ),
-          ];
+          shadows = AppShadows.customGlow(
+            context,
+            color: primary,
+            alpha: 0.35,
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          );
         }
         break;
 
@@ -213,13 +217,13 @@ class _AniButtonState extends State<AniButton> {
           width: 1,
         );
         if (isEnabled && _isHovered) {
-          shadows = [
-            BoxShadow(
-              color: isDark ? Colors.black.withValues(alpha: 0.3) : Colors.black.withValues(alpha: 0.05),
-              blurRadius: 8,
-              offset: const Offset(0, 2),
-            ),
-          ];
+          shadows = AppShadows.customGlow(
+            context,
+            color: Colors.black,
+            alpha: isDark ? 0.30 : 0.05,
+            blurRadius: 8,
+            offset: const Offset(0, 2),
+          );
         }
         break;
 
@@ -259,13 +263,13 @@ class _AniButtonState extends State<AniButton> {
           width: 1,
         );
         if (isEnabled && _isHovered) {
-          shadows = [
-            BoxShadow(
-              color: err.withValues(alpha: 0.30),
-              blurRadius: 10,
-              offset: const Offset(0, 3),
-            ),
-          ];
+          shadows = AppShadows.customGlow(
+            context,
+            color: err,
+            alpha: 0.30,
+            blurRadius: 10,
+            offset: const Offset(0, 3),
+          );
         }
         break;
     }
@@ -292,6 +296,7 @@ class _AniButtonState extends State<AniButton> {
           child: Text(
             widget.label,
             maxLines: 1,
+            softWrap: false,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: fontSize,
@@ -329,6 +334,7 @@ class _AniButtonState extends State<AniButton> {
         child: MouseRegion(
           cursor: isEnabled ? SystemMouseCursors.click : SystemMouseCursors.forbidden,
           child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
             onTapDown: (_) {
               if (isEnabled) setState(() => _isPressed = true);
             },

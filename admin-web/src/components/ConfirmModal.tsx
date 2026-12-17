@@ -1,5 +1,6 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import { IconAlertTriangle, IconShield, IconTrash, IconX } from './MinimalistIcons';
 import { AppButton } from './ui/AppButton';
 
@@ -41,19 +42,14 @@ export const ConfirmModal: React.FC<{
   onCancel,
 }) => {
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    cancelBtnRef.current?.focus();
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onCancel();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onCancel]);
+  useDialogAccessibility({
+    isOpen: open,
+    onClose: onCancel,
+    containerRef: dialogRef,
+    initialFocusRef: cancelBtnRef,
+  });
 
   if (!open) return null;
 
@@ -76,6 +72,8 @@ export const ConfirmModal: React.FC<{
 
   return createPortal(
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/65 backdrop-blur-sm p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel();

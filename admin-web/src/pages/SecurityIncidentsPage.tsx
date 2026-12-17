@@ -16,6 +16,8 @@ import {
 } from '../components/MinimalistIcons';
 import { CountryBadge } from '../components/CountryBadge';
 import { CustomSelect } from '../components/CustomDropdown';
+import { ErrorStateCard } from '../components/ErrorStateCard';
+import { useActiveTabPolling } from '../context/TabVisibilityContext';
 import { adminApi } from '../lib/api';
 import {
   formatSmartDateTime,
@@ -52,16 +54,19 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
   const [manualQuarantineIp, setManualQuarantineIp] = useState<string>('');
   const [manualQuarantineReason, setManualQuarantineReason] = useState<string>('');
 
-  // 1. Security Incidents Query (Poll every 8s)
+  const poll8s = useActiveTabPolling(8_000);
+
+  // 1. Security Incidents Query (Poll every 8s while active & visible)
   const {
     data: incidentsData,
     isLoading: isIncidentsLoading,
+    isError: isIncidentsError,
     refetch: refetchIncidents,
     isFetching: isIncidentsFetching,
   } = useQuery({
     queryKey: ['admin-security-incidents'],
     queryFn: () => adminApi.getSecurityIncidents(),
-    refetchInterval: 8_000,
+    refetchInterval: poll8s,
   });
 
   // Auto-select first incident once loaded
@@ -79,7 +84,7 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
   } = useQuery({
     queryKey: ['admin-threat-intel-overview'],
     queryFn: () => adminApi.getThreatIntelOverview(),
-    refetchInterval: 8_000,
+    refetchInterval: poll8s,
   });
 
   // Sync auto-quarantine threshold input when overview loads
@@ -105,7 +110,7 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
         page: actorPage,
         page_size: 24,
       }),
-    refetchInterval: 8_000,
+    refetchInterval: poll8s,
   });
 
   // 4. Dedicated Quarantined Hosts Query (ensures Quarantine Jail never drops page 2+ or manually blocked IPs)
@@ -120,7 +125,7 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
         page: 1,
         page_size: 100,
       }),
-    refetchInterval: 8_000,
+    refetchInterval: poll8s,
   });
 
   // Mutations
@@ -185,6 +190,13 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
 
   return (
     <div className="space-y-6">
+      {isIncidentsError && !incidentsData && (
+        <ErrorStateCard
+          title="Security Incident Stream Unavailable"
+          message="Could not retrieve live security incidents or threat intelligence telemetry."
+          onRetry={() => refetchIncidents()}
+        />
+      )}
       {/* Top Header & Navigation Banner */}
       <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 shadow-xs">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
@@ -607,6 +619,7 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
                 <span className="text-xs text-slate-500">Threshold:</span>
                 <input
                   type="number"
+                  aria-label="Auto-quarantine heuristic threat threshold"
                   min="30"
                   max="100"
                   value={autoQuarantineThresholdInput}
@@ -651,6 +664,7 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
               <IconSearchMinimal className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
               <input
                 type="text"
+                aria-label="Search threat intel by IP, ASN, organization, or vector"
                 value={actorSearch}
                 onChange={(e) => {
                   setActorSearch(e.target.value);
@@ -878,6 +892,7 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
             <div className="flex flex-col sm:flex-row gap-2 pt-1">
               <input
                 type="text"
+                aria-label="Manual quarantine IP address"
                 placeholder="IP address (e.g. 198.51.100.42)..."
                 value={manualQuarantineIp}
                 onChange={(e) => setManualQuarantineIp(e.target.value)}
@@ -885,6 +900,7 @@ export const SecurityIncidentsPage: React.FC<SecurityIncidentsPageProps> = ({ on
               />
               <input
                 type="text"
+                aria-label="Manual quarantine reason"
                 placeholder="Quarantine reason..."
                 value={manualQuarantineReason}
                 onChange={(e) => setManualQuarantineReason(e.target.value)}

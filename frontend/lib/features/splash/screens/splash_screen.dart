@@ -2,9 +2,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/services/platform_notification_service.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
+import 'package:anitrack/shared/design_system/ani_brand_mark.dart';
 
 /// Modern, cinematic, 120 FPS splash screen for AniTrack.
 /// Adheres strictly to Zero-Emoji and No-Star-Icons design rules,
@@ -92,11 +95,22 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
 
     _navigationTimer = Timer(const Duration(milliseconds: 1200), () {
       if (!mounted) return;
+      final currentUser = ref.read(currentUserProvider);
+      if (currentUser != null &&
+          currentUser.isVerified &&
+          !currentUser.profileCompleted) {
+        context.go(AppRoutes.onboarding);
+        return;
+      }
       final pendingRoute = ref
           .read(platformNotificationServiceProvider)
           .consumePendingLaunchRoute();
-      context.go(AppRoutes.discover);
-      if (pendingRoute != null && pendingRoute != AppRoutes.discover) {
+      final launchRoute = ref.read(userPreferencesProvider).defaultLaunchRoute;
+      final safeLaunchRoute = UserPreferences.validLaunchRoutes.contains(launchRoute)
+          ? launchRoute
+          : AppRoutes.discover;
+      context.go(safeLaunchRoute);
+      if (pendingRoute != null && pendingRoute != safeLaunchRoute) {
         context.push(pendingRoute);
       }
     });
@@ -117,8 +131,10 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
     final theme = Theme.of(context);
     final isDark = theme.brightness == Brightness.dark;
     final bgColor = theme.colorScheme.surface;
-    final primaryOrange = theme.colorScheme.primary;
-    final secondaryAmber = theme.colorScheme.secondary;
+    final currentUser = ref.watch(currentUserProvider);
+    final isPro = currentUser?.canUseSupporterEmblems ?? false;
+    final primaryOrange = isPro ? const Color(0xFFF59E0B) : theme.colorScheme.primary;
+    final secondaryAmber = isPro ? const Color(0xFFFBBF24) : theme.colorScheme.secondary;
 
     return Scaffold(
       backgroundColor: bgColor,
@@ -179,7 +195,7 @@ class _SplashScreenState extends ConsumerState<SplashScreen>
                       child: ClipRRect(
                         borderRadius: BorderRadius.circular(24),
                         child: Image.asset(
-                          'assets/icons/app_logo.png',
+                          AniBrandMark.assetPathFor(isPro: isPro),
                           width: 96,
                           height: 96,
                           fit: BoxFit.contain,

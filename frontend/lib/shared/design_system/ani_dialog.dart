@@ -37,7 +37,7 @@ class AniSelectionOptionList<T> extends StatelessWidget {
                 ? accent.withValues(alpha: 0.12)
                 : colorScheme.surfaceContainerHighest.withValues(alpha: 0.22),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
               side: BorderSide(
                 color: isSel
                     ? accent.withValues(alpha: 0.45)
@@ -138,7 +138,7 @@ class AniDialog extends StatelessWidget {
     return showAniDialog<T>(
       context: context,
       barrierDismissible: barrierDismissible,
-      barrierColor: Colors.black.withValues(alpha: 0.42),
+      barrierColor: Colors.black.withValues(alpha: 0.56),
       blurSigma: AniSurfaceStyle.isGlassEnabled(context) ? 10.0 : 0.0,
       builder: (ctx) => AniDialog(
         icon: icon,
@@ -325,32 +325,28 @@ class AniDialog extends StatelessWidget {
       if (actionsBuilder != null) ...actionsBuilder!(context),
     ];
 
+    final sp = context.aniSpacing;
     return Dialog(
       backgroundColor: Colors.transparent,
       elevation: 0,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      insetPadding: sp.dialogInsetPadding,
       child: ConstrainedBox(
         constraints: BoxConstraints(
           maxWidth: maxWidth,
           maxHeight: MediaQuery.sizeOf(context).height * 0.86,
         ),
-        child: Container(
-          decoration: AppSurfaces.cardDecoration(
-            context,
-            radius: 16,
-            tier: GlassSurfaceTier.overlay,
-          ),
-          child: GlassSurfaceScope(
-            insideGlassSurface: true,
-            child: Material(
-              type: MaterialType.transparency,
-              child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
+        child: GlassContainer(
+          borderRadius: AniSurfaceStyle.dialogBorderRadiusOf(context),
+          blur: AppSurfaces.platformOverlayBlurSigma,
+          tier: GlassSurfaceTier.overlay,
+          padding: EdgeInsets.zero,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
               // Header
               Padding(
-                padding: const EdgeInsets.fromLTRB(18, 16, 12, 12),
+                padding: sp.dialogHeaderPadding,
                 child: Row(
                   children: [
                     if (icon != null) ...[
@@ -358,7 +354,7 @@ class AniDialog extends StatelessWidget {
                         padding: const EdgeInsets.all(7),
                         decoration: BoxDecoration(
                           color: (iconColor ?? colorScheme.primary).withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                           border: Border.all(
                             color: (iconColor ?? colorScheme.primary).withValues(alpha: 0.3),
                             width: 1,
@@ -407,7 +403,7 @@ class AniDialog extends StatelessWidget {
               // Content (scrollable so tall forms/lists never overflow small viewports)
               Flexible(
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(18, 16, 18, 16),
+                  padding: sp.dialogPadding,
                   child: child,
                 ),
               ),
@@ -416,18 +412,16 @@ class AniDialog extends StatelessWidget {
               if (resolvedActions.isNotEmpty) ...[
                 const Divider(height: 1, thickness: 0.5),
                 Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                  padding: sp.dialogActionsPadding,
                   child: Wrap(
                     alignment: WrapAlignment.end,
-                    spacing: 8,
-                    runSpacing: 8,
+                    spacing: sp.buttonRowGap,
+                    runSpacing: sp.sm,
                     children: resolvedActions,
                   ),
                 ),
               ],
             ],
-          ),
-          ),
           ),
         ),
       ),

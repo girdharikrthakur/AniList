@@ -1,8 +1,10 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
+from app.core.time_utils import utc_now
 from app.db.database import Base
+from app.models.base import UTCDateTime
 
 
 class BehaviorEvent(Base):
@@ -43,9 +45,9 @@ class BehaviorEvent(Base):
     app_version: Mapped[Optional[str]] = mapped_column(String(32), nullable=True)
     properties_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
 
-    client_timestamp: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    client_timestamp: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, index=True, nullable=False
+        UTCDateTime, default=utc_now, index=True, nullable=False
     )
 
     __table_args__ = (
@@ -76,7 +78,7 @@ class UserBehaviorProfile(Base):
 
     total_events: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     total_dwell_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
-    last_event_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_event_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False
     )

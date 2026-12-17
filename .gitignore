@@ -36,13 +36,17 @@ env.bak/
 venv.bak/
 
 # Environment variables & secrets
-.env.development
-.env.production
-.env.local
-.env.*.local
+.env.*
+!.env.example
+!/.env.example
+!backend/.env.example
 *.pem
 *.key
 *.cert
+*.jks
+*.keystore
+*.p12
+*.pfx
 secrets/
 ADMIN_CREDENTIALS.md
 docs/ADMIN_CREDENTIALS.md
@@ -121,6 +125,7 @@ node_modules/
 admin-web/node_modules/
 admin-web/dist/
 admin-web/.vite/
+admin-web/vite.config.ts.timestamp-*
 *.tsbuildinfo
 
 # Browser Extension (MV3)
@@ -131,13 +136,30 @@ browser-extension/*.crx
 browser-extension/*.xpi
 coverage/
 
+# Playwright & Vitest reports
+playwright-report/
+test-results/
+admin-web/.vitest/
+
 # Database snapshots & backups
 backups/
 *.bak
 *.dump
+*.dump.gz
+*.sql.gz
+
+# Staging env & TLS certs / metrics multiprocess dirs
+.env.staging
+backend/.env.staging
+backend/metrics_multiproc/
+tmp/prometheus_multiproc/
+infra/certs/
+*.crt
 
 # User-uploaded media & post attachments
 backend/media/
+backend/private_media/
+private_media/
 media/
 uploads/
 
@@ -145,4 +167,9 @@ uploads/
 .gradle/
 android/.gradle/
 frontend/android/.gradle/
+
+# Load Testing Results (k6)
+loadtests/results/
+*.k6.json
+k6-summary.json
 

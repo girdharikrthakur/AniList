@@ -18,11 +18,12 @@ import type {
   ContentOpportunity,
   GeneratedContentItem,
   ContentPlatform,
-  ContentStatus,
   OpportunityStatus,
-  ContentStudioSettings,
-  ContentPerformanceMetric,
+  UserProfile,
 } from '../types/admin';
+import { hasPermission } from '../lib/rbac';
+import { useConfirm } from '../components/ConfirmModal';
+import { ErrorStateCard } from '../components/ErrorStateCard';
 
 // Sub-components
 import { ContentOverviewTab } from '../components/contentStudio/ContentOverviewTab';
@@ -36,6 +37,7 @@ import { PerformanceInsightsTab } from '../components/contentStudio/PerformanceI
 import { ContentSettingsTab } from '../components/contentStudio/ContentSettingsTab';
 
 interface ContentStudioPageProps {
+  currentUser?: UserProfile | null;
   onToast: (msg: string, type?: 'success' | 'error') => void;
   onNavigate?: (tab: NavSection) => void;
 }
@@ -50,9 +52,17 @@ type StudioTab =
   | 'insights'
   | 'settings';
 
-export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, onNavigate }) => {
+export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({
+  currentUser,
+  onToast,
+}) => {
   const queryClient = useQueryClient();
+  const confirm = useConfirm();
   const [activeTab, setActiveTab] = useState<StudioTab>('overview');
+  const [generatorVisited, setGeneratorVisited] = useState<boolean>(false);
+  const [generatorSessionNonce, setGeneratorSessionNonce] = useState<number>(0);
+
+  const canWriteSettings = currentUser ? hasPermission(currentUser, 'settings:write') : true;
 
   // Explainability Drawer state
   const [explainableOpportunity, setExplainableOpportunity] = useState<ContentOpportunity | null>(null);
@@ -64,10 +74,21 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
   const [editingDraft, setEditingDraft] = useState<GeneratedContentItem | null>(null);
   const [generatorResearchContext, setGeneratorResearchContext] = useState<string>('');
   const [researchInitialQuery, setResearchInitialQuery] = useState<string>('');
+  const [researchOpportunityId, setResearchOpportunityId] = useState<number | null>(null);
   const [performanceDays, setPerformanceDays] = useState<number>(30);
 
+  React.useEffect(() => {
+    if (activeTab === 'generator') {
+      setGeneratorVisited(true);
+    }
+  }, [activeTab]);
+
   // 1. Overview Query
-  const { data: overviewStats, refetch: refetchOverview } = useQuery({
+  const {
+    data: overviewStats,
+    isError: errorOverview,
+    refetch: refetchOverview,
+  } = useQuery({
     queryKey: ['content-studio-overview'],
     queryFn: contentStudioApi.getOverview,
     staleTime: 30_000,
@@ -77,6 +98,7 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
   const {
     data: opportunities = [],
     isLoading: loadingOpportunities,
+    isError: errorOpportunities,
     refetch: refetchOpportunities,
   } = useQuery({
     queryKey: ['content-studio-opportunities'],
@@ -88,6 +110,7 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
   const {
     data: drafts = [],
     isLoading: loadingDrafts,
+    isError: errorDrafts,
     refetch: refetchDrafts,
   } = useQuery({
     queryKey: ['content-studio-drafts'],
@@ -165,7 +188,7 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
     },
   });
 
-  // Mutation: Save Draft
+  // Mutation: Save Draft (Update existing or Create new)
   const saveDraftMutation = useMutation({
     mutationFn: (payload: Partial<GeneratedContentItem>) => {
       if (payload.id && drafts.some((d) => d.id === payload.id)) {
@@ -176,10 +199,25 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['content-studio-drafts'] });
       queryClient.invalidateQueries({ queryKey: ['content-studio-overview'] });
+      queryClient.invalidateQueries({ queryKey: ['content-studio-schedule'] });
       onToast('Draft saved to library', 'success');
     },
     onError: () => {
       onToast('Failed to save draft. Please verify backend connection.', 'error');
+    },
+  });
+
+  // Mutation: Branch New Draft Version
+  const branchVersionMutation = useMutation({
+    mutationFn: ({ id, payload }: { id: number; payload: Partial<GeneratedContentItem> }) =>
+      contentStudioApi.branchDraftVersion(id, payload),
+    onSuccess: (branched) => {
+      queryClient.invalidateQueries({ queryKey: ['content-studio-drafts'] });
+      queryClient.invalidateQueries({ queryKey: ['content-studio-overview'] });
+      onToast(`Saved Version v${branched.version}`, 'success');
+    },
+    onError: () => {
+      onToast('Failed to create new draft version.', 'error');
     },
   });
 
@@ -210,8 +248,12 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
 
   // Mutation: Execute Deep Research
   const researchMutation = useMutation({
-    mutationFn: ({ query, sources }: { query: string; sources: string[] }) =>
-      contentStudioApi.researchTopic({ query, source_names: sources }),
+    mutationFn: ({ query, sources, opportunityId }: { query: string; sources: string[]; opportunityId?: number | null }) =>
+      contentStudioApi.researchTopic({
+        query,
+        source_names: sources,
+        ...(opportunityId ? { opportunity_id: opportunityId } : {}),
+      }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ['content-studio-research'] });
       onToast('Topic research completed', 'success');
@@ -266,17 +308,28 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
     setDrawerOpen(true);
   };
 
-  const handleSendToGenerator = (opportunity: ContentOpportunity) => {
+  const handleStartNewDraft = () => {
+    setEditingDraft(null);
+    setGeneratorOpportunity(null);
+    setGeneratorTopic('');
+    setGeneratorResearchContext('');
+    setGeneratorSessionNonce((n) => n + 1);
+    setActiveTab('generator');
+  };
+
+  const handleSendToGenerator = (opportunity: ContentOpportunity, angleOverride?: string) => {
     setEditingDraft(null);
     setGeneratorResearchContext('');
     setGeneratorOpportunity(opportunity);
-    setGeneratorTopic(opportunity.topic);
+    setGeneratorTopic(angleOverride || opportunity.topic);
+    setGeneratorSessionNonce((n) => n + 1);
     setActiveTab('generator');
-    onToast(`Loaded "${opportunity.topic}" into Production Studio`, 'success');
+    onToast(`Loaded "${angleOverride || opportunity.topic}" into Production Studio`, 'success');
   };
 
   const handleSendToResearch = (opportunity: ContentOpportunity) => {
     setResearchInitialQuery(opportunity.topic);
+    setResearchOpportunityId(opportunity.id);
     setActiveTab('research');
     onToast(`Loaded "${opportunity.topic}" into Trend Research`, 'success');
   };
@@ -286,18 +339,25 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
     setGeneratorOpportunity(null);
     setGeneratorTopic(topic);
     setGeneratorResearchContext(findingsSummary);
+    setGeneratorSessionNonce((n) => n + 1);
     setActiveTab('generator');
     onToast('Findings loaded into Studio context', 'success');
   };
 
-  const handleRepurposeTopic = async (contentId: number, targetPlatforms: ContentPlatform[]) => {
+  const handleRepurposeTopic = async (
+    contentId: number,
+    targetPlatforms: ContentPlatform[],
+    options?: { tone?: string; include_spoilers?: boolean }
+  ) => {
     try {
-      await contentStudioApi.repurposeContent(contentId, targetPlatforms);
+      await contentStudioApi.repurposeContent(contentId, targetPlatforms, options);
       queryClient.invalidateQueries({ queryKey: ['content-studio-drafts'] });
+      queryClient.invalidateQueries({ queryKey: ['content-studio-overview'] });
       onToast(`Repurposed into ${targetPlatforms.length} platform drafts!`, 'success');
       setActiveTab('library');
     } catch {
       onToast('Repurposing failed. Please try again.', 'error');
+      throw new Error('Repurpose failed');
     }
   };
 
@@ -326,6 +386,17 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
 
   return (
     <div className="space-y-6">
+      {((errorOverview && !overviewStats) ||
+        (errorOpportunities && opportunities.length === 0) ||
+        (errorDrafts && drafts.length === 0)) && (
+        <ErrorStateCard
+          title="Content Studio Unavailable"
+          message="Could not retrieve Content Studio overview, opportunities, or draft library from the backend."
+          onRetry={() => {
+            void handleManualRefresh();
+          }}
+        />
+      )}
       {/* Top Banner Header */}
       <div className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141b29]/80 p-5 backdrop-blur-md shadow-xs">
         <div className="flex items-center gap-3">
@@ -389,11 +460,14 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
           onScanOpportunities={() => scanMutation.mutate()}
           isScanning={scanMutation.isPending}
           onSelectTab={(t) => setActiveTab(t as StudioTab)}
+          onCreateNewDraft={handleStartNewDraft}
           onSelectOpportunity={handleOpenExplainability}
           onSelectDraft={(d) => {
             setEditingDraft(d);
             setGeneratorOpportunity(null);
             setGeneratorTopic(d.topic);
+            setGeneratorResearchContext('');
+            setGeneratorSessionNonce((n) => n + 1);
             setActiveTab('generator');
           }}
           onToast={onToast}
@@ -420,7 +494,9 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
           initialQuery={researchInitialQuery}
           isLoading={loadingResearch}
           onExecuteResearch={(query, sources) => {
-            researchMutation.mutate({ query, sources });
+            const matchedOppId =
+              researchOpportunityId && researchInitialQuery === query ? researchOpportunityId : null;
+            researchMutation.mutate({ query, sources, opportunityId: matchedOppId });
           }}
           isSearching={researchMutation.isPending}
           onExtractFindings={async (id) => {
@@ -428,32 +504,41 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
             await refetchResearch();
             return res;
           }}
+          onDeleteRecord={async (id) => {
+            await contentStudioApi.deleteResearchRecord(id);
+            await refetchResearch();
+            onToast('Research record deleted', 'success');
+          }}
           onSendFindingsToGenerator={handleSendFindingsToGenerator}
           onToast={onToast}
         />
       )}
 
-      {activeTab === 'generator' && (
-        <ContentGeneratorTab
-          initialTopic={generatorTopic}
-          initialOpportunity={generatorOpportunity}
-          initialDraft={editingDraft}
-          initialResearchContext={generatorResearchContext}
-          initialTone={settingsData?.default_tone}
-          initialAudience={settingsData?.default_audience}
-          onSaveDraft={(payload) => saveDraftMutation.mutateAsync(payload)}
-          onScheduleDraft={(draft) => {
-            scheduleMutation.mutate({
-              content_id: draft.id,
-              scheduled_for: new Date(Date.now() + 86400000 * 2).toISOString(),
-              platform: draft.platform,
-            });
-          }}
-          onRepurposeTopic={handleRepurposeTopic}
-          onRankTitles={(t, p, a) => contentStudioApi.rankTitles({ topic: t, platform: p, audience: a })}
-          onGenerateContent={(payload) => contentStudioApi.generateContent(payload)}
-          onToast={onToast}
-        />
+      {(activeTab === 'generator' || generatorVisited) && (
+        <div className={activeTab === 'generator' ? 'block' : 'hidden'}>
+          <ContentGeneratorTab
+            sessionNonce={generatorSessionNonce}
+            initialTopic={generatorTopic}
+            initialOpportunity={generatorOpportunity}
+            initialDraft={editingDraft}
+            initialResearchContext={generatorResearchContext}
+            initialTone={settingsData?.default_tone}
+            initialAudience={settingsData?.default_audience}
+            onSaveDraft={(payload) => saveDraftMutation.mutateAsync(payload)}
+            onBranchVersion={(id, payload) => branchVersionMutation.mutateAsync({ id, payload })}
+            onScheduleDraft={(draft) => {
+              scheduleMutation.mutate({
+                content_id: draft.id,
+                scheduled_for: new Date(Date.now() + 86400000 * 2).toISOString(),
+                platform: draft.platform,
+              });
+            }}
+            onRepurposeTopic={handleRepurposeTopic}
+            onRankTitles={(t, p, a) => contentStudioApi.rankTitles({ topic: t, platform: p, audience: a })}
+            onGenerateContent={(payload) => contentStudioApi.generateContent(payload)}
+            onToast={onToast}
+          />
+        </div>
       )}
 
       {activeTab === 'library' && (
@@ -465,13 +550,24 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
             setEditingDraft(draft);
             setGeneratorOpportunity(null);
             setGeneratorTopic(draft.topic);
+            setGeneratorResearchContext('');
+            setGeneratorSessionNonce((n) => n + 1);
             setActiveTab('generator');
           }}
-          onDeleteDraft={(id) => {
+          onDeleteDraft={async (id) => {
+            const ok = await confirm({
+              title: 'Delete Content Draft?',
+              message: 'Permanently delete this generated draft and its unsaved schedule links?',
+              confirmLabel: 'Delete Draft',
+              variant: 'danger',
+            });
+            if (!ok) return;
             contentStudioApi
               .deleteDraft(id)
               .then(() => {
-                refetchDrafts();
+                queryClient.invalidateQueries({ queryKey: ['content-studio-drafts'] });
+                queryClient.invalidateQueries({ queryKey: ['content-studio-overview'] });
+                queryClient.invalidateQueries({ queryKey: ['content-studio-schedule'] });
                 onToast('Draft deleted', 'success');
               })
               .catch(() => {
@@ -482,7 +578,9 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
             contentStudioApi
               .updateDraft(id, { status })
               .then(() => {
-                refetchDrafts();
+                queryClient.invalidateQueries({ queryKey: ['content-studio-drafts'] });
+                queryClient.invalidateQueries({ queryKey: ['content-studio-overview'] });
+                queryClient.invalidateQueries({ queryKey: ['content-studio-schedule'] });
                 onToast(`Status moved to ${status}`, 'success');
               })
               .catch(() => {
@@ -502,7 +600,17 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
           onRefresh={refetchSchedule}
           onScheduleItem={(payload) => scheduleMutation.mutate(payload)}
           onUpdateScheduleStatus={(id, status) => updateScheduleMutation.mutate({ id, status })}
-          onDeleteSchedule={(id) => deleteScheduleMutation.mutate(id)}
+          onDeleteSchedule={async (id) => {
+            const ok = await confirm({
+              title: 'Remove Scheduled Slot?',
+              message: 'Remove this scheduled release slot from the Editorial Calendar?',
+              confirmLabel: 'Remove Slot',
+              variant: 'danger',
+            });
+            if (ok) {
+              deleteScheduleMutation.mutate(id);
+            }
+          }}
           onToast={onToast}
         />
       )}
@@ -516,6 +624,12 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
           isLoading={loadingPerformance}
           onRefresh={refetchPerformance}
           onRecordMetric={(metric) => recordMetricMutation.mutate(metric)}
+          onDeleteMetric={async (id) => {
+            await contentStudioApi.deletePerformanceMetric(id);
+            queryClient.invalidateQueries({ queryKey: ['content-studio-performance'] });
+            queryClient.invalidateQueries({ queryKey: ['content-studio-overview'] });
+            onToast('Performance metric deleted', 'success');
+          }}
           onToast={onToast}
         />
       )}
@@ -524,6 +638,8 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
         <ContentSettingsTab
           settings={settingsData}
           isLoading={loadingSettings}
+          isSaving={saveSettingsMutation.isPending}
+          canEdit={canWriteSettings}
           onSaveSettings={(s) => saveSettingsMutation.mutate(s)}
           onToast={onToast}
         />
@@ -532,6 +648,7 @@ export const ContentStudioPage: React.FC<ContentStudioPageProps> = ({ onToast, o
       {/* Algorithmic Explainability Drawer */}
       <ExplainabilityDrawer
         opportunity={explainableOpportunity}
+        weights={settingsData?.weights}
         open={drawerOpen}
         onClose={() => setDrawerOpen(false)}
         onSendToGenerator={handleSendToGenerator}

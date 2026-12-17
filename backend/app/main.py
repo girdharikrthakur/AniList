@@ -8,6 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from app.api.auth import router as auth_router
 from app.api.anime import router as anime_router
 from app.api.search import router as search_router
@@ -23,19 +24,31 @@ from app.api.voice_actor import router as voice_actor_router
 from app.api.content_studio import router as content_studio_router
 from app.api.notifications import router as notifications_router
 from app.api.scrobble import router as scrobble_router
+from app.api.goblin import admin_router as goblin_admin_router, router as goblin_router
 from app.config import settings
 from app.core.cache import cache_service
+from app.core.network import DEV_LAN_ORIGIN_REGEX
 from app.core.logging_config import setup_logging
 from app.core.metrics import metrics_router
-from app.db.database import ensure_schema_columns
+from app.core.observability import (
+    capture_exception_safe,
+    init_opentelemetry,
+    init_sentry,
+    request_id_ctx,
+)
+from app.db.database import ensure_sqlite_fts5
+from app.middleware.csrf import CSRFProtectionMiddleware
 from app.middleware.request_logging import RequestLoggingMiddleware
 from app.middleware.security_headers import SecurityHeadersMiddleware
+from app.services.security_monitor_service import SecurityMonitorService
 from app.services.sync.http_pool import http_pool
 from app.services.sync.request_manager import upstream_request_manager
 from app.services.sync.scheduler import start_scheduler, stop_scheduler
 from app.services.sync_version_service import register_sqlalchemy_listeners
+from app.services.watch_party_ws_manager import watch_party_ws_manager
 
 setup_logging()
+init_sentry()
 register_sqlalchemy_listeners()
 
 logger = logging.getLogger("anitrack.backend")
@@ -45,7 +58,9 @@ logger = logging.getLogger("anitrack.backend")
 async def lifespan(app: FastAPI):
     """Application lifespan context manager for startup and shutdown events."""
     if settings.RUN_SCHEMA_CHECK_ON_STARTUP:
-        await ensure_schema_columns()
+        await ensure_sqlite_fts5()
+    await SecurityMonitorService.warm_distributed_state()
+    await watch_party_ws_manager.start_pubsub()
     upstream_request_manager.start_workers()
     if settings.APP_ENV != "test" and settings.ENABLE_IN_PROCESS_SCHEDULER:
         try:
@@ -54,6 +69,7 @@ async def lifespan(app: FastAPI):
         except Exception as e:
             logger.error(f"Failed to start background scheduler: {e}", exc_info=True)
     yield
+    await watch_party_ws_manager.stop_pubsub()
     await flush_analytics_buffer()
     await upstream_request_manager.shutdown()
     await http_pool.close_all()
@@ -75,6 +91,7 @@ app = FastAPI(
     openapi_url=f"{settings.API_V1_PREFIX}/openapi.json",
     lifespan=lifespan,
 )
+init_opentelemetry(app)
 
 # Global Exception Handlers
 @app.exception_handler(RequestValidationError)
@@ -106,7 +123,14 @@ async def http_exception_handler(request: Request, exc: HTTPException):
 @app.exception_handler(Exception)
 async def unhandled_exception_handler(request: Request, exc: Exception):
     """Capture and log unexpected server errors safely."""
-    logger.error(f"Unhandled exception on {request.method} {request.url.path}: {exc}", exc_info=True)
+    capture_exception_safe(exc, request_id=request_id_ctx.get())
+    logger.error(
+        "Unhandled exception on %s %s: %s",
+        request.method,
+        request.url.path,
+        type(exc).__name__,
+        exc_info=True,
+    )
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={
@@ -193,13 +217,26 @@ async def enforce_maintenance_mode(request: Request, call_next):
 # CORS setup
 _allow_wildcard_cors = "*" in settings.CORS_ORIGINS
 app.add_middleware(GZipMiddleware, minimum_size=512)
+app.add_middleware(CSRFProtectionMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:\d+)?$" if (not _allow_wildcard_cors and settings.DEBUG) else None,
+    allow_origin_regex=(
+        DEV_LAN_ORIGIN_REGEX
+        if (not _allow_wildcard_cors and settings.DEBUG and settings.APP_ENV != "production")
+        else None
+    ),
     allow_credentials=not _allow_wildcard_cors,
     allow_methods=["*"],
     allow_headers=["*"],
+    expose_headers=[
+        "X-Auth-Scope",
+        "X-Request-ID",
+        "X-Bg-Sync",
+        "ETag",
+        "Retry-After",
+        "X-CSRF-Token",
+    ],
 )
 app.add_middleware(RequestLoggingMiddleware)
 app.add_middleware(SecurityHeadersMiddleware)
@@ -222,6 +259,8 @@ app.include_router(voice_actor_router, prefix=settings.API_V1_PREFIX)
 app.include_router(content_studio_router, prefix=settings.API_V1_PREFIX)
 app.include_router(notifications_router, prefix=settings.API_V1_PREFIX)
 app.include_router(scrobble_router, prefix=settings.API_V1_PREFIX)
+app.include_router(goblin_router, prefix=settings.API_V1_PREFIX)
+app.include_router(goblin_admin_router, prefix=settings.API_V1_PREFIX)
 
 
 MEDIA_ROOT.mkdir(parents=True, exist_ok=True)
@@ -237,7 +276,9 @@ async def serve_protected_report_screenshot(
     """Serve report screenshots only with valid HMAC signature or authenticated staff bearer token."""
     from app.auth.crypto import verify_media_signature
     from app.auth.jwt import decode_access_token
-    from app.dependencies import ADMIN_ROLES
+    from app.db.database import async_session_factory
+    from app.dependencies import ADMIN_ROLES, _validate_token_session
+    from app.models.user import User
 
     rel_path = f"/media/reports/{filename}"
     authorized = verify_media_signature(rel_path, exp, sig)
@@ -245,48 +286,91 @@ async def serve_protected_report_screenshot(
         auth_hdr = request.headers.get("Authorization", "")
         if auth_hdr.lower().startswith("bearer "):
             payload = decode_access_token(auth_hdr[7:].strip())
-            if payload and payload.get("role") in ADMIN_ROLES:
-                authorized = True
+            if payload and payload.get("role") in ADMIN_ROLES and payload.get("sub"):
+                try:
+                    uid = int(payload["sub"])
+                    async with async_session_factory() as db:
+                        user = await db.get(User, uid)
+                        if user and user.is_active and user.role in ADMIN_ROLES:
+                            validated = await _validate_token_session(db, user, payload, strict=False)
+                            if validated is not None:
+                                authorized = True
+                except (TypeError, ValueError):
+                    authorized = False
     if not authorized:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Signed URL or admin credentials required.")
 
-    reports_dir = (MEDIA_ROOT / "reports").resolve()
-    target = (reports_dir / filename).resolve()
-    if target != reports_dir and not target.is_relative_to(reports_dir):
-        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
-    if not target.is_file():
+    from app.services.report_service import REPORTS_DIR as PRIVATE_REPORTS_DIR
+
+    candidate_dirs = (
+        PRIVATE_REPORTS_DIR.resolve(),
+        (MEDIA_ROOT / "reports").resolve(),
+    )
+    target = None
+    for base_dir in candidate_dirs:
+        candidate = (base_dir / filename).resolve()
+        if (candidate == base_dir or candidate.is_relative_to(base_dir)) and candidate.is_file():
+            target = candidate
+            break
+    if target is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     return FileResponse(str(target))
 
 
-app.mount("/media", StaticFiles(directory=str(MEDIA_ROOT)), name="media")
+class ProtectedMediaStaticFiles(StaticFiles):
+    """StaticFiles mount that refuses path-normalization or case tricks targeting private reports."""
+
+    async def get_response(self, path: str, scope):
+        normalized_parts = [seg.lower() for seg in Path(path.replace("\\", "/")).parts if seg not in ("", ".", "/")]
+        if "reports" in normalized_parts:
+            raise StarletteHTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied")
+        return await super().get_response(path, scope)
+
+
+app.mount("/media", ProtectedMediaStaticFiles(directory=str(MEDIA_ROOT)), name="media")
+
+
+def _get_alembic_expected_heads() -> set[str]:
+    """Resolve Alembic migration head revisions without relying on current working directory."""
+    try:
+        from alembic.config import Config as AlembicConfig
+        from alembic.script import ScriptDirectory
+        from app.config import BACKEND_DIR
+
+        cfg = AlembicConfig(str(BACKEND_DIR / "alembic.ini"))
+        cfg.set_main_option("script_location", str(BACKEND_DIR / "alembic"))
+        return set(ScriptDirectory.from_config(cfg).get_heads())
+    except Exception:
+        return set()
 
 
 @app.get("/health", tags=["Health"])
 @app.get(f"{settings.API_V1_PREFIX}/health", tags=["Health"])
 async def health_check():
-    """Liveness probe verifying server process health and database reachability."""
-    db_ok = True
-    try:
-        from app.db.database import async_session_factory
-        from sqlalchemy import text
-        async with async_session_factory() as session:
-            await session.execute(text("SELECT 1"))
-    except Exception as e:
-        logger.error(f"Health probe database check failed: {e}")
-        db_ok = False
+    """Lightweight process liveness probe with truthful cache component reporting."""
+    import asyncio
 
-    status_code = status.HTTP_200_OK if db_ok else status.HTTP_503_SERVICE_UNAVAILABLE
+    if not cache_service.is_enabled:
+        cache_state = "disabled"
+    elif cache_service.effective_redis_url:
+        try:
+            connected = await asyncio.wait_for(cache_service.is_connected(), timeout=0.5)
+            cache_state = "redis" if connected else "degraded"
+        except Exception:
+            cache_state = "degraded"
+    else:
+        cache_state = "in_memory_fallback"
+
     return JSONResponse(
-        status_code=status_code,
+        status_code=status.HTTP_200_OK,
         content={
-            "status": "healthy" if db_ok else "unhealthy",
+            "status": "healthy",
             "app": settings.APP_NAME,
             "environment": settings.APP_ENV,
             "version": "0.1.0",
             "components": {
-                "database": "reachable" if db_ok else "unreachable",
-                "cache": "operational",
+                "process": "alive",
+                "cache": cache_state,
             },
         },
     )
@@ -294,10 +378,86 @@ async def health_check():
 
 @app.get("/ready", tags=["Health"])
 async def readiness_check():
-    """Readiness probe for container orchestrators (Docker, Kubernetes, Railway)."""
+    """Strict readiness probe verifying database, read replica, Redis, and Alembic head."""
+    import asyncio
+    from sqlalchemy import inspect as sa_inspect, text
+    from app.db import database as db_mod
+
+    checks: dict[str, str] = {}
+    all_ready = True
+
+    # 1. Primary DB check
+    try:
+        async with db_mod.async_session_factory() as session:
+            await asyncio.wait_for(session.execute(text("SELECT 1")), timeout=2.0)
+        checks["database"] = "ok"
+    except Exception as exc:
+        logger.error("Readiness primary DB check failed: %s", type(exc).__name__)
+        checks["database"] = "unreachable"
+        all_ready = False
+
+    # 2. Read Replica check (if configured distinctly)
+    if settings.DATABASE_READ_URL:
+        try:
+            async with db_mod.read_session_factory() as r_session:
+                await asyncio.wait_for(r_session.execute(text("SELECT 1")), timeout=2.0)
+            checks["read_replica"] = "ok"
+        except Exception:
+            checks["read_replica"] = "unreachable"
+            all_ready = False
+
+    # 3. Alembic migration head verification
+    if checks.get("database") == "ok":
+        try:
+            def _inspect_alembic(sync_conn):
+                inspector = sa_inspect(sync_conn)
+                if not inspector.has_table("alembic_version"):
+                    return None
+                rows = sync_conn.execute(text("SELECT version_num FROM alembic_version")).fetchall()
+                return {str(r[0]) for r in rows if r and r[0]}
+
+            async with db_mod.async_engine.connect() as conn:
+                current_revs = await asyncio.wait_for(conn.run_sync(_inspect_alembic), timeout=2.0)
+
+            expected_heads = _get_alembic_expected_heads()
+            if current_revs is None:
+                if settings.APP_ENV.lower() not in {"test"} and settings.REQUIRE_ALEMBIC_READY:
+                    checks["migrations"] = "missing_alembic_version"
+                    all_ready = False
+                else:
+                    checks["migrations"] = "schema_bootstrap"
+            elif expected_heads and not expected_heads.issubset(current_revs):
+                checks["migrations"] = "behind_head"
+                all_ready = False
+            else:
+                checks["migrations"] = "ok"
+        except Exception:
+            checks["migrations"] = "error"
+            all_ready = False
+
+    # 4. Redis check when REDIS_URL is configured
+    if cache_service.effective_redis_url and settings.REQUIRE_REDIS_FOR_READY:
+        try:
+            redis_ok = await asyncio.wait_for(cache_service.is_connected(), timeout=1.0)
+            if redis_ok:
+                checks["redis"] = "ok"
+            else:
+                checks["redis"] = "unreachable"
+                all_ready = False
+        except Exception:
+            checks["redis"] = "unreachable"
+            all_ready = False
+    else:
+        checks["redis"] = "local_fallback"
+
+    code = status.HTTP_200_OK if all_ready else status.HTTP_503_SERVICE_UNAVAILABLE
     return JSONResponse(
-        status_code=status.HTTP_200_OK,
-        content={"status": "ready", "traffic_enabled": True},
+        status_code=code,
+        content={
+            "status": "ready" if all_ready else "not_ready",
+            "traffic_enabled": all_ready,
+            "checks": checks,
+        },
     )
 
 

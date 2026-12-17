@@ -1,7 +1,11 @@
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/features/auth/models/user_model.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/models/watch_party_model.dart';
 import 'package:anitrack/features/community/providers/watch_party_provider.dart';
@@ -45,14 +49,15 @@ void main() {
     );
 
     expect(find.text('Studio Sakuga Showcase'), findsOneWidget);
+    expect(find.text('9'), findsOneWidget);
     expect(find.text('24'), findsOneWidget);
     expect(find.text('5'), findsOneWidget);
     expect(find.text('11'), findsOneWidget);
-    expect(find.text('Open Post'), findsOneWidget);
+    expect(find.byIcon(Symbols.share), findsOneWidget);
 
-    // Feed card must NOT show comment counts or inline comments list
+    // Feed card must NOT show inline comments section
     expect(find.textContaining('Comments'), findsNothing);
-    expect(find.text('9'), findsNothing);
+    expect(find.text('Full breakdown inside.'), findsNothing);
   });
 
   testWidgets('RichBlockRenderer renders formatted text, scorecard, spoiler, and YouTube card',
@@ -155,7 +160,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Open Post'), findsOneWidget);
+    expect(find.byType(FeedPostCard), findsOneWidget);
+    expect(find.byIcon(Symbols.share), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 
@@ -179,10 +185,13 @@ void main() {
   });
 
   testWidgets(
-      'CommunityFilterBar keeps all sort tabs & topic tags inside viewport on Desktop and Mobile',
+      'CommunityFilterBar renders labeled Sort & Topic dropdowns inside viewport on Desktop and Mobile',
       (tester) async {
     final searchCtrl = TextEditingController();
     addTearDown(searchCtrl.dispose);
+
+    String selectedSort = 'latest';
+    String selectedTag = 'All';
 
     const sortOptions = [
       CommunitySortOption(value: 'latest', label: 'Latest'),
@@ -201,30 +210,34 @@ void main() {
           child: MaterialApp(
             theme: AppTheme.darkTheme(),
             home: Scaffold(
-              body: SingleChildScrollView(
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  children: [
-                    CommunityFilterBar(
-                      searchController: searchCtrl,
-                      searchHint: 'Search community posts...',
-                      onSearchChanged: (_) {},
-                      onSearchSubmitted: (_) {},
-                      sortOptions: sortOptions,
-                      selectedSort: 'latest',
-                      onSortSelected: (_) {},
-                      tags: tags,
-                      selectedTag: 'All',
-                      onTagSelected: (_) {},
+              body: StatefulBuilder(
+                builder: (context, setState) {
+                  return SingleChildScrollView(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      children: [
+                        CommunityFilterBar(
+                          searchController: searchCtrl,
+                          searchHint: 'Search community posts...',
+                          onSearchChanged: (_) {},
+                          onSearchSubmitted: (_) {},
+                          sortOptions: sortOptions,
+                          selectedSort: selectedSort,
+                          onSortSelected: (v) => setState(() => selectedSort = v),
+                          tags: tags,
+                          selectedTag: selectedTag,
+                          onTagSelected: (v) => setState(() => selectedTag = v),
+                        ),
+                        const SizedBox(height: 16),
+                        const CommunityStateCard(
+                          icon: Icons.forum_outlined,
+                          title: 'Start the Conversation',
+                          message: 'Share rich reviews and discussions.',
+                        ),
+                      ],
                     ),
-                    const SizedBox(height: 16),
-                    const CommunityStateCard(
-                      icon: Icons.forum_outlined,
-                      title: 'Start the Conversation',
-                      message: 'Share rich reviews and discussions.',
-                    ),
-                  ],
-                ),
+                  );
+                },
               ),
             ),
           ),
@@ -238,26 +251,35 @@ void main() {
     // 1. Desktop (1280x900)
     await pumpAtSize(const Size(1280, 900));
     expect(find.byType(ErrorWidget), findsNothing);
-    for (final opt in sortOptions) {
-      final rect = tester.getRect(find.text(opt.label));
-      expect(rect.left >= 0 && rect.right <= 1280, isTrue);
-    }
-    for (final tag in tags) {
-      final rect = tester.getRect(find.text(tag));
+    for (final text in ['Sort', 'Topic', 'Latest', 'All']) {
+      final rect = tester.getRect(find.text(text));
       expect(rect.left >= 0 && rect.right <= 1280, isTrue);
     }
 
-    // 2. Mobile (375x812) - zero horizontal clipping on sort tabs or topic chips
+    // 2. Mobile (375x812) - both labeled dropdowns sit cleanly side-by-side inside viewport
     await pumpAtSize(const Size(375, 812));
     expect(find.byType(ErrorWidget), findsNothing);
-    for (final opt in sortOptions) {
-      final rect = tester.getRect(find.text(opt.label));
+    for (final text in ['Sort', 'Topic', 'Latest', 'All']) {
+      final rect = tester.getRect(find.text(text));
       expect(rect.left >= 0 && rect.right <= 375, isTrue);
     }
-    for (final tag in tags) {
-      final rect = tester.getRect(find.text(tag));
-      expect(rect.left >= 0 && rect.right <= 375, isTrue);
-    }
+    expect(
+      tester.getTopLeft(find.text('Sort')).dy,
+      moreOrLessEquals(tester.getTopLeft(find.text('Topic')).dy, epsilon: 4.0),
+    );
+
+    // Interactive dropdown selection
+    await tester.tap(find.text('Latest'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Trending').last);
+    await tester.pumpAndSettle();
+    expect(selectedSort, equals('trending'));
+
+    await tester.tap(find.text('All'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Review').last);
+    await tester.pumpAndSettle();
+    expect(selectedTag, equals('Review'));
   });
 
   testWidgets('CommunityPostGrid equalizes card heights across desktop row', (tester) async {
@@ -309,5 +331,169 @@ void main() {
     final cards = find.byType(FeedPostCard);
     expect(cards, findsNWidgets(2));
     expect(tester.getSize(cards.at(0)).height, equals(tester.getSize(cards.at(1)).height));
+    expect(tester.getTopLeft(cards.at(0)).dy, equals(tester.getTopLeft(cards.at(1)).dy));
+
+    final shareIcons = find.byIcon(Symbols.share);
+    expect(shareIcons, findsNWidgets(2));
   });
+
+  testWidgets(
+      'CommunityStateCard centers content without GlassContainer card wrapper and FeedPostCard shows status badge on drafts',
+      (tester) async {
+    tester.view.physicalSize = const Size(1024, 768);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: Column(
+              children: [
+                Expanded(
+                  child: CommunityStateCard(
+                    icon: Icons.newspaper,
+                    title: 'No feed posts found',
+                    message: 'Check back later.',
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final titleCenter = tester.getCenter(find.text('No feed posts found'));
+    expect(titleCenter.dy, greaterThan(300));
+    expect(titleCenter.dy, lessThan(470));
+
+    const draftPost = FeedPostCardModel(
+      id: 77,
+      postType: 'social',
+      status: 'pending_review',
+      title: 'Pending Post',
+      excerpt: 'Waiting for approval',
+      categoryTag: 'Discussion',
+      createdAt: '2026-12-01T10:00:00Z',
+      author: PostAuthorModel(id: 5, username: 'member', role: 'user'),
+    );
+    await tester.pumpWidget(
+      const ProviderScope(
+        child: MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: FeedPostCard(post: draftPost),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('PENDING REVIEW'), findsOneWidget);
+    expect(find.text('Awaiting moderator review'), findsOneWidget);
+  });
+
+  testWidgets('WatchPartyScreen renders desktop split pane and grouped chat bubbles', (tester) async {
+    final room = WatchPartyRoomModel(
+      id: 'wp1',
+      animeId: 1,
+      animeTitle: 'Frieren',
+      episodeNumber: 12,
+      roomTitle: 'Frieren Ep 12 Watchalong',
+      hostHandle: 'alice',
+      memberCount: 4,
+      isPlaying: true,
+      currentTimestampSeconds: 125,
+      createdAt: DateTime(2026, 12, 13, 18, 0),
+      messages: [
+        WatchPartyChatMessageModel(
+          id: 'm1',
+          userHandle: 'alice',
+          timestampSeconds: 120,
+          message: 'First message',
+          createdAt: DateTime(2026, 12, 13, 18, 1),
+        ),
+        WatchPartyChatMessageModel(
+          id: 'm2',
+          userHandle: 'alice',
+          timestampSeconds: 124,
+          message: 'Second grouped message',
+          createdAt: DateTime(2026, 12, 13, 18, 2),
+        ),
+        WatchPartyChatMessageModel(
+          id: 'm3',
+          userHandle: 'bob',
+          timestampSeconds: 125,
+          message: 'Hey everyone!',
+          createdAt: DateTime(2026, 12, 13, 18, 3),
+        ),
+      ],
+    );
+
+    Widget buildApp() {
+      return ProviderScope(
+        overrides: [
+          currentUserProvider.overrideWith(
+            (ref) => const UserModel(id: 10, email: 'alice@example.com', username: 'alice'),
+          ),
+          watchPartyRoomsProvider.overrideWith((ref) async => [room]),
+          watchPartyRoomDetailProvider('wp1').overrideWith(
+            (ref) => _FakeWatchPartyRoomNotifier(room),
+          ),
+        ],
+        child: MaterialApp(
+          theme: AppTheme.darkTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: const WatchPartyScreen(initialRoomId: 'wp1'),
+        ),
+      );
+    }
+
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    await tester.pumpWidget(buildApp());
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('SYNCED LIVE COMPANION'), findsOneWidget);
+    expect(find.text('Live Chat (3)'), findsOneWidget);
+    // Consecutive alice messages collapse the sender header to a single 'You'.
+    expect(find.text('You'), findsOneWidget);
+    expect(find.text('@bob'), findsOneWidget);
+    expect(find.text('First message'), findsOneWidget);
+    expect(find.text('Second grouped message'), findsOneWidget);
+    expect(find.text('Hey everyone!'), findsOneWidget);
+
+    // Desktop split puts chat side-by-side to the right of the player.
+    expect(
+      tester.getTopLeft(find.text('Live Chat (3)')).dx,
+      greaterThan(tester.getTopLeft(find.text('SYNCED LIVE COMPANION')).dx),
+    );
+
+    // Verify narrow mobile layout stacks cleanly without overflow.
+    await tester.binding.setSurfaceSize(const Size(375, 812));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Live Chat (3)'), findsOneWidget);
+
+    // Dispose WatchPartyScreen before teardown so periodic timers cancel cleanly.
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump();
+  });
+}
+
+class _FakeWatchPartyRoomNotifier extends WatchPartyRoomNotifier {
+  _FakeWatchPartyRoomNotifier(WatchPartyRoomModel room) : super(Dio(), room.id) {
+    state = AsyncValue.data(room);
+  }
+
+  @override
+  Future<void> fetchRoom() async {}
 }

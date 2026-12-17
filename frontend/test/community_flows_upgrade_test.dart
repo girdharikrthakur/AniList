@@ -2,15 +2,13 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 import 'package:dio/dio.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
-import 'package:anitrack/features/admin/models/admin_models.dart';
-import 'package:anitrack/features/admin/providers/admin_provider.dart';
-import 'package:anitrack/features/admin/widgets/admin_tournaments_panel.dart';
 import 'package:anitrack/features/anime_detail/screens/anime_compare_screen.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
@@ -223,6 +221,8 @@ void main() {
     expect(find.text('Your Tier List Board is Empty'), findsOneWidget);
     expect(find.text('Load Suggestions'), findsOneWidget);
     expect(find.text('Add Anime'), findsOneWidget);
+    expect(find.text('Saved'), findsOneWidget);
+    expect(find.text('Export'), findsOneWidget);
     expect(find.text('Save'), findsOneWidget);
 
     // Optional suggestions still work on demand
@@ -230,15 +230,313 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Unranked Tray (2) · Ranked (0)'), findsOneWidget);
 
-    // Open Saved & Community Tier Lists sheet and load saved list
-    await tester.tap(find.byTooltip('Saved & Community Tier Lists'));
+    // Let transient toast dismiss before tapping top AppBar action
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+
+    // Open Saved & Community Tier Lists sheet, view saved list, inspect export options, then load
+    await tester.tap(find.text('Saved'));
     await tester.pumpAndSettle();
     expect(find.text('My Winter Favorites'), findsOneWidget);
 
-    await tester.tap(find.text('Load'));
+    await tester.tap(find.byKey(const ValueKey('saved_tier_view_tl_saved_1')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('viewer_export_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('viewer_load_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('viewer_export_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('tier_export_png_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tier_export_json_btn')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tier_export_text_btn')), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('tier_export_text_btn')));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const ValueKey('viewer_load_btn')));
     await tester.pumpAndSettle();
     expect(find.text('My Winter Favorites'), findsWidgets);
     expect(find.text('Unranked Tray (1) · Ranked (1)'), findsOneWidget);
+  });
+
+  testWidgets(
+      'TierListStudioScreen supports drag-and-drop from tray to tiers, between tiers, and back to tray',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await tester.pumpWidget(
+      wrapWithApp(
+        const TierListStudioScreen(),
+        overrides: [
+          isAuthenticatedProvider.overrideWithValue(true),
+          currentUserProvider.overrideWithValue(
+            const UserModel(id: 7, email: 't@test.local', username: 'tester', role: 'user'),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Load suggestions (id 101 and id 102) into the unranked tray
+    await tester.tap(find.text('Load Suggestions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unranked Tray (2) · Ranked (0)'), findsOneWidget);
+
+    Future<void> dragTileTo(Finder source, Finder target) async {
+      final start = tester.getCenter(source);
+      final end = tester.getCenter(target);
+      final gesture = await tester.startGesture(start);
+      await tester.pump(const Duration(milliseconds: 40));
+      await gesture.moveTo(Offset.lerp(start, end, 0.5)!);
+      await tester.pump(const Duration(milliseconds: 40));
+      await gesture.moveTo(end);
+      await tester.pump(const Duration(milliseconds: 40));
+      await gesture.up();
+      await tester.pumpAndSettle();
+    }
+
+    // Drag unranked cover 101 into Tier S
+    await dragTileTo(
+      find.byKey(const ValueKey('unranked_tile_101')),
+      find.byKey(const ValueKey('tier_drop_S')),
+    );
+    expect(find.byKey(const ValueKey('tier_tile_S_101')), findsOneWidget);
+    expect(find.byKey(const ValueKey('unranked_tile_101')), findsNothing);
+    expect(find.text('Unranked Tray (1) · Ranked (1)'), findsOneWidget);
+
+    // Drag unranked cover 102 into Tier S
+    await dragTileTo(
+      find.byKey(const ValueKey('unranked_tile_102')),
+      find.byKey(const ValueKey('tier_drop_S')),
+    );
+    expect(find.byKey(const ValueKey('tier_tile_S_102')), findsOneWidget);
+    expect(find.text('Unranked Tray (0) · Ranked (2)'), findsOneWidget);
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('tier_tile_S_101'))).dx,
+      lessThan(tester.getTopLeft(find.byKey(const ValueKey('tier_tile_S_102'))).dx),
+    );
+
+    // Reorder within Tier S: drag 102 onto the left edge of 101
+    final targetLeftEdge =
+        tester.getTopLeft(find.byKey(const ValueKey('tier_tile_S_101'))) +
+            const Offset(4, 30);
+    final reorderStart =
+        tester.getCenter(find.byKey(const ValueKey('tier_tile_S_102')));
+    final reorderGesture = await tester.startGesture(reorderStart);
+    await tester.pump(const Duration(milliseconds: 40));
+    await reorderGesture.moveTo(targetLeftEdge);
+    await tester.pump(const Duration(milliseconds: 40));
+    await reorderGesture.up();
+    await tester.pumpAndSettle();
+    expect(
+      tester.getTopLeft(find.byKey(const ValueKey('tier_tile_S_102'))).dx,
+      lessThan(tester.getTopLeft(find.byKey(const ValueKey('tier_tile_S_101'))).dx),
+    );
+
+    // Drag cover 101 from Tier S down to Tier A
+    await dragTileTo(
+      find.byKey(const ValueKey('tier_tile_S_101')),
+      find.byKey(const ValueKey('tier_drop_A')),
+    );
+    expect(find.byKey(const ValueKey('tier_tile_S_101')), findsNothing);
+    expect(find.byKey(const ValueKey('tier_tile_A_101')), findsOneWidget);
+    expect(find.text('Unranked Tray (0) · Ranked (2)'), findsOneWidget);
+
+    // Drag cover 101 from Tier A back to Unranked Tray
+    await dragTileTo(
+      find.byKey(const ValueKey('tier_tile_A_101')),
+      find.byKey(const ValueKey('unranked_tray_drop_target')),
+    );
+    expect(find.byKey(const ValueKey('tier_tile_A_101')), findsNothing);
+    expect(find.byKey(const ValueKey('unranked_tile_101')), findsOneWidget);
+    expect(find.text('Unranked Tray (1) · Ranked (1)'), findsOneWidget);
+  });
+
+  testWidgets(
+      'TierListStudioScreen defaults unranked cards to half-size S with 3 size options and scrolls only tray',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+
+    final manyTrending = List.generate(
+      36,
+      (i) => AnimeModel(
+        id: 200 + i,
+        anilistId: 200 + i,
+        titleRomaji: 'Anime Candidate $i',
+        titleEnglish: 'Anime Candidate $i',
+        format: 'TV',
+        avgScore: 8.2,
+        popularity: 100000 - i * 100,
+      ),
+    );
+    final richBundle = DiscoverBundleData(
+      featured: const [],
+      trending: manyTrending,
+      seasonal: const [],
+      action: const [],
+      romance: const [],
+      sliceOfLife: const [],
+      psychological: const [],
+      sciFi: const [],
+      topRated: const [],
+    );
+
+    await tester.pumpWidget(
+      wrapWithApp(
+        const TierListStudioScreen(),
+        overrides: [
+          discoverBundleProvider.overrideWith((ref) async => richBundle),
+          isAuthenticatedProvider.overrideWithValue(true),
+          currentUserProvider.overrideWithValue(
+            const UserModel(id: 7, email: 't@test.local', username: 'tester', role: 'user'),
+          ),
+        ],
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Load Suggestions'));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('tray_card_size_selector')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tray_size_small')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tray_size_medium')), findsOneWidget);
+    expect(find.byKey(const ValueKey('tray_size_large')), findsOneWidget);
+
+    final firstTile = find.byKey(const ValueKey('unranked_tile_200'));
+    final smallWidth = tester.getSize(firstTile).width;
+
+    await tester.tap(find.byKey(const ValueKey('tray_size_medium')));
+    await tester.pumpAndSettle();
+    final mediumWidth = tester.getSize(firstTile).width;
+
+    await tester.tap(find.byKey(const ValueKey('tray_size_large')));
+    await tester.pumpAndSettle();
+    final largeWidth = tester.getSize(firstTile).width;
+
+    expect(smallWidth, lessThan(mediumWidth));
+    expect(mediumWidth, lessThan(largeWidth));
+    expect(smallWidth, lessThanOrEqualTo(largeWidth * 0.55));
+
+    // Scrolling inside the unranked tray moves cards without scrolling Tier S–D board
+    final tierS = find.byKey(const ValueKey('tier_drop_S'));
+    final tierSBeforeDy = tester.getTopLeft(tierS).dy;
+    final tileBeforeDy = tester.getTopLeft(firstTile).dy;
+
+    final trayCenter = tester.getCenter(find.byKey(const ValueKey('unranked_tray_drop_target')));
+    final pointer = TestPointer(1, PointerDeviceKind.mouse);
+    await tester.sendEventToBinding(pointer.hover(trayCenter));
+    await tester.sendEventToBinding(pointer.scroll(const Offset(0, 240)));
+    await tester.pumpAndSettle();
+
+    final tierSAfterDy = tester.getTopLeft(tierS).dy;
+    final tileAfterDy = tester.getTopLeft(firstTile).dy;
+
+    expect(tierSAfterDy, equals(tierSBeforeDy));
+    expect(tileAfterDy, lessThan(tileBeforeDy));
+  });
+
+  testWidgets(
+      'TierListStudioScreen opens saved list and viewer as desktop Dialogs and loads without popping shell navigator',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final savedLists = [
+      CommunityTierListModel(
+        id: 'tl_saved_shell',
+        title: 'Shell Safe Tier List',
+        userHandle: 'tester',
+        visibility: 'private',
+        createdAt: DateTime(2026, 12, 1),
+        rows: [
+          const CommunityTierRowData(
+            tier: 'S',
+            animeIds: [1],
+            animes: [
+              AnimeModel(id: 1, titleRomaji: 'Frieren', format: 'TV', avgScore: 92),
+            ],
+          ),
+        ],
+      ),
+    ];
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          isAuthenticatedProvider.overrideWithValue(true),
+          currentUserProvider.overrideWithValue(
+            const UserModel(
+              id: 1,
+              email: 'tester@example.com',
+              username: 'tester',
+              role: 'member',
+              isActive: true,
+              isVerified: true,
+            ),
+          ),
+          myTierListsProvider.overrideWith((ref) async => savedLists),
+          communityTierListsProvider.overrideWith((ref) async => savedLists),
+          discoverBundleProvider.overrideWith(
+            (ref) async => DiscoverBundleData(
+              featured: const [],
+              trending: const [
+                AnimeModel(id: 1, titleRomaji: 'Frieren'),
+                AnimeModel(id: 2, titleRomaji: 'Dandadan'),
+              ],
+              seasonal: const [],
+              action: const [],
+              romance: const [],
+              sliceOfLife: const [],
+              psychological: const [],
+              sciFi: const [],
+              topRated: const [],
+            ),
+          ),
+        ],
+        child: MaterialApp(
+          home: Navigator(
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+              builder: (_) => const TierListStudioScreen(),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // 1. Open Saved & Community Tier Lists on desktop -> opens inside Dialog
+    await tester.tap(find.text('Saved'));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsOneWidget);
+    expect(find.text('Shell Safe Tier List'), findsOneWidget);
+
+    // 2. Tap direct Load -> closes only the Dialog, keeps shell & TierListStudioScreen alive
+    await tester.tap(find.byKey(const ValueKey('saved_tier_load_tl_saved_shell')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.byType(TierListStudioScreen), findsOneWidget);
+    expect(find.text('Shell Safe Tier List'), findsWidgets);
+
+    // 3. Wait for confirmation toast to dismiss, re-open Saved -> open Viewer Dialog -> Load into Editor
+    await tester.pump(const Duration(seconds: 4));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Saved'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('saved_tier_view_tl_saved_shell')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNWidgets(2));
+
+    await tester.tap(find.byKey(const ValueKey('viewer_load_btn')));
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    expect(find.byType(TierListStudioScreen), findsOneWidget);
   });
 
   testWidgets(
@@ -310,58 +608,6 @@ void main() {
 
     expect(find.text('Lobby'), findsOneWidget);
     expect(find.text('SYNCED LIVE COMPANION'), findsOneWidget);
-  });
-
-  testWidgets(
-      'AdminTournamentsPanel lists tournaments and opens Create Tournament Bracket dialog',
-      (tester) async {
-    tester.view.physicalSize = const Size(1280, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-
-    const adminUser = UserModel(
-      id: 1,
-      email: 'admin@anitrack.local',
-      username: 'admin_root',
-      role: 'admin',
-    );
-    const sampleTournament = AdminTournamentModel(
-      id: 't_1',
-      title: 'Fall 2026 Bracket',
-      season: 'FALL',
-      year: 2026,
-      status: 'active',
-      totalVotes: 14,
-      competitors: [
-        AdminTournamentCompetitorModel(animeId: 101, title: 'Frieren', seed: 1, votes: 9),
-        AdminTournamentCompetitorModel(animeId: 102, title: 'Vinland Saga', seed: 2, votes: 5),
-      ],
-    );
-
-    await tester.pumpWidget(
-      wrapWithApp(
-        const Scaffold(
-          body: AdminTournamentsPanel(currentUser: adminUser),
-        ),
-        overrides: [
-          adminTournamentsProvider.overrideWith((ref) async => const [sampleTournament]),
-        ],
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Seasonal & Community Tournaments'), findsOneWidget);
-    expect(find.text('Fall 2026 Bracket'), findsOneWidget);
-    expect(find.text('New Tournament'), findsOneWidget);
-
-    await tester.tap(find.text('New Tournament'));
-    await tester.pumpAndSettle();
-
-    expect(find.text('Create Tournament Bracket'), findsOneWidget);
-    expect(find.text('Create Tournament'), findsOneWidget);
-
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
   });
 
   testWidgets(

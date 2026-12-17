@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import { useThemeCustomizer } from '../context/ThemeCustomizerContext';
 import {
   ACCENT_PALETTES,
@@ -32,6 +33,7 @@ import {
 } from './MinimalistIcons';
 import { CustomSelect } from './CustomDropdown';
 import { AppButton } from './ui';
+import { copyTextToClipboard } from '../lib/clipboard';
 
 interface ThemeCustomizerModalProps {
   open: boolean;
@@ -58,17 +60,23 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
   const [activeTab, setActiveTab] = useState<TabKey>('appearance');
   const [importJsonInput, setImportJsonInput] = useState('');
   const [showImportBox, setShowImportBox] = useState(false);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+
+  useDialogAccessibility({
+    isOpen: open,
+    onClose,
+    containerRef: drawerRef,
+  });
 
   if (!open) return null;
 
   const handleCopyJson = async () => {
     const jsonStr = exportThemeJson();
-    try {
-      await navigator.clipboard.writeText(jsonStr);
-      onToast('Workspace theme JSON copied to clipboard', 'ok');
-    } catch {
-      onToast('Clipboard access unavailable — copy JSON manually', 'err');
-    }
+    await copyTextToClipboard(jsonStr, {
+      onSuccess: () => onToast('Workspace theme JSON copied to clipboard', 'ok'),
+      onError: () => onToast('Clipboard access unavailable — copy JSON manually', 'err'),
+    });
   };
 
   const handleApplyImportedJson = () => {
@@ -86,11 +94,17 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
   return (
     <div
       className="fixed inset-0 z-[120] flex justify-end animate-fade-in-backdrop bg-black/60 backdrop-blur-xs"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
+        ref={drawerRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
         className="glass-surface-overlay relative w-full max-w-md sm:max-w-lg h-full border-l border-slate-200 dark:border-white/10 flex flex-col overflow-hidden animate-drawer-slide"
-        onClick={(e) => e.stopPropagation()}
       >
         {/* Drawer Header */}
         <div className="p-4 sm:p-5 border-b border-slate-200/80 dark:border-white/10 flex items-center justify-between shrink-0">
@@ -99,7 +113,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
               <IconPalette size={18} />
             </div>
             <div>
-              <h2 className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
+              <h2 id={titleId} className="text-base font-bold tracking-tight text-slate-900 dark:text-white">
                 Workspace &amp; Theme Studio
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400">
@@ -352,6 +366,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                   <div className="flex items-center gap-2">
                     <input
                       type="color"
+                      aria-label="Pick custom corporate hex color"
                       value={config.customHexAccent || '#ea580c'}
                       onChange={(e) =>
                         updateConfig({ accent: 'custom', customHexAccent: e.target.value })
@@ -361,6 +376,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                     />
                     <input
                       type="text"
+                      aria-label="Custom corporate hex color value"
                       value={config.customHexAccent}
                       onChange={(e) =>
                         updateConfig({ accent: 'custom', customHexAccent: e.target.value })
@@ -385,6 +401,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                 </div>
                 <input
                   type="checkbox"
+                  aria-label="High Contrast Mode (WCAG AAA)"
                   checked={config.highContrast}
                   onChange={(e) => updateConfig({ highContrast: e.target.checked })}
                   className="h-4 w-4 rounded accent-orange-600 cursor-pointer"
@@ -604,6 +621,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                 </div>
                 <input
                   type="checkbox"
+                  aria-label="Tabular Numerals"
                   checked={config.enableTabularNums}
                   onChange={(e) => updateConfig({ enableTabularNums: e.target.checked })}
                   className="h-4 w-4 rounded accent-orange-600 cursor-pointer"
@@ -624,6 +642,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                   </div>
                   <input
                     type="checkbox"
+                    aria-label="Frosted Glassmorphism (Backdrop Blur)"
                     checked={config.enableBackdropBlur}
                     onChange={(e) => updateConfig({ enableBackdropBlur: e.target.checked })}
                     className="h-4 w-4 rounded accent-orange-600 cursor-pointer"
@@ -684,6 +703,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                 </div>
                 <input
                   type="checkbox"
+                  aria-label="Instant Mode (Reduced Motion)"
                   checked={config.enableReducedMotion}
                   onChange={(e) => updateConfig({ enableReducedMotion: e.target.checked })}
                   className="h-4 w-4 rounded accent-orange-600 cursor-pointer"
@@ -756,6 +776,7 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
                   <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-white/10">
                     <textarea
                       rows={3}
+                      aria-label="Import theme configuration JSON"
                       value={importJsonInput}
                       onChange={(e) => setImportJsonInput(e.target.value)}
                       placeholder='Paste theme configuration JSON here (e.g. {"mode":"dark","accent":"indigo",...})'
@@ -811,9 +832,9 @@ export const ThemeCustomizerModal: React.FC<ThemeCustomizerModalProps> = ({
 
           <AppButton
             type="button"
+            variant="primary"
             size="md"
             onClick={onClose}
-            style={{ backgroundColor: 'var(--brand-primary)' }}
           >
             Done
           </AppButton>

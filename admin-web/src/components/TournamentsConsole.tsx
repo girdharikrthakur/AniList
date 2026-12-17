@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { adminApi } from '../lib/api';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
+import { adminApi, resolveMediaUrl } from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
 import type { AdminTournamentItem } from '../types/admin';
 import {
@@ -58,17 +59,17 @@ export const TournamentsConsole: React.FC<TournamentsConsoleProps> = ({ onToast,
   const [status, setStatus] = useState<'active' | 'draft' | 'completed'>('active');
   const [competitors, setCompetitors] = useState<CompetitorDraft[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  const titleInputId = useId();
+  const yearInputId = useId();
+  const compSearchInputId = useId();
 
-  useEffect(() => {
-    if (!editorOpen) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setEditorOpen(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [editorOpen]);
+  useDialogAccessibility({
+    isOpen: editorOpen,
+    onClose: () => setEditorOpen(false),
+    containerRef: dialogRef,
+  });
 
   const {
     data: tournaments = [],
@@ -397,7 +398,7 @@ export const TournamentsConsole: React.FC<TournamentsConsoleProps> = ({ onToast,
                       >
                         {c.cover_image ? (
                           <img
-                            src={c.cover_image}
+                            src={resolveMediaUrl(c.cover_image)}
                             alt={c.title}
                             className="h-14 w-10 rounded-lg object-cover shrink-0 border border-slate-200/60 dark:border-white/10"
                           />
@@ -443,8 +444,13 @@ export const TournamentsConsole: React.FC<TournamentsConsoleProps> = ({ onToast,
       {editorOpen &&
         createPortal(
           <div
+            ref={dialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            tabIndex={-1}
             className="fixed inset-0 z-[200] flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto"
-            onClick={(e) => {
+            onMouseDown={(e) => {
               if (e.target === e.currentTarget) setEditorOpen(false);
             }}
           >
@@ -454,7 +460,7 @@ export const TournamentsConsole: React.FC<TournamentsConsoleProps> = ({ onToast,
                   <div className="h-8 w-8 rounded-lg bg-orange-500/12 text-orange-600 dark:text-orange-400 flex items-center justify-center">
                     <IconTrophyCup className="h-4 w-4" />
                   </div>
-                  <h4 className="font-bold text-sm text-slate-900 dark:text-white">
+                  <h4 id={titleId} className="font-bold text-sm text-slate-900 dark:text-white">
                     {editingItem ? 'Edit Tournament Bracket' : 'Create Tournament Bracket'}
                   </h4>
                 </div>
@@ -470,10 +476,11 @@ export const TournamentsConsole: React.FC<TournamentsConsoleProps> = ({ onToast,
 
               <div className="p-5 space-y-4 text-xs max-h-[75vh] overflow-y-auto">
                 <div>
-                  <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                  <label htmlFor={titleInputId} className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                     Tournament Title
                   </label>
                   <input
+                    id={titleInputId}
                     value={title}
                     onChange={(e) => setTitle(e.target.value)}
                     placeholder="e.g. 2026 Fall Anime Championship"
@@ -496,10 +503,11 @@ export const TournamentsConsole: React.FC<TournamentsConsoleProps> = ({ onToast,
                     />
                   </div>
                   <div>
-                    <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                    <label htmlFor={yearInputId} className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                       Year
                     </label>
                     <input
+                      id={yearInputId}
                       type="number"
                       min={1980}
                       max={2035}
@@ -524,12 +532,13 @@ export const TournamentsConsole: React.FC<TournamentsConsoleProps> = ({ onToast,
                 </div>
 
                 <div>
-                  <label className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
+                  <label htmlFor={compSearchInputId} className="block font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
                     Add Competitors ({competitors.length}/8 — requires 2, 4, or 8)
                   </label>
                   <div className="relative">
                     <IconSearchMinimal className="absolute left-3 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                     <input
+                      id={compSearchInputId}
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
                       placeholder="Search anime to add to bracket..."

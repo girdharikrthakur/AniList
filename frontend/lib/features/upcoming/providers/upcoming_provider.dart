@@ -3,8 +3,71 @@ import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/features/upcoming/models/upcoming_bundle_model.dart';
+import 'package:anitrack/shared/models/anime_model.dart';
 
 enum UpcomingSortMode { anticipated, earliestWindow, titleAz }
+
+/// Chronological release horizon filter options for browsing upcoming releases.
+enum UpcomingReleaseWindow { all, nextSeason, thisYear, nextYear, later, tba }
+
+/// Pure date-relative helpers for grouping upcoming anime into release windows.
+class UpcomingReleaseWindowHelper {
+  const UpcomingReleaseWindowHelper._();
+
+  /// Returns the immediate next seasonal broadcast window relative to [now].
+  static ({String season, int year, String label}) nextSeasonInfo({
+    DateTime? now,
+  }) {
+    final dt = now ?? DateTime.now();
+    return switch (dt.month) {
+      <= 3 => (season: 'SPRING', year: dt.year, label: 'Spring ${dt.year}'),
+      <= 6 => (season: 'SUMMER', year: dt.year, label: 'Summer ${dt.year}'),
+      <= 9 => (season: 'FALL', year: dt.year, label: 'Fall ${dt.year}'),
+      _ => (
+          season: 'WINTER',
+          year: dt.year + 1,
+          label: 'Winter ${dt.year + 1}',
+        ),
+    };
+  }
+
+  /// Evaluates whether [anime] falls inside the specified [window].
+  static bool matchesWindow(
+    AnimeModel anime,
+    UpcomingReleaseWindow window, {
+    DateTime? now,
+  }) {
+    final dt = now ?? DateTime.now();
+    final next = nextSeasonInfo(now: dt);
+    return switch (window) {
+      UpcomingReleaseWindow.all => true,
+      UpcomingReleaseWindow.nextSeason =>
+        anime.seasonYear == next.year &&
+            (anime.season?.trim().toUpperCase() == next.season),
+      UpcomingReleaseWindow.thisYear => anime.seasonYear == dt.year,
+      UpcomingReleaseWindow.nextYear => anime.seasonYear == dt.year + 1,
+      UpcomingReleaseWindow.later =>
+        anime.seasonYear != null && anime.seasonYear! >= dt.year + 2,
+      UpcomingReleaseWindow.tba => anime.seasonYear == null,
+    };
+  }
+
+  /// Human-readable label for a release [window] pill.
+  static String labelForWindow(
+    UpcomingReleaseWindow window, {
+    DateTime? now,
+  }) {
+    final dt = now ?? DateTime.now();
+    return switch (window) {
+      UpcomingReleaseWindow.all => 'All Windows',
+      UpcomingReleaseWindow.nextSeason => nextSeasonInfo(now: dt).label,
+      UpcomingReleaseWindow.thisYear => '${dt.year}',
+      UpcomingReleaseWindow.nextYear => '${dt.year + 1}',
+      UpcomingReleaseWindow.later => '${dt.year + 2}+',
+      UpcomingReleaseWindow.tba => 'TBA',
+    };
+  }
+}
 
 final _upcomingForceRefreshFlagProvider = StateProvider<bool>((ref) => false);
 
@@ -54,8 +117,16 @@ Future<UpcomingBundleModel> forceRefreshUpcomingBundle(WidgetRef ref) async {
   return ref.read(upcomingBundleProvider.future);
 }
 
-final selectedUpcomingFilterProvider = StateProvider<String>((ref) => 'All');
-final upcomingSearchQueryProvider = StateProvider<String>((ref) => '');
-final upcomingSortModeProvider = StateProvider<UpcomingSortMode>(
+final selectedUpcomingFilterProvider =
+    StateProvider.autoDispose<String>((ref) => 'All');
+final selectedUpcomingWindowProvider =
+    StateProvider.autoDispose<UpcomingReleaseWindow>(
+  (ref) => UpcomingReleaseWindow.all,
+);
+final upcomingSearchQueryProvider =
+    StateProvider.autoDispose<String>((ref) => '');
+final upcomingSortModeProvider = StateProvider.autoDispose<UpcomingSortMode>(
   (ref) => UpcomingSortMode.anticipated,
 );
+final upcomingGridModeActiveProvider =
+    StateProvider.autoDispose<bool>((ref) => false);

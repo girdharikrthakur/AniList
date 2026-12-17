@@ -5,6 +5,8 @@ import time
 from typing import Dict, Optional
 import httpx
 
+from app.core.network import build_ssl_context
+
 logger = logging.getLogger("anitrack.http_pool")
 
 _HTTP2_AVAILABLE = importlib.util.find_spec("h2") is not None
@@ -27,6 +29,9 @@ class CircuitBreaker:
         self._failures = 0
         self._consecutive_opens = 0
         self._opened_until = 0.0
+        self._opened_at = 0.0
+        self._opened_by_429 = False
+        self._last_interactive_probe_at = 0.0
 
     @property
     def state(self) -> str:
@@ -42,10 +47,28 @@ class CircuitBreaker:
             return False
         return time.monotonic() < self._opened_until
 
+    def should_block(self, *, is_interactive: bool = False) -> bool:
+        """Return whether requests should fast-fail, allowing periodic interactive recovery probes."""
+        now = time.monotonic()
+        if self._opened_until <= 0.0 or now >= self._opened_until:
+            return False
+        if (
+            is_interactive
+            and not self._opened_by_429
+            and (now - self._opened_at) >= 12.0
+            and (now - self._last_interactive_probe_at) >= 12.0
+        ):
+            self._last_interactive_probe_at = now
+            return False
+        return True
+
     def record_success(self) -> None:
         self._failures = 0
         self._consecutive_opens = 0
         self._opened_until = 0.0
+        self._opened_at = 0.0
+        self._opened_by_429 = False
+        self._last_interactive_probe_at = 0.0
 
     def record_failure(self, status_code: Optional[int] = None, cooldown_s: Optional[float] = None) -> None:
         if status_code in (400, 404):
@@ -57,6 +80,7 @@ class CircuitBreaker:
             # Already open: do not escalate consecutive_opens from concurrent in-flight failures
             if status_code == 429 and cooldown_s is not None and cooldown_s > 0:
                 self._opened_until = max(self._opened_until, now + cooldown_s)
+                self._opened_by_429 = True
             return
 
         import random
@@ -69,6 +93,8 @@ class CircuitBreaker:
             # Immediate cooldown on upstream rate limits
             self._failures = self.failure_threshold
             self._consecutive_opens += 1
+            self._opened_at = now
+            self._opened_by_429 = True
             self._opened_until = now + timeout
             logger.warning("Upstream %s hit 429; circuit open for %.1fs (cycle %d).", self.name, timeout, self._consecutive_opens)
             return
@@ -76,6 +102,8 @@ class CircuitBreaker:
             self._failures += 1
             if self._failures >= self.failure_threshold:
                 self._consecutive_opens += 1
+                self._opened_at = now
+                self._opened_by_429 = False
                 self._opened_until = now + timeout
                 logger.warning(
                     "Upstream %s tripped circuit breaker after %d failures (cooldown %.1fs, cycle %d).",
@@ -116,6 +144,7 @@ class HttpPoolManager:
             timeout=httpx.Timeout(timeout),
             headers=headers,
             follow_redirects=follow_redirects,
+            verify=build_ssl_context(),
             http2=_HTTP2_AVAILABLE,
             limits=httpx.Limits(
                 max_connections=max_connections,

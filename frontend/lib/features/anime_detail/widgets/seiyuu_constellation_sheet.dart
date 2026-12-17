@@ -4,9 +4,11 @@ import 'package:go_router/go_router.dart';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/services/media_cache_manager.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/anime_detail/providers/seiyuu_constellation_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 
 class SeiyuuConstellationSheet extends ConsumerWidget {
@@ -41,7 +43,7 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
         return Container(
           decoration: BoxDecoration(
             color: colorScheme.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: AniSurfaceStyle.sheetBorderRadiusOf(context),
           ),
           child: Column(
             children: [
@@ -69,7 +71,10 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                         gradient: const LinearGradient(
                           colors: [Color(0xFF8B5CF6), Color(0xFFEC4899)],
                         ),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                          context,
+                          compact: true,
+                        ),
                       ),
                       child: const Icon(Symbols.hub, color: Colors.white, size: 20),
                     ),
@@ -95,6 +100,7 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                     ),
                     IconButton(
                       icon: const Icon(Symbols.close),
+                      tooltip: 'Close',
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                   ],
@@ -129,7 +135,7 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                           padding: const EdgeInsets.all(16),
                           decoration: BoxDecoration(
                             color: colorScheme.surfaceContainerLow,
-                            borderRadius: BorderRadius.circular(16),
+                            borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
                             border: Border.all(
                               color: colorScheme.outlineVariant.withValues(alpha: 0.4),
                             ),
@@ -143,7 +149,10 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                                   CircleAvatar(
                                     radius: 24,
                                     backgroundImage: node.voiceActorImage != null
-                                        ? CachedNetworkImageProvider(node.voiceActorImage!)
+                                        ? CachedNetworkImageProvider(
+                                            node.voiceActorImage!,
+                                            cacheManager: AniMediaCacheManager.instance.cacheManager,
+                                          )
                                         : null,
                                     child: node.voiceActorImage == null
                                         ? const Icon(Symbols.person, size: 24)
@@ -188,7 +197,7 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
                                               decoration: BoxDecoration(
                                                 color: colorScheme.primaryContainer,
-                                                borderRadius: BorderRadius.circular(4),
+                                                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                               ),
                                               child: Text(
                                                 node.currentCharacterName,
@@ -234,7 +243,10 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                                   itemBuilder: (context, rIdx) {
                                     final role = node.iconicRoles[rIdx];
                                     return InkWell(
-                                      borderRadius: BorderRadius.circular(10),
+                                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                          context,
+                          compact: true,
+                        ),
                                       onTap: () {
                                         Navigator.of(context).pop();
                                         context.push(AppRoutes.animeDetailRoute(role.animeId));
@@ -242,18 +254,20 @@ class SeiyuuConstellationSheet extends ConsumerWidget {
                                       child: Container(
                                         width: 170,
                                         padding: const EdgeInsets.all(8),
-                                        decoration: AppSurfaces.panelDecoration(context, radius: 10),
+                                        decoration: AppSurfaces.panelDecoration(context),
                                         child: Row(
                                           children: [
                                             ClipRRect(
-                                              borderRadius: BorderRadius.circular(6),
+                                              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                                               child: SizedBox(
                                                 width: 44,
                                                 height: 64,
-                                                child: CachedNetworkImage(
+                                                child: AniNetworkImage(
                                                   imageUrl: role.characterImage ?? role.animeCover ?? '',
+                                                  memCacheWidth: 140,
                                                   fit: BoxFit.cover,
-                                                  errorWidget: (_, _, _) => Container(color: colorScheme.surface),
+                                                  showRetryOnError: false,
+                                                  errorWidget: Container(color: colorScheme.surface),
                                                 ),
                                               ),
                                             ),

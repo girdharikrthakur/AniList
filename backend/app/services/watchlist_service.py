@@ -1,10 +1,12 @@
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from fastapi import HTTPException, status
-from sqlalchemy import desc, func, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.time_utils import ensure_utc, utc_now
+from app.db.query_utils import escape_like
 from app.models.anime import Anime, AnimeGenre
 from app.models.watchlist import Watchlist, WatchlistHistory
 from app.schemas.watchlist import (
@@ -203,14 +205,19 @@ class WatchlistService:
             ):
                 normalized_status = "COMPLETED"
 
-        started_at = datetime.utcnow() if normalized_status in ("WATCHING", "REWATCHING") else None
-        completed_at = datetime.utcnow() if normalized_status == "COMPLETED" else None
+        started_at = ensure_utc(data.started_at) or (
+            utc_now() if normalized_status in ("WATCHING", "REWATCHING") else None
+        )
+        completed_at = ensure_utc(data.completed_at) or (
+            utc_now() if normalized_status == "COMPLETED" else None
+        )
 
         entry = Watchlist(
             user_id=user_id,
             anime_id=resolved_anime_id,
             status=normalized_status,
             progress=progress,
+            total_rewatches=data.total_rewatches,
             score=data.score,
             notes=data.notes,
             is_private=data.is_private,
@@ -295,13 +302,13 @@ class WatchlistService:
             db.add(history)
             entry.status = explicit_status
             if entry.status in ("WATCHING", "REWATCHING") and not entry.started_at:
-                entry.started_at = datetime.utcnow()
+                entry.started_at = utc_now()
             if entry.status == "REWATCHING" and entry.completed_at is not None:
                 # Clear previous completion timestamp during active rewatch until final episode completes again
                 pass
             if entry.status == "COMPLETED":
                 if not entry.completed_at or was_rewatching:
-                    entry.completed_at = datetime.utcnow()
+                    entry.completed_at = utc_now()
                 if was_rewatching and data.total_rewatches is None:
                     entry.total_rewatches = (entry.total_rewatches or 0) + 1
                 if max_progress is not None and entry.progress < max_progress:
@@ -325,7 +332,7 @@ class WatchlistService:
                 if entry.status == "PLAN_TO_WATCH" and entry.progress > 0:
                     entry.status = "WATCHING"
                     if not entry.started_at:
-                        entry.started_at = datetime.utcnow()
+                        entry.started_at = utc_now()
 
             # If progress reaches all total episodes, auto-set to COMPLETED
             # (unless caller explicitly put this entry into REWATCHING on this same request)
@@ -339,7 +346,7 @@ class WatchlistService:
                     entry.total_rewatches = (entry.total_rewatches or 0) + 1
                 entry.status = "COMPLETED"
                 if not entry.completed_at or was_rewatching:
-                    entry.completed_at = datetime.utcnow()
+                    entry.completed_at = utc_now()
 
         if data.score is not None and data.score != entry.score:
             db.add(
@@ -357,8 +364,16 @@ class WatchlistService:
             entry.is_private = data.is_private
         if data.total_rewatches is not None:
             entry.total_rewatches = data.total_rewatches
+        if data.clear_started_at:
+            entry.started_at = None
+        elif data.started_at is not None:
+            entry.started_at = ensure_utc(data.started_at)
+        if data.clear_completed_at:
+            entry.completed_at = None
+        elif data.completed_at is not None:
+            entry.completed_at = ensure_utc(data.completed_at)
 
-        entry.updated_at = datetime.utcnow()
+        entry.updated_at = utc_now()
         if entry.sync_status == "SYNCED":
             entry.sync_status = "PENDING_PUSH"
         try:
@@ -414,40 +429,66 @@ class WatchlistService:
 
     @staticmethod
     async def get_user_stats(db: AsyncSession, user_id: int) -> WatchlistStatsResponse:
-        """Aggregate breakdown of user anime viewing habits."""
-        stmt = (
-            select(Watchlist)
-            .where(Watchlist.user_id == user_id)
-            .options(
-                selectinload(Watchlist.anime).selectinload(Anime.genres),
+        """Aggregate breakdown of user anime viewing habits in SQL."""
+        total_anime, total_episodes, total_minutes, avg_score = (
+            await db.execute(
+                select(
+                    func.count(Watchlist.id),
+                    func.coalesce(func.sum(Watchlist.progress), 0),
+                    func.coalesce(
+                        func.sum(Watchlist.progress * func.coalesce(Anime.duration, 24)),
+                        0,
+                    ),
+                    func.avg(Watchlist.score),
+                )
+                .select_from(Watchlist)
+                .outerjoin(Anime, Anime.id == Watchlist.anime_id)
+                .where(Watchlist.user_id == user_id)
             )
-        )
-        res = await db.execute(stmt)
-        entries = res.scalars().all()
+        ).one()
 
-        total_anime = len(entries)
-        total_episodes = sum(e.progress for e in entries)
-        total_minutes = sum(e.progress * (getattr(e.anime, "duration", None) or 24) for e in entries)
-        hours_watched = round(total_minutes / 60.0, 1)
+        hours_watched = round(float(total_minutes or 0) / 60.0, 1)
         days_watched = round(hours_watched / 24.0, 2)
+        mean_score = round(float(avg_score), 2) if avg_score is not None else None
 
-        scores = [e.score for e in entries if e.score is not None]
-        mean_score = round(sum(scores) / len(scores), 2) if scores else None
-
-        by_status: Dict[str, int] = {}
-        by_genre: Dict[str, int] = {}
-        by_format: Dict[str, int] = {}
-
-        for e in entries:
-            by_status[e.status] = by_status.get(e.status, 0) + 1
-            if e.anime.format:
-                by_format[e.anime.format] = by_format.get(e.anime.format, 0) + 1
-            for g in getattr(e.anime, "genres", []):
-                by_genre[g.genre] = by_genre.get(g.genre, 0) + 1
+        by_status: Dict[str, int] = {
+            str(st): int(cnt)
+            for st, cnt in (
+                await db.execute(
+                    select(Watchlist.status, func.count(Watchlist.id))
+                    .where(Watchlist.user_id == user_id)
+                    .group_by(Watchlist.status)
+                )
+            ).all()
+        }
+        by_format: Dict[str, int] = {
+            str(fmt): int(cnt)
+            for fmt, cnt in (
+                await db.execute(
+                    select(Anime.format, func.count(Watchlist.id))
+                    .select_from(Watchlist)
+                    .join(Anime, Anime.id == Watchlist.anime_id)
+                    .where(Watchlist.user_id == user_id, Anime.format.is_not(None))
+                    .group_by(Anime.format)
+                )
+            ).all()
+        }
+        by_genre: Dict[str, int] = {
+            str(genre): int(cnt)
+            for genre, cnt in (
+                await db.execute(
+                    select(AnimeGenre.genre, func.count(Watchlist.id))
+                    .select_from(Watchlist)
+                    .join(AnimeGenre, AnimeGenre.anime_id == Watchlist.anime_id)
+                    .where(Watchlist.user_id == user_id)
+                    .group_by(AnimeGenre.genre)
+                )
+            ).all()
+        }
 
         return WatchlistStatsResponse(
-            total_anime=total_anime,
-            total_episodes=total_episodes,
+            total_anime=int(total_anime or 0),
+            total_episodes=int(total_episodes or 0),
             days_watched=days_watched,
             hours_watched=hours_watched,
             mean_score=mean_score,
@@ -462,29 +503,67 @@ class WatchlistService:
         user_id: int,
         items: List[WatchlistImportItem],
     ) -> WatchlistImportResult:
-        """Bulk import anime watchlist entries from external export or list."""
+        """Bulk import anime watchlist entries with batched lookups and chunked commits."""
         imported = 0
         skipped = 0
         errors: List[str] = []
+
+        if not items:
+            return WatchlistImportResult(imported_count=0, failed_count=0, errors=[])
+
+        req_anime_ids = {int(it.anime_id) for it in items if it.anime_id}
+        req_anilist_ids = {int(it.anilist_id) for it in items if it.anilist_id}
+        req_mal_ids = {int(it.mal_id) for it in items if it.mal_id}
+
+        anime_by_id: Dict[int, Anime] = {}
+        anime_by_anilist: Dict[int, Anime] = {}
+        anime_by_mal: Dict[int, Anime] = {}
+
+        or_clauses = []
+        if req_anime_ids:
+            or_clauses.append(Anime.id.in_(req_anime_ids))
+        if req_anilist_ids:
+            or_clauses.append(Anime.anilist_id.in_(req_anilist_ids))
+        if req_mal_ids:
+            or_clauses.append(Anime.mal_id.in_(req_mal_ids))
+        if or_clauses:
+            preloaded = (
+                await db.execute(
+                    select(Anime).where(Anime.is_deleted.is_(False), or_(*or_clauses))
+                )
+            ).scalars().all()
+            for a in preloaded:
+                anime_by_id[a.id] = a
+                if a.anilist_id:
+                    anime_by_anilist[a.anilist_id] = a
+                if a.mal_id:
+                    anime_by_mal[a.mal_id] = a
+
+        existing_wl: Dict[int, Watchlist] = {
+            e.anime_id: e
+            for e in (
+                await db.execute(
+                    select(Watchlist).where(Watchlist.user_id == user_id)
+                )
+            ).scalars().all()
+        }
 
         for it in items:
             try:
                 anime = None
                 if it.anime_id:
-                    stmt = select(Anime).where(Anime.id == it.anime_id, Anime.is_deleted.is_(False))
-                    res = await db.execute(stmt)
-                    anime = res.scalar_one_or_none()
+                    anime = anime_by_id.get(int(it.anime_id))
                 elif it.anilist_id:
-                    anime = await AnimeService.get_or_sync_by_anilist_id(db, it.anilist_id)
+                    anime = anime_by_anilist.get(int(it.anilist_id))
+                    if anime is None:
+                        anime = await AnimeService.get_or_sync_by_anilist_id(db, it.anilist_id)
                 elif it.mal_id:
-                    stmt = select(Anime).where(Anime.mal_id == it.mal_id, Anime.is_deleted.is_(False))
-                    res = await db.execute(stmt)
-                    anime = res.scalar_one_or_none()
+                    anime = anime_by_mal.get(int(it.mal_id))
 
                 if not anime and it.title:
                     stmt = select(Anime).where(
                         Anime.is_deleted.is_(False),
-                        Anime.title_romaji.ilike(f"%{it.title}%"),
+                        Anime.title_romaji.ilike(f"%{escape_like(it.title.strip())}%", escape="\\"),
                     )
                     res = await db.execute(stmt)
                     anime = res.scalars().first()
@@ -493,18 +572,19 @@ class WatchlistService:
                     search_res = await anilist_client.search(it.title, page=1, per_page=1)
                     if search_res:
                         try:
-                            anime = await AnimeService.upsert_from_anilist(db, search_res[0])
+                            async with db.begin_nested():
+                                anime = await AnimeService.upsert_from_anilist(
+                                    db, search_res[0], commit=False
+                                )
                         except Exception:
-                            await db.rollback()
                             anime = None
 
                 if not anime:
                     skipped += 1
                     continue
 
-                stmt_w = select(Watchlist).where(Watchlist.user_id == user_id, Watchlist.anime_id == anime.id)
-                res_w = await db.execute(stmt_w)
-                entry = res_w.scalar_one_or_none()
+                anime_by_id[anime.id] = anime
+                entry = existing_wl.get(anime.id)
                 normalized_status = it.status.upper()
                 item_progress = (
                     min(it.progress, anime.episodes)
@@ -512,29 +592,37 @@ class WatchlistService:
                     else it.progress
                 )
 
-                if not entry:
+                if entry is None:
                     entry = Watchlist(
                         user_id=user_id,
                         anime_id=anime.id,
                         status=normalized_status,
                         progress=item_progress,
+                        total_rewatches=it.total_rewatches,
                         score=it.score,
                         notes=it.notes,
+                        is_private=it.is_private,
                     )
                     db.add(entry)
+                    existing_wl[anime.id] = entry
                 else:
                     entry.status = normalized_status
                     entry.progress = max(entry.progress, item_progress)
+                    if it.total_rewatches:
+                        entry.total_rewatches = max(entry.total_rewatches or 0, it.total_rewatches)
                     if it.score is not None:
                         entry.score = it.score
                     if it.notes is not None:
                         entry.notes = it.notes
+                    if it.is_private:
+                        entry.is_private = True
 
-                await db.commit()
                 imported += 1
             except Exception as e:
-                await db.rollback()
                 skipped += 1
                 errors.append(f"{it.title or it.anime_id}: {str(e)}")
+
+        if imported:
+            await db.commit()
 
         return WatchlistImportResult(imported_count=imported, failed_count=skipped, errors=errors[:5])

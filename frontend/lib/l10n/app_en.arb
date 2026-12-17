@@ -36,7 +36,7 @@
   "settingsTitle": "Settings",
   "settingsAndPreferences": "Settings & Preferences",
   "settingsCatAccount": "Account & Security",
-  "settingsCatAppearance": "Appearance & Theme",
+  "settingsCatAppearance": "Personalization",
   "settingsCatPlayback": "Streaming & Playback",
   "settingsCatContent": "Content & Safety",
   "settingsCatPrivacy": "Viewing Insights & Privacy",
@@ -601,6 +601,8 @@
     }
   },
   "upcomingViewAll": "View All Upcoming",
+  "upcomingViewAllShort": "View All",
+  "upcomingBackToHome": "Back to Upcoming Home",
   "quickPeekCloseTooltip": "Close quick peek",
   "quickPeekScore": "Score",
   "quickPeekRating": "Rating",
@@ -892,5 +894,59 @@
   "communityTierListTitle": "Tier List Studio",
   "communityWatchPartyTitle": "Synced Watch Party Room",
   "communityPostTitle": "Post",
-  "communityEditPostTitle": "Edit Post"
+  "communityEditPostTitle": "Edit Post",
+  "watchlistEditEntryTitle": "Edit Watchlist Entry",
+  "watchlistEpisodeProgress": "Episode Progress",
+  "watchlistMyScore": "My Score",
+  "watchlistTotalRewatches": "Total Rewatches",
+  "watchlistPrivateEntry": "Private Entry",
+  "watchlistPrivateEntrySub": "Hide from public profile & activity feeds",
+  "watchlistRemove": "Remove",
+  "watchlistSaving": "Saving...",
+  "newEpisodesTitle": "New Episodes Dropped",
+  "newEpisodesToday": "Today",
+  "newEpisodesLast3Days": "Last 3 Days",
+  "newEpisodesThisWeek": "This Week",
+  "goblinListHeaderTag": "GOBLIN LIST",
+  "goblinListSubtitle": "Weekly Curated Recommendations",
+  "goblinViewGrid": "Grid View",
+  "goblinViewList": "List View",
+  "goblinConspiracyTitle": "Goblin Conspiracy",
+  "goblinConspiracyBadge": "GOBLIN CLUES DETECTIVE GAME",
+  "goblinMysteryOffline": "Mystery Board Offline",
+  "goblinMysteryOfflineSub": "Could not load Goblin Clues right now.",
+  "goblinMysteryBoardTab": "Mystery Board ({count})",
+  "@goblinMysteryBoardTab": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "goblinGossipTab": "Goblin Gossip ({count})",
+  "@goblinGossipTab": {
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
+  "profilePublicProfilesTitle": "Public Profiles",
+  "profilePublicProfilesDisabled": "Public Profiles Disabled",
+  "profilePublicProfilesDisabledMsg": "Public user profiles have been temporarily turned off by an administrator.",
+  "profileTabPosts": "Posts",
+  "profileTabReplies": "Replies",
+  "profileTabMedia": "Media",
+  "profileTabLikes": "Likes",
+  "profileTabAnimeLists": "Anime & Lists",
+  "voiceActorProfileTitle": "Voice Actor Profile",
+  "voiceActorNoRolesTitle": "No Recorded Roles",
+  "voiceActorNoRolesMsg": "No voiced roles currently cataloged for this artist.",
+  "onboardingPersonalizeTitle": "Personalize Your Account",
+  "onboardingPersonalizeSubtitle": "Upload a profile photo, pick your handle, and choose your region to finish setting up AniTrack.",
+  "onboardingFinishContinue": "Finish & Continue",
+  "onboardingSavingSetup": "Saving Setup...",
+  "anilistCompletingSignIn": "Completing AniList Sign-In",
+  "anilistConnectionIssue": "AniList Connection Issue",
+  "anilistReturnToSignIn": "Return to Sign In"
 }

@@ -1,7 +1,9 @@
 package com.anitrack.frontend
 
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +24,11 @@ class MainActivity : FlutterActivity() {
     override fun onResume() {
         super.onResume()
         applyRefreshRatePreference()
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
     }
 
     private fun isDevicePowerSaveMode(): Boolean {
@@ -92,6 +99,43 @@ class MainActivity : FlutterActivity() {
         }
     }
 
+    private fun setBrandIconVariant(isPro: Boolean): Boolean {
+        return try {
+            val pm = applicationContext.packageManager
+            val freeAlias = ComponentName(packageName, "$packageName.MainLauncherFree")
+            val proAlias = ComponentName(packageName, "$packageName.MainLauncherPro")
+            val enableTarget = if (isPro) proAlias else freeAlias
+            val disableTarget = if (isPro) freeAlias else proAlias
+
+            val currentEnable = pm.getComponentEnabledSetting(enableTarget)
+            val currentDisable = pm.getComponentEnabledSetting(disableTarget)
+            val targetEnableEffective =
+                currentEnable == PackageManager.COMPONENT_ENABLED_STATE_ENABLED ||
+                    (!isPro && currentEnable == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+            val targetDisableEffective =
+                currentDisable == PackageManager.COMPONENT_ENABLED_STATE_DISABLED ||
+                    (!isPro && currentDisable == PackageManager.COMPONENT_ENABLED_STATE_DEFAULT)
+
+            if (!targetEnableEffective) {
+                pm.setComponentEnabledSetting(
+                    enableTarget,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+            if (!targetDisableEffective) {
+                pm.setComponentEnabledSetting(
+                    disableTarget,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP,
+                )
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
@@ -100,11 +144,19 @@ class MainActivity : FlutterActivity() {
                     moveTaskToBack(true)
                     result.success(true)
                 }
+                "exitApp" -> {
+                    finishAndRemoveTask()
+                    result.success(true)
+                }
                 "isPowerSaveMode" -> {
                     result.success(isDevicePowerSaveMode())
                 }
                 "openNotificationSettings" -> {
                     result.success(openAppNotificationSettings())
+                }
+                "setBrandIconVariant" -> {
+                    val isPro = call.argument<Boolean>("isPro") ?: false
+                    result.success(setBrandIconVariant(isPro))
                 }
                 else -> result.notImplemented()
             }

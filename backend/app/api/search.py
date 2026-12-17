@@ -1,7 +1,7 @@
 import json
 import re
 from typing import Annotated, List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.rate_limit import rate_limit_dependency
@@ -36,13 +36,15 @@ _quick_index_rate_limit = rate_limit_dependency(
 async def get_quick_index(
     db: Annotated[AsyncSession, Depends(get_read_db)],
     limit: int = Query(1200, ge=100, le=2000, description="Top anime catalog count for client in-memory search"),
+    filter_18_plus: bool = Query(True, description="Filter out explicit 18+ content"),
 ):
     """Compact catalog index of top anime for instant 0ms client-side keystroke search."""
-    return await SearchService.get_quick_index(db=db, limit=limit)
+    return await SearchService.get_quick_index(db=db, limit=limit, filter_18_plus=filter_18_plus)
 
 
 @router.get("", response_model=SearchResponse, dependencies=[Depends(_search_rate_limit)])
 async def search_anime(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     q: Optional[str] = Query(None, max_length=200, description="Anime title query"),
@@ -63,6 +65,8 @@ async def search_anime(
     min_score: Optional[float] = Query(None, ge=0.0, le=10.0),
     year: Optional[int] = Query(None),
     sort: str = Query("popularity", description="popularity, score, trending, year, title"),
+    force_online: bool = Query(False, description="Query upstream online sources immediately"),
+    filter_18_plus: bool = Query(True, description="Filter out explicit 18+ content"),
 ):
     """Full-text search across anime catalog with multi-genre, micro-trope boolean tags, audio dub, platform, season, and sort filtering."""
     result = await SearchService.search(
@@ -85,8 +89,11 @@ async def search_anime(
         min_score=min_score,
         year=year,
         sort=sort,
+        force_online=force_online,
+        filter_18_plus=filter_18_plus,
+        is_disconnected=request.is_disconnected,
     )
-    if q and page == 1:
+    if q and page == 1 and not await request.is_disconnected():
         clean_q = q.strip()
         is_attack_or_junk = bool(
             re.search(
@@ -110,23 +117,36 @@ async def search_anime(
 
 @router.get("/suggestions", response_model=List[SearchSuggestion], dependencies=[Depends(_search_rate_limit)])
 async def search_suggestions(
-    db: Annotated[AsyncSession, Depends(get_read_db)],
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
     q: str = Query(..., min_length=2, max_length=200, description="Query prefix"),
     limit: int = Query(5, ge=1, le=10),
+    filter_18_plus: bool = Query(True, description="Filter out explicit 18+ content"),
 ):
     """Quick autocomplete suggestions for title search."""
-    return await SearchService.get_suggestions(db=db, query=q, limit=limit)
+    return await SearchService.get_suggestions(
+        db=db,
+        query=q,
+        limit=limit,
+        filter_18_plus=filter_18_plus,
+        is_disconnected=request.is_disconnected,
+    )
 
 
 @router.get("/discovery", response_model=SearchDiscoveryResponse)
 async def search_discovery(
     db: Annotated[AsyncSession, Depends(get_read_db)],
+    filter_18_plus: bool = Query(True, description="Filter out explicit 18+ content"),
 ):
     """Return live trending search terms, catalog genres, and popular tags from database metrics."""
-    return await SearchService.get_discovery_metadata(db=db)
+    return await SearchService.get_discovery_metadata(db=db, filter_18_plus=filter_18_plus)
 
 
-@router.post("/vibe", response_model=VibeSearchResponse)
+@router.post(
+    "/vibe",
+    response_model=VibeSearchResponse,
+    dependencies=[Depends(rate_limit_dependency("search_vibe", limit=30, window_seconds=60))],
+)
 async def search_by_vibe(
     db: Annotated[AsyncSession, Depends(get_db)],
     body: VibeSearchRequest,

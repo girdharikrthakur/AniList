@@ -1041,6 +1041,12 @@ class AppLocalizationsPt extends AppLocalizations {
   String get upcomingViewAll => 'Ver todos os próximos';
 
   @override
+  String get upcomingViewAllShort => 'Ver tudo';
+
+  @override
+  String get upcomingBackToHome => 'Voltar ao Início de Próximos';
+
+  @override
   String get quickPeekCloseTooltip => 'Fechar visualização rápida';
 
   @override
@@ -1659,6 +1665,135 @@ class AppLocalizationsPt extends AppLocalizations {
 
   @override
   String get communityEditPostTitle => 'Editar publicação';
+
+  @override
+  String get watchlistEditEntryTitle => 'Editar entrada da lista';
+
+  @override
+  String get watchlistEpisodeProgress => 'Progresso de episódios';
+
+  @override
+  String get watchlistMyScore => 'Minha nota';
+
+  @override
+  String get watchlistTotalRewatches => 'Total de reexibições';
+
+  @override
+  String get watchlistPrivateEntry => 'Entrada privada';
+
+  @override
+  String get watchlistPrivateEntrySub =>
+      'Ocultar do perfil público e feeds de atividade';
+
+  @override
+  String get watchlistRemove => 'Remover';
+
+  @override
+  String get watchlistSaving => 'A guardar...';
+
+  @override
+  String get newEpisodesTitle => 'Novos episódios lançados';
+
+  @override
+  String get newEpisodesToday => 'Hoje';
+
+  @override
+  String get newEpisodesLast3Days => 'Últimos 3 dias';
+
+  @override
+  String get newEpisodesThisWeek => 'Esta semana';
+
+  @override
+  String get goblinListHeaderTag => 'LISTA GOBLIN';
+
+  @override
+  String get goblinListSubtitle => 'Recomendações semanais selecionadas';
+
+  @override
+  String get goblinViewGrid => 'Vista em grelha';
+
+  @override
+  String get goblinViewList => 'Vista de lista';
+
+  @override
+  String get goblinConspiracyTitle => 'Conspiração Goblin';
+
+  @override
+  String get goblinConspiracyBadge => 'JOGO DE DETETIVE PISTAS GOBLIN';
+
+  @override
+  String get goblinMysteryOffline => 'Quadro de mistérios offline';
+
+  @override
+  String get goblinMysteryOfflineSub =>
+      'Não foi possível carregar as pistas Goblin agora.';
+
+  @override
+  String goblinMysteryBoardTab(int count) {
+    return 'Mistérios ($count)';
+  }
+
+  @override
+  String goblinGossipTab(int count) {
+    return 'Rumores ($count)';
+  }
+
+  @override
+  String get profilePublicProfilesTitle => 'Perfis públicos';
+
+  @override
+  String get profilePublicProfilesDisabled => 'Perfis públicos desativados';
+
+  @override
+  String get profilePublicProfilesDisabledMsg =>
+      'Os perfis públicos foram temporariamente desativados por um administrador.';
+
+  @override
+  String get profileTabPosts => 'Publicações';
+
+  @override
+  String get profileTabReplies => 'Respostas';
+
+  @override
+  String get profileTabMedia => 'Média';
+
+  @override
+  String get profileTabLikes => 'Gostos';
+
+  @override
+  String get profileTabAnimeLists => 'Animes e listas';
+
+  @override
+  String get voiceActorProfileTitle => 'Perfil do ator de voz';
+
+  @override
+  String get voiceActorNoRolesTitle => 'Sem papéis registados';
+
+  @override
+  String get voiceActorNoRolesMsg =>
+      'Nenhum papel de voz catalogado para este artista de momento.';
+
+  @override
+  String get onboardingPersonalizeTitle => 'Personaliza a tua conta';
+
+  @override
+  String get onboardingPersonalizeSubtitle =>
+      'Carrega uma foto de perfil, escolhe o teu nome de utilizador e seleciona a região para concluir.';
+
+  @override
+  String get onboardingFinishContinue => 'Concluir e continuar';
+
+  @override
+  String get onboardingSavingSetup => 'A guardar configuração...';
+
+  @override
+  String get anilistCompletingSignIn => 'A concluir sessão com AniList';
+
+  @override
+  String get anilistConnectionIssue => 'Problema de ligação ao AniList';
+
+  @override
+  String get anilistReturnToSignIn => 'Voltar ao início de sessão';
 }
 
 /// The translations for Portuguese, as used in Brazil (`pt_BR`).
@@ -2698,6 +2833,12 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
   String get upcomingViewAll => 'Ver todos os próximos';
 
   @override
+  String get upcomingViewAllShort => 'Ver tudo';
+
+  @override
+  String get upcomingBackToHome => 'Voltar ao Início de Próximos';
+
+  @override
   String get quickPeekCloseTooltip => 'Fechar espiada rápida';
 
   @override
@@ -3318,4 +3459,133 @@ class AppLocalizationsPtBr extends AppLocalizationsPt {
 
   @override
   String get communityEditPostTitle => 'Editar postagem';
+
+  @override
+  String get watchlistEditEntryTitle => 'Editar entrada da lista';
+
+  @override
+  String get watchlistEpisodeProgress => 'Progresso de episódios';
+
+  @override
+  String get watchlistMyScore => 'Minha nota';
+
+  @override
+  String get watchlistTotalRewatches => 'Total de reexibições';
+
+  @override
+  String get watchlistPrivateEntry => 'Entrada privada';
+
+  @override
+  String get watchlistPrivateEntrySub =>
+      'Ocultar do perfil público e feeds de atividade';
+
+  @override
+  String get watchlistRemove => 'Remover';
+
+  @override
+  String get watchlistSaving => 'Salvando...';
+
+  @override
+  String get newEpisodesTitle => 'Novos episódios lançados';
+
+  @override
+  String get newEpisodesToday => 'Hoje';
+
+  @override
+  String get newEpisodesLast3Days => 'Últimos 3 dias';
+
+  @override
+  String get newEpisodesThisWeek => 'Esta semana';
+
+  @override
+  String get goblinListHeaderTag => 'LISTA GOBLIN';
+
+  @override
+  String get goblinListSubtitle => 'Recomendações semanais selecionadas';
+
+  @override
+  String get goblinViewGrid => 'Visualização em grade';
+
+  @override
+  String get goblinViewList => 'Visualização em lista';
+
+  @override
+  String get goblinConspiracyTitle => 'Conspiração Goblin';
+
+  @override
+  String get goblinConspiracyBadge => 'JOGO DE DETETIVE PISTAS GOBLIN';
+
+  @override
+  String get goblinMysteryOffline => 'Quadro de mistérios offline';
+
+  @override
+  String get goblinMysteryOfflineSub =>
+      'Não foi possível carregar as pistas Goblin agora.';
+
+  @override
+  String goblinMysteryBoardTab(int count) {
+    return 'Mistérios ($count)';
+  }
+
+  @override
+  String goblinGossipTab(int count) {
+    return 'Fofocas ($count)';
+  }
+
+  @override
+  String get profilePublicProfilesTitle => 'Perfis públicos';
+
+  @override
+  String get profilePublicProfilesDisabled => 'Perfis públicos desativados';
+
+  @override
+  String get profilePublicProfilesDisabledMsg =>
+      'Os perfis públicos foram temporariamente desativados por um administrador.';
+
+  @override
+  String get profileTabPosts => 'Publicações';
+
+  @override
+  String get profileTabReplies => 'Respostas';
+
+  @override
+  String get profileTabMedia => 'Mídia';
+
+  @override
+  String get profileTabLikes => 'Curtidas';
+
+  @override
+  String get profileTabAnimeLists => 'Animes e listas';
+
+  @override
+  String get voiceActorProfileTitle => 'Perfil do dublador';
+
+  @override
+  String get voiceActorNoRolesTitle => 'Sem papéis registrados';
+
+  @override
+  String get voiceActorNoRolesMsg =>
+      'Nenhum papel de voz catalogado para este artista no momento.';
+
+  @override
+  String get onboardingPersonalizeTitle => 'Personalize sua conta';
+
+  @override
+  String get onboardingPersonalizeSubtitle =>
+      'Envie uma foto de perfil, escolha seu nome de usuário e selecione sua região para concluir.';
+
+  @override
+  String get onboardingFinishContinue => 'Concluir e continuar';
+
+  @override
+  String get onboardingSavingSetup => 'Salvando configuração...';
+
+  @override
+  String get anilistCompletingSignIn => 'Concluindo login com AniList';
+
+  @override
+  String get anilistConnectionIssue => 'Problema de conexão com AniList';
+
+  @override
+  String get anilistReturnToSignIn => 'Voltar para o login';
 }

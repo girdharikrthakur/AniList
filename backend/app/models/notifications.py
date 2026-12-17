@@ -1,8 +1,10 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column
+from app.core.time_utils import utc_now
 from app.db.database import Base
+from app.models.base import UTCDateTime
 
 
 class UserNotification(Base):
@@ -28,14 +30,15 @@ class UserNotification(Base):
     image_url: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     dedupe_key: Mapped[str] = mapped_column(String(160), nullable=False)
     is_read: Mapped[bool] = mapped_column(Boolean, default=False, index=True, nullable=False)
-    read_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    read_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, index=True, nullable=False
+        UTCDateTime, default=utc_now, index=True, nullable=False
     )
 
     __table_args__ = (
         UniqueConstraint("user_id", "dedupe_key", name="uq_user_notification_dedupe"),
         Index("ix_user_notifications_user_unread", "user_id", "is_read", "created_at"),
+        Index("ix_user_notif_cat_created", "category", "created_at"),
     )
 
 
@@ -54,7 +57,7 @@ class AnimeNotificationSubscription(Base):
     notify_episodes: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     notify_premiere: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     lead_minutes: Mapped[int] = mapped_column(Integer, default=15, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("user_id", "anime_id", name="uq_user_anime_notif_sub"),
@@ -75,8 +78,8 @@ class UserDeviceToken(Base):
     push_token: Mapped[str] = mapped_column(String(512), nullable=False)
     device_name: Mapped[Optional[str]] = mapped_column(String(120), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    last_seen_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("user_id", "platform", "push_token", name="uq_user_device_push_token"),

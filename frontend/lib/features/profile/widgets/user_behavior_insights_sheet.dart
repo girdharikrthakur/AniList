@@ -67,7 +67,7 @@ class UserBehaviorInsightsSheet extends ConsumerWidget {
                       colorScheme.tertiary.withValues(alpha: 0.08),
                     ],
                   ),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                   border: Border.all(
                     color: colorScheme.primary.withValues(alpha: 0.25),
                   ),
@@ -221,10 +221,9 @@ class UserBehaviorInsightsSheet extends ConsumerWidget {
                   spacing: 6,
                   runSpacing: 6,
                   children: topIntents.map((intent) {
-                    return Chip(
-                      avatar: const Icon(Symbols.search, size: 14),
-                      label: Text(intent),
-                      visualDensity: VisualDensity.compact,
+                    return AniFilterChip(
+                      icon: Symbols.search,
+                      label: intent,
                     );
                   }).toList(),
                 ),
@@ -277,10 +276,10 @@ class UserBehaviorInsightsSheet extends ConsumerWidget {
                       final ok = await clearMyBehaviorHistory(ref);
                       if (!context.mounted) return;
                       if (ok) {
-                        AniToast.success(context, 'Activity history wiped and taste reset.');
+                        InAppNotification.success(context, 'Activity history wiped and taste reset.');
                         Navigator.of(context, rootNavigator: true).maybePop();
                       } else {
-                        AniToast.error(context, 'Failed to clear activity history.');
+                        InAppNotification.error(context, 'Failed to clear activity history.');
                       }
                     },
                   ),
@@ -306,7 +305,7 @@ class UserBehaviorInsightsSheet extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
       decoration: BoxDecoration(
         color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,

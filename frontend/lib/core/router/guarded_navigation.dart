@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/shared/design_system/ani_dialog.dart';
@@ -117,6 +118,29 @@ class GuardedNavigation {
   }) async {
     if (!context.mounted) return;
     await context.push(AppRoutes.postDetailRoute(postId));
+  }
+
+  /// Opens [AppRoutes.userProfileRoute] for an author or creator identifier (`username` or `id`),
+  /// respecting the `community_public_profiles_enabled` kill switch.
+  static Future<void> openUserProfile(
+    BuildContext context,
+    WidgetRef ref, {
+    required String identifier,
+  }) async {
+    if (!context.mounted) return;
+    if (!ref.read(featureFlagsProvider).isCommunityPublicProfilesEnabled) {
+      return;
+    }
+    final clean = identifier.trim().replaceFirst(RegExp(r'^@+'), '');
+    if (clean.isEmpty) return;
+    await context.push(AppRoutes.userProfileRoute(clean));
+  }
+
+  /// Navigates to the Community feed pre-filtered by a clicked #hashtag.
+  static void openCommunityHashtag(BuildContext context, String tag) {
+    final clean = tag.trim().replaceFirst(RegExp(r'^#+'), '').toLowerCase();
+    if (clean.isEmpty || !context.mounted) return;
+    context.go('${AppRoutes.community}?tab=social&hashtag=${Uri.encodeQueryComponent(clean)}');
   }
 
   /// Legacy helper preserved for backwards compatibility.

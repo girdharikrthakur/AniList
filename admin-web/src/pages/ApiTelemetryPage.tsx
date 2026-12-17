@@ -1,6 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery } from '@tanstack/react-query';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   IconActivity,
   IconSearchMinimal,
@@ -26,6 +27,7 @@ import { CountryBadge } from '../components/CountryBadge';
 import { CustomSelect } from '../components/CustomDropdown';
 import { Tooltip } from '../components/CustomTooltip';
 import { adminApi } from '../lib/api';
+import { useActiveTabPolling } from '../context/TabVisibilityContext';
 import {
   formatSmartDateTime,
   formatRelativeTime,
@@ -148,6 +150,14 @@ export const ApiTelemetryPage: React.FC<ApiTelemetryPageProps> = ({
 }) => {
   // Navigation tab state: 'catalog' | 'queries' | 'slow-queries'
   const [activeTab, setActiveTab] = useState<'catalog' | 'queries' | 'slow-queries'>('catalog');
+  const queryDialogRef = useRef<HTMLDivElement>(null);
+  const queryTitleId = useId();
+  const [inspectedQuery, setInspectedQuery] = useState<ApiQueryLogItem | null>(null);
+  useDialogAccessibility({
+    isOpen: Boolean(inspectedQuery),
+    onClose: () => setInspectedQuery(null),
+    containerRef: queryDialogRef,
+  });
 
   // Tab 1 Filters, Sorting & View Mode: Endpoint Catalog
   const [domainFilter, setDomainFilter] = useState<string>('all');
@@ -202,10 +212,10 @@ export const ApiTelemetryPage: React.FC<ApiTelemetryPageProps> = ({
     setPage(1);
   };
 
-  // Selected Query for Forensic Inspection Drawer
-  const [inspectedQuery, setInspectedQuery] = useState<ApiQueryLogItem | null>(null);
+  const pollCatalog = useActiveTabPolling(8_000);
+  const pollQueries = useActiveTabPolling(5_000);
 
-  // 1. Endpoint Catalog Query (Poll every 8s)
+  // 1. Endpoint Catalog Query (Poll every 8s while tab active & visible)
   const {
     data: catalogData,
     isLoading: isCatalogLoading,
@@ -215,14 +225,14 @@ export const ApiTelemetryPage: React.FC<ApiTelemetryPageProps> = ({
   } = useQuery({
     queryKey: ['admin-api-endpoints'],
     queryFn: () => adminApi.getApiEndpoints(),
-    refetchInterval: 8_000,
+    refetchInterval: pollCatalog,
     retry: 2,
   });
 
   // Effective latency threshold depends on active tab
   const effectiveLatencyThreshold = activeTab === 'slow-queries' ? Math.max(500, latencyThreshold || 500) : latencyThreshold;
 
-  // 2. Live API Query Stream Query (Poll every 5s)
+  // 2. Live API Query Stream Query (Poll every 5s while tab active & visible)
   const {
     data: queryLogsData,
     isLoading: isQueriesLoading,
@@ -251,7 +261,7 @@ export const ApiTelemetryPage: React.FC<ApiTelemetryPageProps> = ({
         page,
         page_size: pageSize,
       }),
-    refetchInterval: 5_000,
+    refetchInterval: pollQueries,
     retry: 2,
   });
 
@@ -510,6 +520,7 @@ export const ApiTelemetryPage: React.FC<ApiTelemetryPageProps> = ({
                   <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                   <input
                     type="text"
+                    aria-label="Filter API endpoints by route"
                     placeholder="Filter endpoint or route..."
                     value={endpointSearch}
                     onChange={(e) => setEndpointSearch(e.target.value)}
@@ -901,6 +912,7 @@ export const ApiTelemetryPage: React.FC<ApiTelemetryPageProps> = ({
                 <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                 <input
                   type="text"
+                  aria-label="Filter API queries by request ID, IP, or path"
                   placeholder="Filter by Request ID, client IP, or path URI..."
                   value={querySearch}
                   onChange={(e) => {
@@ -1185,20 +1197,25 @@ export const ApiTelemetryPage: React.FC<ApiTelemetryPageProps> = ({
       {/* Forensic Inspection Drawer Modal */}
       {inspectedQuery && createPortal(
         <div
+          ref={queryDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={queryTitleId}
+          tabIndex={-1}
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm animate-modal-backdrop"
-          onClick={() => setInspectedQuery(null)}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setInspectedQuery(null);
+          }}
         >
-          <div
-            className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200/80 dark:border-white/10 overflow-hidden animate-dialog-enter"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200/80 dark:border-white/10 overflow-hidden animate-dialog-enter">
             <div className="flex items-center justify-between border-b border-slate-200 dark:border-white/10 px-5 py-3.5">
-              <div className="flex items-center gap-2 font-bold text-sm">
+              <h3 id={queryTitleId} className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
                 <IconActivity className="h-4 w-4 text-indigo-500" />
                 <span>Forensic Query Inspector: {inspectedQuery.request_id}</span>
-              </div>
+              </h3>
               <button
                 type="button"
+                aria-label="Close forensic query inspector"
                 onClick={() => setInspectedQuery(null)}
                 className="rounded-lg p-1.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 transition"
               >

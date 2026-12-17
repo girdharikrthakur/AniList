@@ -321,6 +321,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
                   <IconSearchMinimal className="absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
                   <input
                     ref={searchInputRef}
+                    aria-label="Filter dropdown options"
                     value={searchQuery}
                     onChange={(e) => {
                       setSearchQuery(e.target.value);
@@ -392,7 +393,7 @@ export const CustomSelect: React.FC<CustomSelectProps> = ({
         ref={triggerRef}
         type="button"
         role="combobox"
-        aria-label={ariaLabel}
+        aria-label={ariaLabel || selectedOption?.label || placeholder || 'Select option'}
         aria-expanded={isOpen}
         aria-haspopup="listbox"
         onClick={handleToggle}

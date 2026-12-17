@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import { adminApi } from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
 import type { AdminUserReportItem } from '../types/admin';
@@ -33,6 +34,15 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate, o
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [page, setPage] = useState<number>(1);
   const [selectedReport, setSelectedReport] = useState<AdminUserReportItem | null>(null);
+  const drawerRef = useRef<HTMLDivElement>(null);
+  const drawerTitleId = useId();
+  const resSummaryId = useId();
+  const adminNotesId = useId();
+  useDialogAccessibility({
+    isOpen: Boolean(selectedReport),
+    onClose: () => setSelectedReport(null),
+    containerRef: drawerRef,
+  });
 
   // Resolution form state for drawer
   const [editStatus, setEditStatus] = useState<string>('');
@@ -214,6 +224,7 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate, o
           <IconSearchMinimal className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
           <input
             type="text"
+            aria-label="Search reports by ticket ID, title, or keywords"
             placeholder="Search ticket ID, title, keywords..."
             value={searchQuery}
             onChange={(e) => {
@@ -324,11 +335,16 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate, o
                 data?.items.map((report) => (
                   <tr
                     key={report.id}
-                    className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition cursor-pointer"
-                    onClick={() => handleOpenDrawer(report)}
+                    className="hover:bg-zinc-50 dark:hover:bg-zinc-800/40 transition"
                   >
                     <td className="py-3 px-4 font-mono font-medium text-indigo-600 dark:text-indigo-400">
-                      {report.ticket_id}
+                      <button
+                        type="button"
+                        onClick={() => handleOpenDrawer(report)}
+                        className="hover:underline focus:underline text-left font-mono cursor-pointer"
+                      >
+                        {report.ticket_id}
+                      </button>
                     </td>
                     <td className="py-3 px-4">
                       <span
@@ -429,24 +445,30 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate, o
       {/* Report Inspector Drawer */}
       {selectedReport && createPortal(
         <div
+          ref={drawerRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={drawerTitleId}
+          tabIndex={-1}
           className="fixed inset-0 z-50 flex justify-end bg-black/40 backdrop-blur-sm transition-opacity"
-          onClick={() => setSelectedReport(null)}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSelectedReport(null);
+          }}
         >
-          <div
-            className="glass-surface-overlay w-full max-w-xl h-full border-l border-slate-200/80 dark:border-white/10 flex flex-col overflow-hidden animate-in slide-in-from-right duration-200"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="glass-surface-overlay w-full max-w-xl h-full border-l border-slate-200/80 dark:border-white/10 flex flex-col overflow-hidden animate-in slide-in-from-right duration-200">
             {/* Drawer Header */}
             <div className="p-4 border-b border-zinc-200 dark:border-zinc-800 flex items-center justify-between bg-zinc-50 dark:bg-zinc-800/40">
               <div>
                 <div className="text-xs font-mono font-bold text-indigo-600 dark:text-indigo-400">
                   {selectedReport.ticket_id}
                 </div>
-                <h2 className="text-sm font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
+                <h2 id={drawerTitleId} className="text-sm font-bold text-zinc-900 dark:text-zinc-100 mt-0.5">
                   {selectedReport.title}
                 </h2>
               </div>
               <button
+                type="button"
+                aria-label="Close report inspector"
                 onClick={() => setSelectedReport(null)}
                 className="p-1 rounded-lg hover:bg-zinc-200 dark:hover:bg-zinc-800 transition text-zinc-500"
               >
@@ -616,10 +638,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate, o
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                  <label htmlFor={resSummaryId} className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                     Resolution Summary (Visible to user)
                   </label>
                   <input
+                    id={resSummaryId}
                     type="text"
                     placeholder="e.g. Fixed in release v0.1.0 with updated metadata"
                     value={resolutionSummary}
@@ -629,10 +652,11 @@ export const ReportsPage: React.FC<ReportsPageProps> = ({ onToast, onNavigate, o
                 </div>
 
                 <div>
-                  <label className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
+                  <label htmlFor={adminNotesId} className="block text-[11px] font-medium text-zinc-600 dark:text-zinc-400 mb-1">
                     Internal Staff Notes
                   </label>
                   <textarea
+                    id={adminNotesId}
                     rows={2}
                     placeholder="Internal developer notes regarding root cause or fix"
                     value={adminNotes}

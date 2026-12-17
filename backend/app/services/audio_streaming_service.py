@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional, Sequence
 from sqlalchemy import delete, inspect as sa_inspect, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.time_utils import utc_now
 from app.models.anime import Anime
 from app.models.audio_track import AnimeAudioTrack
 from app.models.character import Character, VoiceActor
@@ -161,7 +162,7 @@ class AudioStreamingService:
                     dub_status=meta["dub_status"],
                     platform=plat,
                     verified_source=meta["verified_source"],
-                    updated_at=datetime.utcnow(),
+                    updated_at=utc_now(),
                 )
                 db.add(track)
                 existing_map[(lang, plat)] = track
@@ -197,6 +198,56 @@ class AudioStreamingService:
                             collected.append(item.strip())
 
         return sort_languages(collected)
+
+    @staticmethod
+    async def get_va_languages_by_anime_ids(
+        db: AsyncSession,
+        anime_ids: Sequence[int],
+    ) -> Dict[int, List[str]]:
+        """Query distinct VoiceActor languages grouped by anime_id in a single query."""
+        valid_ids = [
+            int(aid) for aid in anime_ids if isinstance(aid, int) and aid > 0
+        ]
+        if not valid_ids:
+            return {}
+
+        stmt = (
+            select(Character.anime_id, VoiceActor.language)
+            .join(VoiceActor, VoiceActor.character_id == Character.id)
+            .where(
+                Character.anime_id.in_(valid_ids),
+                VoiceActor.language.is_not(None),
+            )
+            .distinct()
+        )
+        rows = (await db.execute(stmt)).all()
+        va_by_anime: Dict[int, List[str]] = {}
+        for aid, lang in rows:
+            if aid and lang:
+                va_by_anime.setdefault(int(aid), []).append(str(lang))
+        return va_by_anime
+
+    @staticmethod
+    async def enrich_available_languages_bulk(
+        db: AsyncSession,
+        items: Sequence[Any],
+    ) -> None:
+        """Hydrate missing or VoiceActor-backed languages across a batch of list items in one query."""
+        if not items:
+            return
+        va_by_anime = await AudioStreamingService.get_va_languages_by_anime_ids(
+            db,
+            [getattr(it, "id", None) for it in items],
+        )
+        if not va_by_anime:
+            return
+
+        for item in items:
+            aid = getattr(item, "id", None)
+            if not aid or aid not in va_by_anime:
+                continue
+            existing = list(getattr(item, "available_languages", None) or [])
+            item.available_languages = sort_languages([*existing, *va_by_anime[aid]])
 
     @staticmethod
     def resolve_watch_platforms(anime: Anime) -> List[str]:
@@ -258,7 +309,7 @@ class AudioStreamingService:
                 row = by_key[key]
                 row.dub_status = dub_status
                 row.verified_source = src
-                row.updated_at = datetime.utcnow()
+                row.updated_at = utc_now()
             else:
                 row = AnimeAudioTrack(
                     anime_id=anime_id,
@@ -266,7 +317,7 @@ class AudioStreamingService:
                     dub_status=dub_status,
                     platform=plat,
                     verified_source=src,
-                    updated_at=datetime.utcnow(),
+                    updated_at=utc_now(),
                 )
                 db.add(row)
                 by_key[key] = row

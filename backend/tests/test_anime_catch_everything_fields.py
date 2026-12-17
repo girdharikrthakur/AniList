@@ -146,6 +146,52 @@ async def test_upsert_from_anilist_catches_all_fields():
         found_ids = [item.id for item in search_res.items]
         assert anime.id in found_ids
 
+        # Verify shared relation serializer preserves MANGA adaptation relations
+        manga_payload = {
+            **sample_payload,
+            "id": 999902,
+            "relations": {
+                "edges": [
+                    {
+                        "relationType": "ADAPTATION",
+                        "node": {
+                            "id": 55501,
+                            "idMal": 55502,
+                            "type": "MANGA",
+                            "format": "MANGA",
+                            "status": "FINISHED",
+                            "title": {"english": "Attack on Hero Manga", "romaji": "Shingeki no Hero"},
+                            "coverImage": {"large": "https://cdn.example.com/manga.jpg"},
+                            "averageScore": 88,
+                        },
+                    }
+                ]
+            },
+        }
+        anime_manga = await AnimeService.upsert_from_anilist(db, manga_payload, commit=True)
+        assert anime_manga.relations_json is not None
+        parsed_rels = json.loads(anime_manga.relations_json)
+        assert len(parsed_rels) == 1
+        assert parsed_rels[0]["media_type"] == "MANGA"
+        assert parsed_rels[0]["url"] == "https://anilist.co/manga/55501"
+        await db.delete(anime_manga)
+
+        # Verify _to_list_item includes start_date, end_date, aired_string
+        from datetime import date as _date
+        anime.start_date = _date(2024, 1, 10)
+        anime.end_date = _date(2024, 3, 28)
+        list_item = AnimeService._to_list_item(anime)
+        assert list_item.start_date == _date(2024, 1, 10)
+        assert list_item.end_date == _date(2024, 3, 28)
+        assert list_item.aired_string == "Jan 2024 – Mar 2024"
+
+        # Verify AnimeDetailResponse exposes trailer_site & normalized trailer_thumbnail
+        from app.api.anime import _format_anime_detail_response
+        anime.trailer_thumbnail = "/media/cached/trailers/999901.jpg"
+        detail_res = await _format_anime_detail_response(anime, db)
+        assert detail_res.trailer_site == "youtube"
+        assert detail_res.trailer_thumbnail == "http://localhost:8000/media/cached/trailers/999901.jpg"
+
         # Clean up test entry
         await db.delete(anime)
         await db.commit()

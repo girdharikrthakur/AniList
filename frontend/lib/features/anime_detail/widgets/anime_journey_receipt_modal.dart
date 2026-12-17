@@ -53,12 +53,14 @@ class AnimeJourneyReceiptModal extends ConsumerWidget {
         constraints: const BoxConstraints(maxWidth: 420),
         child: receiptAsync.when(
           loading: () => GlassContainer(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: AniSurfaceStyle.dialogBorderRadiusOf(context),
+            tier: GlassSurfaceTier.overlay,
             padding: const EdgeInsets.all(24),
             child: const ShimmerAdminListSkeleton(itemCount: 4),
           ),
           error: (e, _) => GlassContainer(
-            borderRadius: BorderRadius.circular(18),
+            borderRadius: AniSurfaceStyle.dialogBorderRadiusOf(context),
+            tier: GlassSurfaceTier.overlay,
             padding: const EdgeInsets.all(24),
             child: ErrorStateWidget.fromError(
               error: e,
@@ -82,7 +84,8 @@ class AnimeJourneyReceiptModal extends ConsumerWidget {
                 children: [
                   // Receipt Container
                   GlassContainer(
-                    borderRadius: BorderRadius.circular(18),
+                    borderRadius: AniSurfaceStyle.dialogBorderRadiusOf(context),
+                    tier: GlassSurfaceTier.overlay,
                     shadows: AppShadows.elevation2(context),
                     padding: const EdgeInsets.all(24),
                     child: Column(
@@ -188,7 +191,7 @@ class AnimeJourneyReceiptModal extends ConsumerWidget {
                             padding: const EdgeInsets.all(8),
                             decoration: BoxDecoration(
                               color: isDark ? Colors.black26 : Colors.black.withValues(alpha: 0.04),
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                             ),
                             child: Text(
                               '"${receipt.favoriteEpisodeNote!.noteText}"',
@@ -252,7 +255,7 @@ Receipt Code: ${receipt.receiptCode}
 Logged on AniTrack
 ''';
                           Clipboard.setData(ClipboardData(text: summary));
-                          AniToast.success(context, 'Receipt copied to clipboard!');
+                          InAppNotification.success(context, 'Receipt copied to clipboard!');
                         },
                       ),
                       AniButton.outline(

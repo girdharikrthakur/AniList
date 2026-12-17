@@ -4,6 +4,8 @@ import time
 import uuid
 from collections import deque
 from datetime import datetime, timedelta
+
+from app.core.time_utils import ensure_utc, utc_now
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from app.schemas.admin import (
@@ -107,6 +109,57 @@ class SecurityMonitorService:
 
     TRAVERSAL_PATTERN = re.compile(r"(\.\./|\.\.\\|%2e%2e%2f|%252e%252e%252f)", re.IGNORECASE)
 
+    @staticmethod
+    def _distributed_store():
+        from app.services.security_distributed_store import SecurityDistributedStore
+
+        return SecurityDistributedStore
+
+    @staticmethod
+    def _sanitize_telemetry_query(query_string: str) -> str:
+        """Mask sensitive token/secret query values before storing telemetry samples."""
+        if not query_string:
+            return ""
+        from urllib.parse import parse_qsl, urlencode
+
+        sensitive = {
+            "token",
+            "access_token",
+            "refresh_token",
+            "password",
+            "secret",
+            "otp",
+            "code",
+            "api_key",
+            "metrics_token",
+            "sig",
+        }
+        try:
+            pairs = parse_qsl(query_string, keep_blank_values=True)
+            if not pairs:
+                return query_string[:512]
+            sanitized = [
+                (k, "[REDACTED]" if k.lower() in sensitive else v)
+                for k, v in pairs
+            ]
+            return urlencode(sanitized)[:512]
+        except Exception:
+            return "[REDACTED]"
+
+    @classmethod
+    async def warm_distributed_state(cls) -> None:
+        """Warm Redis and local quarantine state from persistent DB storage on worker startup."""
+        store = cls._distributed_store()
+        persisted = await store.load_persisted_quarantines_async()
+        cfg = store.load_auto_quarantine_config()
+        with cls._lock:
+            for ip, exp_ts in persisted:
+                cls._quarantined_ips.add(ip)
+                if exp_ts is not None:
+                    cls._quarantined_ips_ttl[ip] = exp_ts
+            if cfg is not None:
+                cls.auto_quarantine_enabled, cls.auto_quarantine_threshold = cfg
+
     @classmethod
     def initialize_seeds(cls) -> None:
         """Pure live mode: no mock or seed data. Incidents and actors populate strictly from live traffic."""
@@ -114,7 +167,8 @@ class SecurityMonitorService:
 
     @classmethod
     def reset_state(cls) -> None:
-        """Clear all in-memory incidents, actors, quarantined hosts, and query logs."""
+        """Clear all in-memory and Redis-backed incidents, actors, quarantined hosts, and query logs."""
+        cls._distributed_store().reset_redis_state()
         with cls._lock:
             cls._incidents.clear()
             cls._quarantined_ips.clear()
@@ -179,6 +233,15 @@ class SecurityMonitorService:
         clean_ip = normalize_ip(ip)
         if is_loopback_or_private_ip(clean_ip):
             return False
+        redis_decision = cls._distributed_store().check_quarantined_redis(clean_ip)
+        if redis_decision is not None:
+            with cls._lock:
+                if redis_decision:
+                    cls._quarantined_ips.add(clean_ip)
+                else:
+                    cls._quarantined_ips.discard(clean_ip)
+                    cls._quarantined_ips_ttl.pop(clean_ip, None)
+            return redis_decision
         now_ts = time.time()
         with cls._lock:
             if clean_ip in cls._quarantined_ips:
@@ -190,6 +253,72 @@ class SecurityMonitorService:
                     return False
                 return True
             return False
+
+    @classmethod
+    def _apply_quarantine_state(
+        cls,
+        clean_ip: str,
+        reason: str,
+        ttl_seconds: Optional[int],
+        quarantined_by: str = "Super Admin",
+    ) -> Optional[datetime]:
+        store = cls._distributed_store()
+        store.set_quarantined_redis(clean_ip, ttl_seconds=ttl_seconds)
+        expires_dt: Optional[datetime] = None
+        with cls._lock:
+            cls._quarantined_ips.add(clean_ip)
+            if ttl_seconds:
+                cls._quarantined_ips_ttl[clean_ip] = time.time() + ttl_seconds
+                from datetime import timezone
+                expires_dt = datetime.now(timezone.utc) + timedelta(seconds=int(ttl_seconds))
+            else:
+                cls._quarantined_ips_ttl.pop(clean_ip, None)
+
+            for inc in cls._incidents:
+                if normalize_ip(inc.source_ip) == clean_ip:
+                    inc.is_quarantined = True
+                    inc.status = "QUARANTINED"
+                    if not any("Quarantine Active" in s.title for s in inc.attack_flow):
+                        inc.attack_flow.append(
+                            AttackFlowStage(
+                                stage_number=len(inc.attack_flow) + 1,
+                                title=f"{len(inc.attack_flow) + 1}. Live Administrative Quarantine Active",
+                                status="CONTAINED",
+                                detail=f"IP {clean_ip} was quarantined. All incoming connections from this host are immediately rejected with HTTP 403 Forbidden.",
+                                timestamp=utc_now(),
+                                evidence={"quarantined_by": quarantined_by, "reason": reason},
+                            )
+                        )
+                    store.upsert_incident_redis(inc.model_dump())
+
+            existing_actor = cls._threat_actors.get(clean_ip)
+            now_dt = utc_now()
+            if existing_actor:
+                existing_actor.is_quarantined = True
+                existing_actor.last_seen_at = now_dt
+                store.upsert_threat_actor_redis(existing_actor.model_dump())
+            else:
+                infra = ThreatIntelService.classify_ip(clean_ip)
+                actor_item = ThreatActorItem(
+                    ip=clean_ip,
+                    threat_score=100.0,
+                    risk_level="CRITICAL",
+                    infrastructure_type=infra.get("infrastructure_type", "UNKNOWN"),
+                    asn=infra.get("asn", "AS_MANUAL"),
+                    organization=infra.get("organization", reason or "Admin Manual Quarantine"),
+                    country_code=infra.get("country_code"),
+                    country_name=infra.get("country_name", "Unknown"),
+                    total_queries=0,
+                    total_incidents=0,
+                    attack_vectors=["MANUAL_QUARANTINE"],
+                    is_spoofed_browser=False,
+                    is_quarantined=True,
+                    first_seen_at=now_dt,
+                    last_seen_at=now_dt,
+                )
+                cls._threat_actors[clean_ip] = actor_item
+                store.upsert_threat_actor_redis(actor_item.model_dump())
+        return expires_dt
 
     @classmethod
     def quarantine_ip(
@@ -206,54 +335,17 @@ class SecurityMonitorService:
                 is_quarantined=False,
                 message=f"Cannot quarantine local loopback or private network IP address ({clean_ip}).",
             )
-
-        with cls._lock:
-            cls._quarantined_ips.add(clean_ip)
-            if ttl_seconds:
-                cls._quarantined_ips_ttl[clean_ip] = time.time() + ttl_seconds
-            else:
-                cls._quarantined_ips_ttl.pop(clean_ip, None)
-
-            for inc in cls._incidents:
-                if normalize_ip(inc.source_ip) == clean_ip:
-                    inc.is_quarantined = True
-                    inc.status = "QUARANTINED"
-                    # Add containment confirmation stage if not already present
-                    if not any("Quarantine Active" in s.title for s in inc.attack_flow):
-                        inc.attack_flow.append(
-                            AttackFlowStage(
-                                stage_number=len(inc.attack_flow) + 1,
-                                title=f"{len(inc.attack_flow) + 1}. Live Administrative Quarantine Active",
-                                status="CONTAINED",
-                                detail=f"IP {clean_ip} was quarantined. All incoming connections from this host are immediately rejected with HTTP 403 Forbidden.",
-                                timestamp=datetime.utcnow(),
-                                evidence={"quarantined_by": "Super Admin", "reason": reason},
-                            )
-                        )
-
-            existing_actor = cls._threat_actors.get(clean_ip)
-            now_dt = datetime.utcnow()
-            if existing_actor:
-                existing_actor.is_quarantined = True
-                existing_actor.last_seen_at = now_dt
-            else:
-                infra = ThreatIntelService.classify_ip(clean_ip)
-                cls._threat_actors[clean_ip] = ThreatActorItem(
-                    ip=clean_ip,
-                    threat_score=100.0,
-                    risk_level="CRITICAL",
-                    infrastructure_type=infra.get("infrastructure_type", "UNKNOWN"),
-                    asn=infra.get("asn", "AS_MANUAL"),
-                    organization=infra.get("organization", reason or "Admin Manual Quarantine"),
-                    country_code=infra.get("country_code"),
-                    total_queries=0,
-                    total_incidents=0,
-                    attack_vectors=["MANUAL_QUARANTINE"],
-                    is_spoofed_browser=False,
-                    is_quarantined=True,
-                    first_seen_at=now_dt,
-                    last_seen_at=now_dt,
-                )
+        expires_dt = cls._apply_quarantine_state(clean_ip, reason, ttl_seconds)
+        store = cls._distributed_store()
+        store.schedule_async(
+            store.persist_quarantine_async(
+                ip_address=clean_ip,
+                reason=reason,
+                quarantined_by="Super Admin",
+                expires_at=expires_dt,
+                is_active=True,
+            )
+        )
         return QuarantineIpResponse(
             success=True,
             ip=clean_ip,
@@ -262,18 +354,85 @@ class SecurityMonitorService:
         )
 
     @classmethod
-    def unquarantine_ip(cls, ip: str) -> QuarantineIpResponse:
+    async def quarantine_ip_async(
+        cls,
+        ip: str,
+        reason: str = "Admin manual quarantine",
+        ttl_seconds: Optional[int] = 86400,
+        quarantined_by: str = "Super Admin",
+    ) -> QuarantineIpResponse:
         clean_ip = normalize_ip(ip)
+        if is_loopback_or_private_ip(clean_ip):
+            return QuarantineIpResponse(
+                success=False,
+                ip=clean_ip,
+                is_quarantined=False,
+                message=f"Cannot quarantine local loopback or private network IP address ({clean_ip}).",
+            )
+        expires_dt = cls._apply_quarantine_state(clean_ip, reason, ttl_seconds, quarantined_by=quarantined_by)
+        await cls._distributed_store().persist_quarantine_async(
+            ip_address=clean_ip,
+            reason=reason,
+            quarantined_by=quarantined_by,
+            expires_at=expires_dt,
+            is_active=True,
+        )
+        return QuarantineIpResponse(
+            success=True,
+            ip=clean_ip,
+            is_quarantined=True,
+            message=f"IP {clean_ip} has been successfully quarantined. All requests from this host are blocked.",
+        )
+
+    @classmethod
+    def _apply_unquarantine_state(cls, clean_ip: str) -> None:
+        store = cls._distributed_store()
+        store.clear_quarantined_redis(clean_ip)
         with cls._lock:
             cls._quarantined_ips.discard(clean_ip)
             cls._quarantined_ips_ttl.pop(clean_ip, None)
             existing_actor = cls._threat_actors.get(clean_ip)
             if existing_actor:
                 existing_actor.is_quarantined = False
+                store.upsert_threat_actor_redis(existing_actor.model_dump())
             for inc in cls._incidents:
                 if normalize_ip(inc.source_ip) == clean_ip:
                     inc.is_quarantined = False
                     inc.status = "CONTAINED"
+                    store.upsert_incident_redis(inc.model_dump())
+
+    @classmethod
+    def unquarantine_ip(cls, ip: str) -> QuarantineIpResponse:
+        clean_ip = normalize_ip(ip)
+        cls._apply_unquarantine_state(clean_ip)
+        store = cls._distributed_store()
+        store.schedule_async(
+            store.persist_quarantine_async(
+                ip_address=clean_ip,
+                reason="Removed from quarantine jail",
+                quarantined_by="Super Admin",
+                expires_at=None,
+                is_active=False,
+            )
+        )
+        return QuarantineIpResponse(
+            success=True,
+            ip=clean_ip,
+            is_quarantined=False,
+            message=f"IP {clean_ip} has been removed from quarantine.",
+        )
+
+    @classmethod
+    async def unquarantine_ip_async(cls, ip: str, actor_name: str = "Super Admin") -> QuarantineIpResponse:
+        clean_ip = normalize_ip(ip)
+        cls._apply_unquarantine_state(clean_ip)
+        await cls._distributed_store().persist_quarantine_async(
+            ip_address=clean_ip,
+            reason="Removed from quarantine jail",
+            quarantined_by=actor_name,
+            expires_at=None,
+            is_active=False,
+        )
         return QuarantineIpResponse(
             success=True,
             ip=clean_ip,
@@ -318,16 +477,20 @@ class SecurityMonitorService:
         if any(scanner in ua_lower for scanner in ["sqlmap", "nikto", "acunetix", "nmap", "dirbuster"]):
             return True, "AUTOMATED_SCANNER", user_agent
 
-        # 4. Auth Brute Force Anomaly Check
+        # 4. Auth Brute Force Anomaly Check (distributed Redis window when available)
         if path.startswith("/api/v1/auth/login") and status_code in (401, 403):
-            now_ts = time.time()
-            with cls._lock:
-                logins = cls._ip_failed_logins.setdefault(client_ip, [])
-                logins.append(now_ts)
-                # Keep last 60 seconds
-                cls._ip_failed_logins[client_ip] = [t for t in logins if now_ts - t <= 60.0]
-                if len(cls._ip_failed_logins[client_ip]) >= 5:
-                    return True, "AUTH_BRUTE_FORCE", f"{len(cls._ip_failed_logins[client_ip])} failed logins in 60s"
+            redis_count = cls._distributed_store().incr_window_counter("fl", client_ip, window_seconds=60)
+            if redis_count is not None:
+                if redis_count >= 5:
+                    return True, "AUTH_BRUTE_FORCE", f"{redis_count} failed logins in 60s"
+            else:
+                now_ts = time.time()
+                with cls._lock:
+                    logins = cls._ip_failed_logins.setdefault(client_ip, [])
+                    logins.append(now_ts)
+                    cls._ip_failed_logins[client_ip] = [t for t in logins if now_ts - t <= 60.0]
+                    if len(cls._ip_failed_logins[client_ip]) >= 5:
+                        return True, "AUTH_BRUTE_FORCE", f"{len(cls._ip_failed_logins[client_ip])} failed logins in 60s"
 
         return False, None, None
 
@@ -357,7 +520,7 @@ class SecurityMonitorService:
 
         req_id = request_id or uuid.uuid4().hex[:12]
         endpoint = cls.normalize_endpoint(path)
-        now = datetime.utcnow()
+        now = utc_now()
 
         h_map = {k.lower(): v for k, v in (headers or {}).items()}
         c_platform = client_platform or h_map.get("x-client-platform")
@@ -376,10 +539,23 @@ class SecurityMonitorService:
         infra = ThreatIntelService.classify_ip(client_ip)
         is_spoofed, spoof_reason = ThreatIntelService.detect_user_agent_spoofing(user_agent or "", headers)
 
+        store = cls._distributed_store()
+        safe_query_string = cls._sanitize_telemetry_query(query_string)
+        shared_cfg = store.load_auto_quarantine_config()
+        if shared_cfg is not None:
+            cls.auto_quarantine_enabled, cls.auto_quarantine_threshold = shared_cfg
+
+        redis_reqs = store.incr_window_counter("req", client_ip, window_seconds=86400)
+        redis_errs = (
+            store.incr_window_counter("err", client_ip, window_seconds=86400)
+            if status_code >= 400
+            else None
+        )
+
         with cls._lock:
-            cls._ip_request_counts[client_ip] = cls._ip_request_counts.get(client_ip, 0) + 1
+            cls._ip_request_counts[client_ip] = redis_reqs if redis_reqs is not None else (cls._ip_request_counts.get(client_ip, 0) + 1)
             if status_code >= 400:
-                cls._ip_error_counts[client_ip] = cls._ip_error_counts.get(client_ip, 0) + 1
+                cls._ip_error_counts[client_ip] = redis_errs if redis_errs is not None else (cls._ip_error_counts.get(client_ip, 0) + 1)
             prior_calls = cls._ip_request_counts[client_ip]
             recent_errs = cls._ip_error_counts.get(client_ip, 0)
 
@@ -429,7 +605,7 @@ class SecurityMonitorService:
                 actor_profile = cls._threat_actors.get(client_ip)
                 risk_lvl = "CRITICAL" if threat_score >= 75 else "HIGH" if threat_score >= 50 else "MEDIUM"
                 if not actor_profile:
-                    cls._threat_actors[client_ip] = ThreatActorItem(
+                    actor_profile = ThreatActorItem(
                         ip=client_ip,
                         asn=infra["asn"],
                         organization=infra["organization"],
@@ -447,6 +623,7 @@ class SecurityMonitorService:
                         is_quarantined=client_ip in cls._quarantined_ips,
                         is_spoofed_browser=is_spoofed,
                     )
+                    cls._threat_actors[client_ip] = actor_profile
                 else:
                     actor_profile.total_queries += 1
                     actor_profile.last_seen_at = now
@@ -459,6 +636,7 @@ class SecurityMonitorService:
                         actor_profile.targeted_endpoints.append(endpoint)
                     actor_profile.is_quarantined = client_ip in cls._quarantined_ips
                     actor_profile.risk_level = "CRITICAL" if actor_profile.threat_score >= 75 else "HIGH" if actor_profile.threat_score >= 50 else "MEDIUM"
+                store.upsert_threat_actor_redis(actor_profile.model_dump())
 
             # Automated Defensive Quarantine Rule (Strictly ignores local/private network)
             # Requires an active threat vector OR high threat score >= threshold with verified malicious indicator
@@ -467,10 +645,22 @@ class SecurityMonitorService:
                     if client_ip not in cls._quarantined_ips and not is_loopback_or_private_ip(client_ip):
                         cls._quarantined_ips.add(client_ip)
                         cls._quarantined_ips_ttl[client_ip] = time.time() + 86400.0  # Default 24-hour TTL
+                        store.set_quarantined_redis(client_ip, ttl_seconds=86400)
+                        from datetime import timezone
+                        store.schedule_async(
+                            store.persist_quarantine_async(
+                                ip_address=client_ip,
+                                reason=f"Auto-quarantine ({threat_type or 'ANOMALY'}) score={threat_score}",
+                                quarantined_by="auto_quarantine",
+                                expires_at=datetime.now(timezone.utc) + timedelta(seconds=86400),
+                                is_active=True,
+                            )
+                        )
                         for inc in cls._incidents:
                             if inc.source_ip == client_ip:
                                 inc.is_quarantined = True
                                 inc.status = "QUARANTINED"
+                                store.upsert_incident_redis(inc.model_dump())
 
             # If threat detected, reconstruct live attack kill-chain incident (Excludes loopback)
             if is_threat and threat_type and not is_loopback_or_private_ip(client_ip):
@@ -487,13 +677,14 @@ class SecurityMonitorService:
                 )
 
                 if existing:
-                    # Append evidence to stage 3
-                    raw_payload = query_string or path
+                    raw_payload = safe_query_string or path
                     if len(existing.attack_flow) >= 3:
                         existing.attack_flow[2].evidence = {
                             "additional_probes": raw_payload,
                             "repeat_count": 2,
                         }
+                    store.upsert_incident_redis(existing.model_dump())
+                    store.schedule_async(store.persist_incident_async(existing.model_dump()))
                 else:
                     inc_id = f"INC-2026-{uuid.uuid4().hex[:4].upper()}"
                     attack_stages = [
@@ -520,7 +711,7 @@ class SecurityMonitorService:
                             status="DETECTED",
                             detail=f"Heuristic pattern analyzer recognized signature for threat category `{threat_type}`. Threat score computed at {threat_score}/100.",
                             timestamp=now,
-                            evidence={"query_string": query_string, "threat_signature": threat_evidence, "calculated_score": threat_score},
+                            evidence={"query_string": safe_query_string, "threat_signature": threat_evidence, "calculated_score": threat_score},
                         ),
                         AttackFlowStage(
                             stage_number=3,
@@ -528,7 +719,7 @@ class SecurityMonitorService:
                             status="BLOCKED" if status_code in (400, 401, 403, 422) else "CONTAINED",
                             detail=f"Malicious sequence `{threat_evidence}` detected in query context. Payload evaluated against database access barriers.",
                             timestamp=now,
-                            evidence={"raw_input": query_string or path, "threat_type": threat_type},
+                            evidence={"raw_input": safe_query_string or path, "threat_type": threat_type},
                         ),
                         AttackFlowStage(
                             stage_number=4,
@@ -552,36 +743,37 @@ class SecurityMonitorService:
                         ),
                     ]
 
-                    cls._incidents.insert(
-                        0,
-                        SecurityIncidentItem(
-                            id=inc_id,
-                            title=f"{threat_type.replace('_', ' ').title()} Attempt via {endpoint}",
-                            severity="CRITICAL" if threat_type == "SQL_INJECTION" or threat_score >= 80 else "HIGH",
-                            threat_type=threat_type,
-                            source_ip=client_ip,
-                            location_hint=f"{infra['organization']}, {infra['country_name']}",
-                            target_endpoint=endpoint,
-                            status="QUARANTINED" if client_ip in cls._quarantined_ips else "CONTAINED",
-                            detected_at=now,
-                            summary=f"Heuristic engine intercepted {threat_type} attempt on `{endpoint}` from host {client_ip} ({infra['asn']}). Risk score: {threat_score}/100.",
-                            attack_flow=attack_stages,
-                            threat_score=threat_score,
-                            infrastructure_type=infra["infrastructure_type"],
-                            asn=infra["asn"],
-                            organization=infra["organization"],
-                            country_code=infra["country_code"],
-                            is_spoofed_browser=is_spoofed,
-                            is_quarantined=client_ip in cls._quarantined_ips,
-                        ),
+                    new_inc = SecurityIncidentItem(
+                        id=inc_id,
+                        title=f"{threat_type.replace('_', ' ').title()} Attempt via {endpoint}",
+                        severity="CRITICAL" if threat_type == "SQL_INJECTION" or threat_score >= 80 else "HIGH",
+                        threat_type=threat_type,
+                        source_ip=client_ip,
+                        location_hint=f"{infra['organization']}, {infra['country_name']}",
+                        target_endpoint=endpoint,
+                        status="QUARANTINED" if client_ip in cls._quarantined_ips else "CONTAINED",
+                        detected_at=now,
+                        summary=f"Heuristic engine intercepted {threat_type} attempt on `{endpoint}` from host {client_ip} ({infra['asn']}). Risk score: {threat_score}/100.",
+                        attack_flow=attack_stages,
+                        threat_score=threat_score,
+                        infrastructure_type=infra["infrastructure_type"],
+                        asn=infra["asn"],
+                        organization=infra["organization"],
+                        country_code=infra["country_code"],
+                        is_spoofed_browser=is_spoofed,
+                        is_quarantined=client_ip in cls._quarantined_ips,
                     )
+                    cls._incidents.insert(0, new_inc)
+                    inc_payload = new_inc.model_dump()
+                    store.upsert_incident_redis(inc_payload)
+                    store.schedule_async(store.persist_incident_async(inc_payload))
 
     @classmethod
     def get_endpoint_metrics(cls) -> ApiEndpointCatalogResponse:
         """Compute rolling telemetry metrics (avg, p95, p99, error rates) per API endpoint."""
         cls.initialize_seeds()
 
-        now = datetime.utcnow()
+        now = utc_now()
         cutoff_24h = now - timedelta(hours=24)
 
         with cls._lock:
@@ -590,7 +782,7 @@ class SecurityMonitorService:
         # Group logs by endpoint + method
         endpoint_stats: Dict[Tuple[str, str], List[ApiQueryLogItem]] = {}
         for log in logs:
-            if log.timestamp >= cutoff_24h:
+            if log.timestamp and ensure_utc(log.timestamp) >= cutoff_24h:
                 key = (log.endpoint, log.method)
                 endpoint_stats.setdefault(key, []).append(log)
 
@@ -791,6 +983,41 @@ class SecurityMonitorService:
         )
 
     @classmethod
+    def _merged_incidents(cls) -> List[SecurityIncidentItem]:
+        store = cls._distributed_store()
+        redis_items = store.list_incidents_redis()
+        with cls._lock:
+            by_id: Dict[str, SecurityIncidentItem] = {i.id: i for i in cls._incidents}
+        if redis_items:
+            for raw in redis_items:
+                try:
+                    item = SecurityIncidentItem(**raw)
+                    if item.id not in by_id:
+                        by_id[item.id] = item
+                except Exception:
+                    continue
+        merged = list(by_id.values())
+        merged.sort(key=lambda i: i.detected_at, reverse=True)
+        return merged
+
+    @classmethod
+    def _merged_actors(cls) -> List[ThreatActorItem]:
+        store = cls._distributed_store()
+        redis_actors = store.list_threat_actors_redis()
+        with cls._lock:
+            by_ip: Dict[str, ThreatActorItem] = dict(cls._threat_actors)
+        if redis_actors:
+            for raw in redis_actors:
+                try:
+                    actor = ThreatActorItem(**raw)
+                    existing = by_ip.get(actor.ip)
+                    if existing is None or ensure_utc(actor.last_seen_at) > ensure_utc(existing.last_seen_at):
+                        by_ip[actor.ip] = actor
+                except Exception:
+                    continue
+        return list(by_ip.values())
+
+    @classmethod
     def get_incidents(
         cls,
         severity: Optional[str] = None,
@@ -798,9 +1025,8 @@ class SecurityMonitorService:
     ) -> SecurityIncidentPagination:
         """Retrieve recorded security incidents with reconstructed attack kill-chain flows."""
         cls.initialize_seeds()
-
-        with cls._lock:
-            incidents = list(cls._incidents)
+        all_incidents = cls._merged_incidents()
+        incidents = list(all_incidents)
 
         if severity and severity.upper() != "ALL":
             incidents = [i for i in incidents if i.severity.upper() == severity.upper()]
@@ -808,9 +1034,10 @@ class SecurityMonitorService:
         if status and status.upper() != "ALL":
             incidents = [i for i in incidents if i.status.upper() == status.upper()]
 
-        critical_count = sum(1 for i in cls._incidents if i.severity == "CRITICAL")
-        high_count = sum(1 for i in cls._incidents if i.severity == "HIGH")
-        quarantined_count = len(cls._quarantined_ips)
+        critical_count = sum(1 for i in all_incidents if i.severity == "CRITICAL")
+        high_count = sum(1 for i in all_incidents if i.severity == "HIGH")
+        redis_q_count = cls._distributed_store().count_quarantined_redis()
+        quarantined_count = redis_q_count if redis_q_count is not None else len(cls._quarantined_ips)
 
         return SecurityIncidentPagination(
             incidents=incidents,
@@ -823,32 +1050,38 @@ class SecurityMonitorService:
     @classmethod
     def get_incident_by_id(cls, incident_id: str) -> Optional[SecurityIncidentItem]:
         cls.initialize_seeds()
-        with cls._lock:
-            return next((i for i in cls._incidents if i.id == incident_id), None)
+        for inc in cls._merged_incidents():
+            if inc.id == incident_id:
+                return inc
+        return None
 
     @classmethod
     def get_threat_intel_overview(cls) -> ThreatIntelOverview:
         """Retrieve aggregated Threat Intelligence metrics across all monitored ingress hosts."""
         cls.initialize_seeds()
-        with cls._lock:
-            actors = list(cls._threat_actors.values())
-            quarantined_count = len(cls._quarantined_ips)
-            critical_count = sum(1 for a in actors if a.risk_level == "CRITICAL")
-            datacenter_count = sum(1 for a in actors if a.infrastructure_type == "DATACENTER_VPS")
-            tor_count = sum(1 for a in actors if a.infrastructure_type == "TOR_VPN_PROXY")
-            avg_score = round(sum(a.threat_score for a in actors) / len(actors), 1) if actors else 0.0
+        actors = cls._merged_actors()
+        store = cls._distributed_store()
+        redis_q_count = store.count_quarantined_redis()
+        shared_cfg = store.load_auto_quarantine_config()
+        if shared_cfg is not None:
+            cls.auto_quarantine_enabled, cls.auto_quarantine_threshold = shared_cfg
+        quarantined_count = redis_q_count if redis_q_count is not None else len(cls._quarantined_ips)
+        critical_count = sum(1 for a in actors if a.risk_level == "CRITICAL")
+        datacenter_count = sum(1 for a in actors if a.infrastructure_type == "DATACENTER_VPS")
+        tor_count = sum(1 for a in actors if a.infrastructure_type == "TOR_VPN_PROXY")
+        avg_score = round(sum(a.threat_score for a in actors) / len(actors), 1) if actors else 0.0
 
-            return ThreatIntelOverview(
-                total_threat_actors=len(actors),
-                quarantined_ips_count=quarantined_count,
-                critical_risk_count=critical_count,
-                datacenter_ips_count=datacenter_count,
-                tor_proxy_ips_count=tor_count,
-                avg_threat_score=avg_score,
-                auto_quarantine_enabled=cls.auto_quarantine_enabled,
-                auto_quarantine_threshold=cls.auto_quarantine_threshold,
-                timestamp=datetime.utcnow(),
-            )
+        return ThreatIntelOverview(
+            total_threat_actors=len(actors),
+            quarantined_ips_count=quarantined_count,
+            critical_risk_count=critical_count,
+            datacenter_ips_count=datacenter_count,
+            tor_proxy_ips_count=tor_count,
+            avg_threat_score=avg_score,
+            auto_quarantine_enabled=cls.auto_quarantine_enabled,
+            auto_quarantine_threshold=cls.auto_quarantine_threshold,
+            timestamp=utc_now(),
+        )
 
     @classmethod
     def get_threat_actors(
@@ -862,11 +1095,10 @@ class SecurityMonitorService:
     ) -> ThreatActorPagination:
         """Filter and retrieve tracked Threat Actor dossiers with ASN and risk profiling."""
         cls.initialize_seeds()
-        with cls._lock:
-            actors = list(cls._threat_actors.values())
+        actors = cls._merged_actors()
 
         # Sort: highest threat score first, then newest
-        actors.sort(key=lambda a: (a.threat_score, a.last_seen_at), reverse=True)
+        actors.sort(key=lambda a: (a.threat_score, ensure_utc(a.last_seen_at)), reverse=True)
 
         if quarantined_only:
             actors = [a for a in actors if a.is_quarantined]
@@ -909,14 +1141,20 @@ class SecurityMonitorService:
     @classmethod
     def get_threat_actor_by_ip(cls, ip: str) -> Optional[ThreatActorItem]:
         cls.initialize_seeds()
-        with cls._lock:
-            return cls._threat_actors.get(ip)
+        for actor in cls._merged_actors():
+            if actor.ip == ip:
+                return actor
+        return None
 
     @classmethod
     def set_auto_quarantine_rules(cls, enabled: bool, threshold: int = 80) -> Dict[str, Any]:
         with cls._lock:
             cls.auto_quarantine_enabled = enabled
             cls.auto_quarantine_threshold = max(10, min(100, threshold))
+            cls._distributed_store().save_auto_quarantine_config(
+                cls.auto_quarantine_enabled,
+                cls.auto_quarantine_threshold,
+            )
             return {
                 "auto_quarantine_enabled": cls.auto_quarantine_enabled,
                 "auto_quarantine_threshold": cls.auto_quarantine_threshold,

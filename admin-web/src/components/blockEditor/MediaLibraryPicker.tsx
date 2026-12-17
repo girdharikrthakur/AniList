@@ -1,6 +1,16 @@
 import React, { useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { Upload, Search, Image as ImageIcon, Video, Music, Check, Loader2, AlertCircle, X } from 'lucide-react';
+import {
+  IconAlertCircle,
+  IconImage,
+  IconLoader,
+  IconMusic,
+  IconSearchMinimal,
+  IconUpload,
+  IconVideo,
+  IconX,
+} from '../MinimalistIcons';
+import { interactiveSurfaceProps } from '../../lib/a11y';
 import { adminApi, resolveMediaUrl } from '../../lib/api';
 import { extractErrorMessage } from '../../lib/errorUtils';
 
@@ -93,13 +103,14 @@ export const MediaLibraryPicker: React.FC<MediaLibraryPickerProps> = ({
           accept="image/*,video/*,audio/*"
           onChange={handleFileInput}
           disabled={isUploading}
+          aria-label="Upload image, video, or audio file"
           className="absolute inset-0 opacity-0 cursor-pointer w-full h-full"
         />
         <div className="flex flex-col items-center justify-center space-y-1.5">
           {isUploading ? (
-            <Loader2 className="h-5 w-5 animate-spin text-orange-500" />
+            <IconLoader className="h-5 w-5 animate-spin text-orange-500" />
           ) : (
-            <Upload className="h-5 w-5 text-orange-500" />
+            <IconUpload className="h-5 w-5 text-orange-500" />
           )}
           <span className="font-semibold text-slate-800 dark:text-slate-200">
             {isUploading ? 'Uploading to Storage...' : 'Drop media here or click to upload'}
@@ -114,15 +125,16 @@ export const MediaLibraryPicker: React.FC<MediaLibraryPickerProps> = ({
       {uploadError && (
         <div className="p-2.5 rounded-xl border border-rose-500/30 bg-rose-500/10 text-rose-600 dark:text-rose-400 flex items-center justify-between gap-2 text-xs">
           <div className="flex items-center gap-2 min-w-0">
-            <AlertCircle className="w-4 h-4 shrink-0" />
+            <IconAlertCircle className="w-4 h-4 shrink-0" />
             <span className="truncate">{uploadError}</span>
           </div>
           <button
             type="button"
             onClick={() => setUploadError(null)}
+            aria-label="Dismiss upload error"
             className="p-1 hover:bg-rose-500/20 rounded transition shrink-0"
           >
-            <X className="w-3.5 h-3.5" />
+            <IconX className="w-3.5 h-3.5" />
           </button>
         </div>
       )}
@@ -130,12 +142,13 @@ export const MediaLibraryPicker: React.FC<MediaLibraryPickerProps> = ({
       {/* Filter and Search Bar */}
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+          <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             placeholder="Search media..."
+            aria-label="Search uploaded media"
             className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs outline-none focus:border-orange-500"
           />
         </div>
@@ -160,12 +173,12 @@ export const MediaLibraryPicker: React.FC<MediaLibraryPickerProps> = ({
       <div className="flex-1 min-h-[220px] overflow-y-auto rounded-xl border border-slate-200 dark:border-white/10 p-2 bg-slate-50/30 dark:bg-black/20">
         {isLoading ? (
           <div className="flex items-center justify-center h-32 text-slate-400 gap-2">
-            <Loader2 className="h-4 w-4 animate-spin text-orange-500" />
+            <IconLoader className="h-4 w-4 animate-spin text-orange-500" />
             <span>Loading Media Library...</span>
           </div>
         ) : (data?.items?.length ?? 0) === 0 ? (
           <div className="flex flex-col items-center justify-center h-32 text-slate-400 space-y-1 text-center">
-            <ImageIcon className="h-6 w-6 text-slate-400/50" />
+            <IconImage className="h-6 w-6 text-slate-400/50" />
             <span>No media found</span>
             <span className="text-[10px]">Upload assets above to populate library</span>
           </div>
@@ -175,6 +188,10 @@ export const MediaLibraryPicker: React.FC<MediaLibraryPickerProps> = ({
               <div
                 key={item.id}
                 onClick={() => handleSelect({ url: resolveMediaUrl(item.url), filename: item.filename, type: item.type })}
+                {...interactiveSurfaceProps(
+                  () => handleSelect({ url: resolveMediaUrl(item.url), filename: item.filename, type: item.type }),
+                  `Select media ${item.filename}`
+                )}
                 className="group relative rounded-lg border border-slate-200 dark:border-white/10 overflow-hidden cursor-pointer hover:border-orange-500 bg-white dark:bg-[#141b29] transition aspect-video flex flex-col justify-end"
               >
                 {item.type === 'image' ? (
@@ -186,11 +203,11 @@ export const MediaLibraryPicker: React.FC<MediaLibraryPickerProps> = ({
                   />
                 ) : item.type === 'video' ? (
                   <div className="absolute inset-0 flex items-center justify-center bg-slate-900 text-slate-400">
-                    <Video className="h-6 w-6 text-orange-500" />
+                    <IconVideo className="h-6 w-6 text-orange-500" />
                   </div>
                 ) : (
                   <div className="absolute inset-0 flex items-center justify-center bg-slate-900 text-slate-400">
-                    <Music className="h-6 w-6 text-cyan-500" />
+                    <IconMusic className="h-6 w-6 text-cyan-500" />
                   </div>
                 )}
                 <div className="relative z-10 bg-gradient-to-t from-black/80 via-black/40 to-transparent p-1.5 flex items-center justify-between text-[9px] text-white">

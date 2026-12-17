@@ -177,3 +177,60 @@ async def test_regional_audio_tracks_and_legal_streaming_links(monkeypatch):
                     if u:
                         await db.delete(u)
             await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_va_language_bulk_hydration_and_cover_dub_preference():
+    from app.models.character import Character, VoiceActor
+    from app.schemas.anime import AnimeListItem
+    from app.schemas.user import UserPreferencesData, UserPreferencesPatch
+    from app.services.audio_streaming_service import AudioStreamingService
+
+    prefs = UserPreferencesData()
+    assert prefs.cover_dub_language == "all"
+    patch = UserPreferencesPatch(cover_dub_language="HI")
+    assert patch.cover_dub_language == "HI"
+
+    uid = uuid.uuid4().hex[:8]
+    al_id = 930000 + int(uid[:4], 16)
+    anime_id = None
+
+    try:
+        async with async_session_factory() as db:
+            anime = Anime(
+                anilist_id=al_id,
+                title_romaji=f"VA Hydration {uid}",
+                title_english=f"VA Hydration {uid}",
+                format="TV",
+                status="RELEASING",
+                episodes=None,
+            )
+            db.add(anime)
+            await db.flush()
+            anime_id = anime.id
+
+            ch = Character(anime_id=anime_id, anilist_char_id=880000 + int(uid[:4], 16), name_full="Hero VA", role="MAIN")
+            db.add(ch)
+            await db.flush()
+
+            db.add_all([
+                VoiceActor(character_id=ch.id, name_full="VA En", language="English"),
+                VoiceActor(character_id=ch.id, name_full="VA Hi", language="Hindi"),
+            ])
+            await db.commit()
+
+            card = AnimeListItem(
+                id=anime_id,
+                title_romaji=anime.title_romaji,
+                available_languages=[],
+            )
+            await AudioStreamingService.enrich_available_languages_bulk(db, [card])
+            assert "English" in card.available_languages
+            assert "Hindi" in card.available_languages
+    finally:
+        async with async_session_factory() as db:
+            if anime_id:
+                a = await db.get(Anime, anime_id)
+                if a:
+                    await db.delete(a)
+            await db.commit()

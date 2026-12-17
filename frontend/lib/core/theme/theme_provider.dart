@@ -176,3 +176,71 @@ class FontScaleNotifier extends StateNotifier<double> {
 final fontScaleProvider = StateNotifierProvider<FontScaleNotifier, double>((ref) {
   return FontScaleNotifier(ref);
 });
+
+final customAccentColorProvider = Provider<Color?>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.activeCustomAccentColor));
+});
+
+final customSecondaryColorProvider = Provider<Color?>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.activeCustomSecondaryColor));
+});
+
+final customBackgroundColorProvider = Provider<Color?>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.activeCustomBackgroundColor));
+});
+
+final customForegroundColorProvider = Provider<Color?>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.activeCustomForegroundColor));
+});
+
+final customTextColorProvider = Provider<Color?>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.activeCustomTextColor));
+});
+
+final customBorderColorProvider = Provider<Color?>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.activeCustomBorderColor));
+});
+
+final customShadowColorProvider = Provider<Color?>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.activeCustomShadowColor));
+});
+
+final shadowModeProvider = Provider<String>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.shadowMode));
+});
+
+final fontWeightStepProvider = Provider<int>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.fontWeightStep));
+});
+
+final highContrastModeProvider = Provider<bool>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.highContrastMode));
+});
+
+final densityModeProvider = Provider<String>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.densityMode));
+});
+
+final gridCardSizeProvider = Provider<String>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.gridCardSize));
+});
+
+final listCardSizeProvider = Provider<String>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.listCardSize));
+});
+
+final cornerStyleProvider = Provider<String>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.cornerStyle));
+});
+
+final contentWidthModeProvider = Provider<String>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.contentWidthMode));
+});
+
+final tabularNumeralsProvider = Provider<bool>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.tabularNumerals));
+});
+
+final reducedMotionProvider = Provider<bool>((ref) {
+  return ref.watch(userPreferencesProvider.select((p) => p.reducedMotion));
+});

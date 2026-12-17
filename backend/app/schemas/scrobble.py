@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import ConfigDict, Field, field_validator
+
+from app.schemas.base import UtcBaseModel as BaseModel
 
 
 ALLOWED_SCROBBLE_PROVIDERS = {

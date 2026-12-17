@@ -72,3 +72,25 @@ async def test_voice_actor_endpoint():
         # 3. Query non-existent voice actor
         res_404 = await client.get("/api/v1/voice-actors/NonExistentPersonXYZ999123")
         assert res_404.status_code == 404
+
+
+def test_seiyuu_schemas_normalize_relative_media_urls():
+    from app.schemas.anime import SeiyuuCharacterRole, SeiyuuConstellationNode
+
+    node = SeiyuuConstellationNode(
+        voice_actor_name="Kenjiro Tsuda",
+        voice_actor_image="/media/cached/voice_actors/10.jpg",
+        current_character_name="Nanami",
+        iconic_roles=[
+            SeiyuuCharacterRole(
+                character_name="Seto Kaiba",
+                character_image="media/cached/characters/20.jpg",
+                anime_id=1,
+                anime_title="Yu-Gi-Oh!",
+                anime_cover="/media/cached/covers/1_large.jpg",
+            )
+        ],
+    )
+    assert node.voice_actor_image == "http://localhost:8000/media/cached/voice_actors/10.jpg"
+    assert node.iconic_roles[0].character_image == "http://localhost:8000/media/cached/characters/20.jpg"
+    assert node.iconic_roles[0].anime_cover == "http://localhost:8000/media/cached/covers/1_large.jpg"

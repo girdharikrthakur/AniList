@@ -1,8 +1,10 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.core.time_utils import utc_now
 from app.db.database import Base
+from app.models.base import UTCDateTime
 
 
 class AnimeAudioTrack(Base):
@@ -24,7 +26,7 @@ class AnimeAudioTrack(Base):
     # anilist_va, anilist_origin, streaming_metadata, admin_verified
     verified_source: Mapped[str] = mapped_column(String(50), default="anilist_va", nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False
     )
 
     anime: Mapped["Anime"] = relationship("Anime", back_populates="audio_tracks")

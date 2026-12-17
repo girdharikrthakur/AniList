@@ -31,6 +31,63 @@ class InAppStreamPlayerDialog extends ConsumerStatefulWidget {
   static bool get isSupportedOnCurrentPlatform =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.windows;
 
+  static bool isSafeHttpStreamUrl(String raw) {
+    final uri = Uri.tryParse(raw.trim());
+    if (uri == null || uri.host.isEmpty) return false;
+    final scheme = uri.scheme.toLowerCase();
+    return scheme == 'https' || scheme == 'http';
+  }
+
+  static String buildScopedObserverScript(String allowedHost) {
+    final encodedHost = jsonEncode(allowedHost.trim().toLowerCase());
+    return '''
+(function() {
+  const allowedHost = $encodedHost;
+  const host = (location.hostname || '').toLowerCase();
+  if (location.protocol !== 'https:' && location.protocol !== 'http:') return;
+  if (!allowedHost || !host || (host !== allowedHost && !host.endsWith('.' + allowedHost))) return;
+  if (window.__anitrackObserverInstalled) return;
+  window.__anitrackObserverInstalled = true;
+  let watchedSeconds = 0;
+  let lastTick = Date.now();
+  let lastPost = 0;
+
+  function findEpisodeFromUrlOrTitle() {
+    const src = (location.pathname + ' ' + document.title);
+    const m = src.match(/(?:episode|ep|e)[\\s\\-_.:]*([0-9]{1,4})\\b/i);
+    return m ? parseInt(m[1], 10) : null;
+  }
+
+  function tick() {
+    const now = Date.now();
+    const dt = (now - lastTick) / 1000.0;
+    lastTick = now;
+    const video = document.querySelector('video');
+    if (!video || !isFinite(video.duration) || video.duration <= 0) return;
+    if (!video.paused && !video.ended && dt > 0 && dt <= 2.5) {
+      watchedSeconds += dt;
+    }
+    const pct = Math.min(100, Math.max(0, (video.currentTime / video.duration) * 100));
+    if (now - lastPost >= 4000 || video.ended) {
+      lastPost = now;
+      try {
+        window.chrome?.webview?.postMessage(JSON.stringify({
+          type: 'anitrack_video_progress',
+          url: location.href,
+          title: document.title || '',
+          episode: findEpisodeFromUrlOrTitle(),
+          progressPercent: Number(pct.toFixed(2)),
+          watchedSeconds: Math.floor(watchedSeconds),
+          durationSeconds: Math.floor(video.duration)
+        }));
+      } catch (_) {}
+    }
+  }
+  setInterval(tick, 1000);
+})();
+''';
+  }
+
   static Future<void> open(
     BuildContext context, {
     required int animeId,
@@ -88,49 +145,6 @@ class _InAppStreamPlayerDialogState
   double _progressPct = 0.0;
   int _watchedSeconds = 0;
 
-  static const String _observerScript = r'''
-(function() {
-  if (window.__anitrackObserverInstalled) return;
-  window.__anitrackObserverInstalled = true;
-  let watchedSeconds = 0;
-  let lastTick = Date.now();
-  let lastPost = 0;
-
-  function findEpisodeFromUrlOrTitle() {
-    const src = (location.pathname + ' ' + document.title);
-    const m = src.match(/(?:episode|ep|e)[\s\-_.:]*([0-9]{1,4})\b/i);
-    return m ? parseInt(m[1], 10) : null;
-  }
-
-  function tick() {
-    const now = Date.now();
-    const dt = (now - lastTick) / 1000.0;
-    lastTick = now;
-    const video = document.querySelector('video');
-    if (!video || !isFinite(video.duration) || video.duration <= 0) return;
-    if (!video.paused && !video.ended && dt > 0 && dt <= 2.5) {
-      watchedSeconds += dt;
-    }
-    const pct = Math.min(100, Math.max(0, (video.currentTime / video.duration) * 100));
-    if (now - lastPost >= 4000 || video.ended) {
-      lastPost = now;
-      try {
-        window.chrome?.webview?.postMessage(JSON.stringify({
-          type: 'anitrack_video_progress',
-          url: location.href,
-          title: document.title || '',
-          episode: findEpisodeFromUrlOrTitle(),
-          progressPercent: Number(pct.toFixed(2)),
-          watchedSeconds: Math.floor(watchedSeconds),
-          durationSeconds: Math.floor(video.duration)
-        }));
-      } catch (_) {}
-    }
-  }
-  setInterval(tick, 1000);
-})();
-''';
-
   @override
   void initState() {
     super.initState();
@@ -140,10 +154,19 @@ class _InAppStreamPlayerDialogState
   }
 
   Future<void> _initWebView() async {
+    if (!InAppStreamPlayerDialog.isSafeHttpStreamUrl(widget.streamUrl)) {
+      if (mounted) {
+        setState(() => _failed = true);
+      }
+      return;
+    }
+    final allowedHost = Uri.tryParse(widget.streamUrl)?.host.toLowerCase() ?? '';
     final ctrl = WebviewController();
     try {
       await ctrl.initialize();
-      await ctrl.addScriptToExecuteOnDocumentCreated(_observerScript);
+      await ctrl.addScriptToExecuteOnDocumentCreated(
+        InAppStreamPlayerDialog.buildScopedObserverScript(allowedHost),
+      );
       _msgSub = ctrl.webMessage.listen(_handleWebMessage);
       _urlSub = ctrl.url.listen((newUrl) {
         if (!mounted) return;
@@ -189,8 +212,13 @@ class _InAppStreamPlayerDialogState
     if (data['type'] != 'anitrack_video_progress') return;
     final msgUrl = data['url'] as String?;
     final initialHost = Uri.tryParse(widget.streamUrl)?.host.toLowerCase();
-    final msgHost = msgUrl != null ? Uri.tryParse(msgUrl)?.host.toLowerCase() : null;
-    if (initialHost == null || msgHost == null || msgHost != initialHost) {
+    final msgUri = msgUrl != null ? Uri.tryParse(msgUrl) : null;
+    final msgHost = msgUri?.host.toLowerCase();
+    final msgScheme = msgUri?.scheme.toLowerCase();
+    if (initialHost == null ||
+        msgHost == null ||
+        (msgScheme != 'https' && msgScheme != 'http') ||
+        (msgHost != initialHost && !msgHost.endsWith('.$initialHost'))) {
       return;
     }
 
@@ -293,6 +321,7 @@ class _InAppStreamPlayerDialogState
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Symbols.close),
+          tooltip: 'Close player',
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Column(

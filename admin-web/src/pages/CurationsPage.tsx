@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   IconPin,
   IconTrash,
@@ -18,11 +19,12 @@ import {
   IconChevronUp,
   IconChevronDown,
 } from '../components/MinimalistIcons';
-import { adminApi } from '../lib/api';
+import { adminApi, resolveMediaUrl } from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { EmptyState } from '../components/EmptyState';
 import { ErrorStateCard } from '../components/ErrorStateCard';
+import { useConfirm } from '../components/ConfirmModal';
 import { HallOfFamePodiumConsole } from '../components/HallOfFamePodiumConsole';
 import { TournamentsConsole } from '../components/TournamentsConsole';
 import type { AdminAnimeRow, EditorialCurationItem, EditorialCurationUpdatePayload } from '../types/admin';
@@ -41,6 +43,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
   onNavigate,
 }) => {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const canDelete = currentUserRole === 'admin' || currentUserRole === 'super_admin';
   const [surface, setSurface] = useState<'hero' | 'podium' | 'collection' | 'tournaments'>('hero');
   const [showTrash, setShowTrash] = useState(false);
@@ -66,6 +69,19 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
   const [editSubtitle, setEditSubtitle] = useState('');
   const [editBanner, setEditBanner] = useState('');
   const [editIsActive, setEditIsActive] = useState(true);
+  const editDialogRef = useRef<HTMLDivElement>(null);
+  const editTitleId = useId();
+  const editSlotInputId = useId();
+  const editPriorityInputId = useId();
+  const editHeadlineInputId = useId();
+  const editSubtitleInputId = useId();
+  const editBannerInputId = useId();
+
+  useDialogAccessibility({
+    isOpen: Boolean(editingCuration),
+    onClose: () => setEditingCuration(null),
+    containerRef: editDialogRef,
+  });
 
   // Live Preview Toggle for Hero Surface
   const [showLivePreview, setShowLivePreview] = useState(true);
@@ -556,7 +572,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                   {/* Background Backdrop Image */}
                   {heroPreviewData.banner ? (
                     <img
-                      src={heroPreviewData.banner}
+                      src={resolveMediaUrl(heroPreviewData.banner)}
                       alt=""
                       onError={(e) => {
                         (e.target as HTMLElement).style.display = 'none';
@@ -658,12 +674,13 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
             {/* Quick Search Helper */}
             <div>
-              <label className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
+              <label htmlFor="curation-search-anime" className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Search Anime by Title
               </label>
               <div className="relative">
                 <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                 <input
+                  id="curation-search-anime"
                   value={quickQuery}
                   onChange={(e) => setQuickQuery(e.target.value)}
                   placeholder="Type title to search DB + online catalog..."
@@ -682,7 +699,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                     >
                       {r.cover_image_large ? (
                         <img
-                          src={r.cover_image_large}
+                          src={resolveMediaUrl(r.cover_image_large)}
                           alt=""
                           onError={(e) => {
                             (e.target as HTMLElement).style.display = 'none';
@@ -710,7 +727,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               <div className="rounded-xl border border-orange-500/40 bg-orange-500/5 p-3 flex items-start gap-3 relative">
                 {activeAnime.cover_image_large ? (
                   <img
-                    src={activeAnime.cover_image_large}
+                    src={resolveMediaUrl(activeAnime.cover_image_large)}
                     alt={activeAnime.title_romaji}
                     onError={(e) => {
                       (e.target as HTMLElement).style.display = 'none';
@@ -756,10 +773,11 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               </div>
             ) : (
               <div>
-                <label className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
+                <label htmlFor="curation-direct-anime-id" className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
                   Or Enter Anime ID Directly
                 </label>
                 <input
+                  id="curation-direct-anime-id"
                   type="number"
                   value={animeId}
                   onChange={(e) => {
@@ -775,7 +793,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
             {/* Slot Key */}
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="block font-medium text-slate-500 dark:text-slate-400">
+                <label htmlFor="curation-slot-key" className="block font-medium text-slate-500 dark:text-slate-400">
                   Slot Key
                 </label>
                 <div className="flex items-center gap-1">
@@ -818,6 +836,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                 </div>
               </div>
               <input
+                id="curation-slot-key"
                 value={slotKey}
                 onChange={(e) => setSlotKey(e.target.value)}
                 placeholder={surfaceMeta[surface].defaultSlot}
@@ -827,10 +846,11 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
             {/* Headline */}
             <div>
-              <label className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
+              <label htmlFor="curation-custom-title" className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Custom Headline (optional override)
               </label>
               <input
+                id="curation-custom-title"
                 value={customTitle}
                 onChange={(e) => setCustomTitle(e.target.value)}
                 placeholder="e.g. Trending Masterpiece of the Season"
@@ -840,10 +860,11 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
             {/* Subtitle */}
             <div>
-              <label className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
+              <label htmlFor="curation-custom-subtitle" className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Custom Subtitle / Pitch (optional override)
               </label>
               <input
+                id="curation-custom-subtitle"
                 value={customSubtitle}
                 onChange={(e) => setCustomSubtitle(e.target.value)}
                 placeholder="e.g. Catch the epic finale streaming now"
@@ -853,10 +874,11 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
             {/* Custom Wide Banner */}
             <div>
-              <label className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
+              <label htmlFor="curation-custom-banner" className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Custom Wide Banner Image URL (optional)
               </label>
               <input
+                id="curation-custom-banner"
                 value={customBanner}
                 onChange={(e) => setCustomBanner(e.target.value)}
                 placeholder="https://..."
@@ -866,11 +888,12 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
             {/* Priority Weight (Validated 1 to 100) */}
             <div>
-              <label className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
+              <label htmlFor="curation-priority-weight" className="block font-medium text-slate-500 dark:text-slate-400 mb-1">
                 Priority Weight (1–100, higher displays first)
               </label>
               <div className="flex items-center gap-2">
                 <input
+                  id="curation-priority-weight"
                   type="number"
                   min={1}
                   max={100}
@@ -988,6 +1011,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
             <div className="relative w-full sm:w-48">
               <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
               <input
+                aria-label="Search editorial pins or slots"
                 value={listSearch}
                 onChange={(e) => setListSearch(e.target.value)}
                 placeholder="Search pins or slots..."
@@ -1048,6 +1072,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                 >
                   <input
                     type="checkbox"
+                    aria-label={`Select editorial pin ${c.custom_title || c.anime_title || c.slot_key}`}
                     checked={selectedIds.has(c.id)}
                     onChange={() =>
                       setSelectedIds((prev) => {
@@ -1062,7 +1087,7 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
                   {c.anime_cover ? (
                     <img
-                      src={c.anime_cover}
+                      src={resolveMediaUrl(c.anime_cover)}
                       alt={c.anime_title}
                       onError={(e) => {
                         (e.target as HTMLElement).style.display = 'none';
@@ -1169,7 +1194,15 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
                             {canDelete && (
                               <button
                                 type="button"
-                                onClick={() => deleteMut.mutate(c.id)}
+                                onClick={async () => {
+                                  const ok = await confirm({
+                                    title: 'Unpin Curation?',
+                                    message: `Remove "${c.anime_title || c.custom_title || `#${c.id}`}" from active curations?`,
+                                    confirmLabel: 'Unpin',
+                                    variant: 'danger',
+                                  });
+                                  if (ok) deleteMut.mutate(c.id);
+                                }}
                                 className="inline-flex items-center gap-1 text-[11px] text-rose-500 hover:text-rose-400 transition"
                               >
                                 <IconTrash className="h-3 w-3" /> Unpin
@@ -1190,17 +1223,28 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
       {/* Edit Curation Modal */}
       {editingCuration && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div
+          ref={editDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={editTitleId}
+          tabIndex={-1}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setEditingCuration(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
           <div className="glass-surface-overlay w-full max-w-md rounded-2xl border border-slate-200/80 dark:border-white/10 p-5 space-y-4">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="font-bold text-sm">Edit Editorial Pin #{editingCuration.id}</h4>
+                <h4 id={editTitleId} className="font-bold text-sm">Edit Editorial Pin #{editingCuration.id}</h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Update surface properties for {editingCuration.anime_title}
                 </p>
               </div>
               <button
                 type="button"
+                aria-label="Close edit curation modal"
                 onClick={() => setEditingCuration(null)}
                 className="text-slate-400 hover:text-slate-200"
               >
@@ -1210,8 +1254,9 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
 
             <form onSubmit={handleSaveEdit} className="space-y-3 text-xs">
               <div>
-                <label className="block font-medium text-slate-500 mb-1">Slot Key</label>
+                <label htmlFor={editSlotInputId} className="block font-medium text-slate-500 mb-1">Slot Key</label>
                 <input
+                  id={editSlotInputId}
                   type="text"
                   value={editSlotKey}
                   onChange={(e) => setEditSlotKey(e.target.value)}
@@ -1220,8 +1265,9 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               </div>
 
               <div>
-                <label className="block font-medium text-slate-500 mb-1">Priority Weight (1–100)</label>
+                <label htmlFor={editPriorityInputId} className="block font-medium text-slate-500 mb-1">Priority Weight (1–100)</label>
                 <input
+                  id={editPriorityInputId}
                   type="number"
                   min={1}
                   max={100}
@@ -1232,8 +1278,9 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               </div>
 
               <div>
-                <label className="block font-medium text-slate-500 mb-1">Custom Headline</label>
+                <label htmlFor={editHeadlineInputId} className="block font-medium text-slate-500 mb-1">Custom Headline</label>
                 <input
+                  id={editHeadlineInputId}
                   type="text"
                   value={editTitle}
                   onChange={(e) => setEditTitle(e.target.value)}
@@ -1243,8 +1290,9 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               </div>
 
               <div>
-                <label className="block font-medium text-slate-500 mb-1">Custom Subtitle / Pitch</label>
+                <label htmlFor={editSubtitleInputId} className="block font-medium text-slate-500 mb-1">Custom Subtitle / Pitch</label>
                 <input
+                  id={editSubtitleInputId}
                   type="text"
                   value={editSubtitle}
                   onChange={(e) => setEditSubtitle(e.target.value)}
@@ -1253,8 +1301,9 @@ export const CurationsPage: React.FC<CurationsPageProps> = ({
               </div>
 
               <div>
-                <label className="block font-medium text-slate-500 mb-1">Custom Wide Banner URL</label>
+                <label htmlFor={editBannerInputId} className="block font-medium text-slate-500 mb-1">Custom Wide Banner URL</label>
                 <input
+                  id={editBannerInputId}
                   type="text"
                   value={editBanner}
                   onChange={(e) => setEditBanner(e.target.value)}

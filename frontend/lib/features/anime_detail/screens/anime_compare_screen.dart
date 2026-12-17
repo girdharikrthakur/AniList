@@ -1,9 +1,7 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/features/anime_detail/models/anime_compare_model.dart';
@@ -11,6 +9,7 @@ import 'package:anitrack/features/anime_detail/providers/anime_compare_provider.
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/anime_catalog_picker_dialog.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
@@ -67,7 +66,7 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
     if (picked == null || !mounted) return;
     final otherId = isPrimarySide ? _id2 : _id1;
     if (picked.id == otherId) {
-      AniToast.info(context, 'Choose two different anime titles to compare.');
+      InAppNotification.info(context, 'Choose two different anime titles to compare.');
       return;
     }
     setState(() {
@@ -84,7 +83,7 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
   void _startComparison([AnimeModel? a1, AnimeModel? a2]) {
     if (a1 != null && a2 != null) {
       if (a1.id == a2.id) {
-        AniToast.info(context, 'Choose two different anime titles to compare.');
+        InAppNotification.info(context, 'Choose two different anime titles to compare.');
         return;
       }
       setState(() {
@@ -98,11 +97,11 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
     }
 
     if (_id1 == null || _id2 == null) {
-      AniToast.warning(context, 'Pick both contenders before starting the comparison.');
+      InAppNotification.warning(context, 'Pick both contenders before starting the comparison.');
       return;
     }
     if (_id1 == _id2) {
-      AniToast.info(context, 'Choose two different anime titles to compare.');
+      InAppNotification.info(context, 'Choose two different anime titles to compare.');
       return;
     }
     setState(() => _hasStarted = true);
@@ -166,9 +165,12 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
           ),
         ],
       ),
-      body: Center(
+      body: Align(
+        alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
+          constraints: BoxConstraints(
+            maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+          ),
           child: compAsync.when(
             loading: () => const Padding(
               padding: EdgeInsets.all(24),
@@ -227,7 +229,6 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
 
                   // Verdict Banner
                   GlassContainer(
-                    borderRadius: BorderRadius.circular(18),
                     gradient: AppSurfaces.cardGradient(context, accentColor: colorScheme.primary),
                     padding: const EdgeInsets.all(16),
                     child: Row(
@@ -236,7 +237,10 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
                           padding: const EdgeInsets.all(8),
                           decoration: BoxDecoration(
                             color: colorScheme.primary.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                              context,
+                              compact: true,
+                            ),
                           ),
                           child: Icon(Symbols.military_tech, color: colorScheme.primary, size: 24),
                         ),
@@ -266,7 +270,6 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
 
                   // Side-by-Side Comparison Metrics
                   GlassContainer(
-                    borderRadius: BorderRadius.circular(18),
                     padding: const EdgeInsets.all(16),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -388,19 +391,21 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
       children: [
         InkWell(
           onTap: () => context.push(AppRoutes.animeDetailRoute(anime.id)),
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
           child: Stack(
             children: [
               ClipRRect(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
                 child: SizedBox(
                   height: 170,
                   width: double.infinity,
                   child: cover != null && cover.isNotEmpty
-                      ? CachedNetworkImage(
+                      ? AniNetworkImage(
                           imageUrl: cover,
+                          memCacheWidth: 360,
                           fit: BoxFit.cover,
-                          errorWidget: (_, _, _) => Container(
+                          showRetryOnError: false,
+                          errorWidget: Container(
                             color: colorScheme.surfaceContainerHigh,
                             child: const Icon(Symbols.movie, size: 36),
                           ),
@@ -418,7 +423,7 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                   decoration: BoxDecoration(
                     color: Colors.black87,
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                   ),
                   child: Text(
                     anime.score != null ? '${anime.score!.round()}%' : 'NR',
@@ -544,7 +549,7 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
   }) {
     final theme = Theme.of(context);
     return GlassContainer(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
       padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -591,7 +596,6 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               GlassContainer(
-                borderRadius: BorderRadius.circular(18),
                 gradient: AppSurfaces.cardGradient(context, accentColor: colorScheme.primary),
                 padding: const EdgeInsets.all(20),
                 child: Column(
@@ -603,7 +607,10 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
                           padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
                             color: colorScheme.primary.withValues(alpha: 0.14),
-                            borderRadius: BorderRadius.circular(12),
+                            borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                              context,
+                              compact: true,
+                            ),
                           ),
                           child: Icon(Symbols.swords, color: colorScheme.primary, size: 22),
                         ),
@@ -714,7 +721,7 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
                   return Padding(
                     padding: const EdgeInsets.only(bottom: 8),
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(14),
+                      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                       onTap: () => _startComparison(pair.$1, pair.$2),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
@@ -758,9 +765,8 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
 
     return InkWell(
       onTap: onPick,
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
       child: GlassContainer(
-        borderRadius: BorderRadius.circular(18),
         padding: const EdgeInsets.all(16),
         child: Column(
           children: [
@@ -768,7 +774,7 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
                 color: accent.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(999),
+                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
               ),
               child: Text(
                 slotLabel.toUpperCase(),
@@ -782,15 +788,17 @@ class _AnimeCompareScreenState extends ConsumerState<AnimeCompareScreen> {
             ),
             const SizedBox(height: 12),
             ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
               child: SizedBox(
                 width: 110,
                 height: 152,
                 child: cover != null && cover.isNotEmpty
-                    ? CachedNetworkImage(
+                    ? AniNetworkImage(
                         imageUrl: cover,
+                        memCacheWidth: 280,
                         fit: BoxFit.cover,
-                        errorWidget: (_, _, _) => Container(
+                        showRetryOnError: false,
+                        errorWidget: Container(
                           color: colorScheme.surfaceContainerHigh,
                           child: const Icon(Symbols.movie, size: 32),
                         ),

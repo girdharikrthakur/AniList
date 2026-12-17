@@ -2,7 +2,6 @@ import hashlib
 import hmac
 import json
 import secrets
-from datetime import datetime
 from typing import Any, Dict, List, Optional
 from fastapi import HTTPException, status
 from sqlalchemy import select
@@ -10,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.crypto import decrypt_secret, encrypt_secret
 from app.config import settings
+from app.core.time_utils import utc_now
 from app.models.scrobble import ScrobbleWebhookIntegration
 from app.models.user import User
 from app.schemas.scrobble import (
@@ -173,7 +173,7 @@ class ScrobbleWebhookService:
             )
 
         ingest = ScrobbleWebhookService._parse_provider_payload(provider, payload_dict)
-        integration.last_event_at = datetime.utcnow()
+        integration.last_event_at = utc_now()
         await db.commit()
 
         if ingest is None:
@@ -200,7 +200,7 @@ class ScrobbleWebhookService:
             season_num = meta.get("parentIndex")
             series_id = str(meta.get("grandparentRatingKey") or meta.get("ratingKey") or raw_title)
             progress = 100.0 if event_name == "media.scrobble" else float(data.get("progress_percent") or 0.0)
-            retry_window = int(datetime.utcnow().timestamp() // 600)
+            retry_window = int(utc_now().timestamp() // 600)
             key_raw = f"plex:{series_id}:{season_num or 1}:{episode_num}:{event_name}:{retry_window}"
             idem_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:32]
             return ScrobbleEventIngest(
@@ -244,7 +244,7 @@ class ScrobbleWebhookService:
                 or (data.get("Item") or {}).get("SeriesId")
                 or raw_title
             )
-            retry_window = int(datetime.utcnow().timestamp() // 600)
+            retry_window = int(utc_now().timestamp() // 600)
             key_raw = f"{provider}:{series_id}:{season or 1}:{ep}:{notif_type}:{retry_window}"
             idem_key = hashlib.sha256(key_raw.encode("utf-8")).hexdigest()[:32]
             return ScrobbleEventIngest(

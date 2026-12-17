@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/features/discover/models/hero_slide_model.dart';
 import 'package:anitrack/features/discover/widgets/hero_slideshow.dart';
@@ -148,15 +149,32 @@ void main() {
     expect(find.text('Dandadan 3'), findsWidgets);
     expect(find.text('Unknown'), findsNothing);
     expect(find.text('Most Anticipated'), findsWidgets);
-    expect(find.text('See Grid'), findsWidgets);
+    expect(find.text('See Grid'), findsNothing);
+    expect(find.text('View All'), findsNWidgets(3));
+    expect(find.text('View All Upcoming'), findsOneWidget);
 
-    // Selecting "Scheduled (2)" switches smoothly from rails to responsive GridView
-    await tester.tap(find.text('Scheduled (2)'));
+    // Filter & Window dropdowns sit inline on the same desktop search row
+    final searchCenterY = tester.getCenter(find.byType(TextField)).dy;
+    final filterCenterY =
+        tester.getCenter(find.byKey(const Key('upcoming_filter_dropdown'))).dy;
+    final windowCenterY =
+        tester.getCenter(find.byKey(const Key('upcoming_window_dropdown'))).dy;
+    final sortCenterY =
+        tester.getCenter(find.byKey(const Key('upcoming_sort_dropdown'))).dy;
+    expect((filterCenterY - searchCenterY).abs(), lessThan(8.0));
+    expect((windowCenterY - searchCenterY).abs(), lessThan(8.0));
+    expect((sortCenterY - searchCenterY).abs(), lessThan(8.0));
+
+    // Selecting "Scheduled (2)" from the dropdown switches smoothly from rails to lazy SliverGrid
+    await tester.tap(find.byKey(const Key('upcoming_filter_dropdown')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tap(find.text('Scheduled (2)').last);
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 450));
 
     expect(find.byType(HeroSlideshow), findsNothing);
-    expect(find.byType(GridView), findsOneWidget);
+    expect(find.byType(SliverGrid), findsOneWidget);
     expect(find.byType(AnimeCard), findsNWidgets(2));
     expect(find.text('Frieren Season 3'), findsOneWidget);
 
@@ -172,6 +190,218 @@ void main() {
     await tester.pump(const Duration(milliseconds: 450));
     expect(find.byType(HeroSlideshow), findsOneWidget);
     expect(find.text('Most Anticipated'), findsWidgets);
+  });
+
+  test('UpcomingReleaseWindowHelper classifies seasons and release years deterministically', () {
+    final decNow = DateTime(2026, 12, 15);
+    final nextSeason = UpcomingReleaseWindowHelper.nextSeasonInfo(now: decNow);
+    expect(nextSeason.season, 'WINTER');
+    expect(nextSeason.year, 2027);
+    expect(nextSeason.label, 'Winter 2027');
+
+    const winter2027 = AnimeModel(
+      id: 1,
+      titleRomaji: 'Next Season Show',
+      season: 'WINTER',
+      seasonYear: 2027,
+    );
+    const fall2026 = AnimeModel(
+      id: 2,
+      titleRomaji: 'This Year Show',
+      season: 'FALL',
+      seasonYear: 2026,
+    );
+    const futureShow = AnimeModel(
+      id: 3,
+      titleRomaji: 'Later Show',
+      season: 'SPRING',
+      seasonYear: 2028,
+    );
+    const tbaShow = AnimeModel(
+      id: 4,
+      titleRomaji: 'TBA Show',
+    );
+
+    expect(
+      UpcomingReleaseWindowHelper.matchesWindow(
+        winter2027,
+        UpcomingReleaseWindow.nextSeason,
+        now: decNow,
+      ),
+      isTrue,
+    );
+    expect(
+      UpcomingReleaseWindowHelper.matchesWindow(
+        fall2026,
+        UpcomingReleaseWindow.thisYear,
+        now: decNow,
+      ),
+      isTrue,
+    );
+    expect(
+      UpcomingReleaseWindowHelper.matchesWindow(
+        winter2027,
+        UpcomingReleaseWindow.nextYear,
+        now: decNow,
+      ),
+      isTrue,
+    );
+    expect(
+      UpcomingReleaseWindowHelper.matchesWindow(
+        futureShow,
+        UpcomingReleaseWindow.later,
+        now: decNow,
+      ),
+      isTrue,
+    );
+    expect(
+      UpcomingReleaseWindowHelper.matchesWindow(
+        tbaShow,
+        UpcomingReleaseWindow.tba,
+        now: decNow,
+      ),
+      isTrue,
+    );
+  });
+
+  testWidgets(
+      'Most Anticipated View All opens grid and AppBar Back + system Back return to Upcoming Home before exiting',
+      (tester) async {
+    tester.view.physicalSize = const Size(1280, 900);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    const a1 = AnimeModel(
+      id: 401,
+      titleRomaji: 'Frieren Season 3',
+      status: 'NOT_YET_RELEASED',
+      format: 'TV',
+      season: 'FALL',
+      seasonYear: 2027,
+      popularity: 12000,
+    );
+    const a2 = AnimeModel(
+      id: 402,
+      titleRomaji: 'Dandadan Season 3',
+      status: 'NOT_YET_RELEASED',
+      format: 'TV',
+      popularity: 9500,
+    );
+
+    const bundle = UpcomingBundleModel(
+      totalUpcoming: 2,
+      heroSlides: [
+        HeroSlideModel(
+          id: 401,
+          title: 'Frieren Season 3',
+          category: 'Upcoming Spotlight',
+          badgeLabel: 'Fall 2027',
+        ),
+      ],
+      rails: [
+        UpcomingRailModel(
+          id: 'most_anticipated',
+          title: 'Most Anticipated',
+          subtitle: 'Top hype',
+          icon: 'trending_up',
+          items: [a1, a2],
+        ),
+        UpcomingRailModel(
+          id: 'scheduled_premieres',
+          title: 'Confirmed Premieres',
+          subtitle: 'Confirmed years',
+          icon: 'calendar_month',
+          items: [a1],
+        ),
+      ],
+    );
+
+    final router = GoRouter(
+      initialLocation: '/',
+      routes: [
+        GoRoute(
+          path: '/',
+          builder: (context, _) => Scaffold(
+            body: Center(
+              child: TextButton(
+                onPressed: () => context.push('/upcoming'),
+                child: const Text('Open Upcoming'),
+              ),
+            ),
+          ),
+        ),
+        GoRoute(
+          path: '/upcoming',
+          builder: (_, _) => const UpcomingAnimeScreen(),
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          upcomingBundleProvider.overrideWith((_) async => bundle),
+        ],
+        child: MaterialApp.router(
+          routerConfig: router,
+          theme: AppTheme.lightTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    // Navigate from Discover placeholder into Upcoming Home
+    await tester.tap(find.text('Open Upcoming'));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(HeroSlideshow), findsOneWidget);
+    expect(find.text('Open Upcoming'), findsNothing);
+
+    // 1. Tap View All on Most Anticipated rail -> enters full Grid View
+    await tester.tap(find.text('View All').first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+
+    expect(find.byType(HeroSlideshow), findsNothing);
+    expect(find.byType(SliverGrid), findsOneWidget);
+    expect(find.byType(AnimeCard), findsNWidgets(2));
+
+    // 2. AppBar Back arrow in Grid View returns to Upcoming Home (does NOT exit to Discover)
+    await tester.tap(find.byIcon(Symbols.arrow_back).first);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+
+    expect(find.byType(HeroSlideshow), findsOneWidget);
+    expect(find.byType(SliverGrid), findsNothing);
+    expect(find.text('Open Upcoming'), findsNothing);
+
+    // 3. Scroll down to second rail View All, enter Grid View, trigger system/PopScope maybePop -> returns to Upcoming Home
+    await tester.ensureVisible(find.text('View All').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('View All').last);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    expect(find.byType(SliverGrid), findsOneWidget);
+    expect(find.byType(AnimeCard), findsOneWidget);
+
+    await Navigator.of(
+      tester.element(find.byType(UpcomingAnimeScreen)),
+    ).maybePop();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+
+    expect(find.byType(HeroSlideshow), findsOneWidget);
+    expect(find.byType(SliverGrid), findsNothing);
+    expect(find.text('Open Upcoming'), findsNothing);
+
+    // 4. Second Back from Upcoming Home exits /upcoming cleanly to caller
+    await tester.tap(find.byIcon(Symbols.arrow_back).first);
+    await tester.pumpAndSettle();
+
+    expect(find.text('Open Upcoming'), findsOneWidget);
   });
 
   test('UpcomingBundleModel.fromJson excludes 18+ titles when filter18Plus is true', () {

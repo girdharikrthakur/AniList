@@ -1,5 +1,4 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -12,7 +11,11 @@ import 'package:anitrack/core/providers/analytics_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/ani_scroll_controller.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
+import 'package:anitrack/core/utils/scroll_activity_guard.dart';
+import 'package:anitrack/core/widgets/ani_shell_top_bar.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/features/discover/screens/category_screen.dart';
 import 'package:anitrack/features/search/providers/search_provider.dart';
@@ -137,7 +140,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   @override
   void initState() {
     super.initState();
-    _scrollController = ScrollController();
+    _scrollController = AniScrollController();
     _scrollController.addListener(_onScroll);
     // Pre-warm the compact in-memory index in the background for zero-latency instant search
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -605,23 +608,34 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final currentFilter = ref.watch(searchProvider.notifier).currentFilter;
     final recentSearches = ref.watch(recentSearchesProvider);
     final colorScheme = Theme.of(context).colorScheme;
+    final topClearance = AniShellTopBarScope.clearanceOf(context);
     return Scaffold(
       body: SafeArea(
+        top: false,
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
-            constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
+            constraints: BoxConstraints(maxWidth: AniSurfaceStyle.maxContentWidthOf(context)),
             child: Column(
               children: [
                 // Unified Full-Width Aligned Search Header
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 16, 8),
+                  padding: EdgeInsets.fromLTRB(
+                    context.aniSpacing.pagePadH,
+                    context.aniSpacing.sm + 2.0 + topClearance,
+                    context.aniSpacing.pagePadH,
+                    context.aniSpacing.sm,
+                  ),
                   child: _SearchHeaderBar(
                     controller: _searchController,
                     focusNode: _searchFocusNode,
                     hasFilters: hasFilters,
                     onQueryChanged: (val) {
                       ref.read(searchProvider.notifier).onQueryChanged(val);
+                      setState(() {});
+                    },
+                    onSubmitted: (val) {
+                      ref.read(searchProvider.notifier).submitSearch(val, forceOnline: true);
                       setState(() {});
                     },
                     onClear: () {
@@ -659,18 +673,42 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     child: switch (searchState) {
                   SearchIdle() => _buildIdleDiscoveryHub(context, recentSearches),
                   SearchLoading() => const SingleChildScrollView(
-                      child: ShimmerGrid(count: 12, aspectRatio: 0.48),
+                      child: ShimmerGrid(
+                        count: 12,
+                        padding: EdgeInsets.symmetric(
+                          horizontal: AppSpacing.lg,
+                          vertical: AppSpacing.sm,
+                        ),
+                        targetExtent: 164.0,
+                        minColumns: 3,
+                        maxColumns: 14,
+                        showResultHeader: true,
+                      ),
                     ),
                   SearchError(:final message) => ErrorStateWidget(
                       message: message,
                       onRetry: () => ref.read(searchProvider.notifier).onQueryChanged(_searchController.text),
                     ),
-                  SearchSuccess(:final items, :final query, :final total, :final hasMore, :final isLoadingMore) => items.isEmpty
-                      ? EmptyStateWidget(
-                          icon: Symbols.search_off,
-                          title: l10n.searchNoMatchesTitle,
-                          message: l10n.searchNoMatchesMessage(query),
-                        )
+                  SearchSuccess(:final items, :final query, :final total, :final hasMore, :final isLoadingMore, :final isRefining) => items.isEmpty
+                      ? (isRefining
+                          ? const SingleChildScrollView(
+                              child: ShimmerGrid(
+                                count: 12,
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: AppSpacing.lg,
+                                  vertical: AppSpacing.sm,
+                                ),
+                                targetExtent: 164.0,
+                                minColumns: 3,
+                                maxColumns: 14,
+                                showResultHeader: true,
+                              ),
+                            )
+                          : EmptyStateWidget(
+                              icon: Symbols.search_off,
+                              title: l10n.searchNoMatchesTitle,
+                              message: l10n.searchNoMatchesMessage(query),
+                            ))
                       : LayoutBuilder(
                           builder: (context, constraints) {
                             final availableWidth = constraints.maxWidth;
@@ -679,7 +717,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                             return CustomScrollView(
                               key: const PageStorageKey<String>('search_results_scroll_view'),
                               controller: _scrollController,
-                              scrollCacheExtent: const ScrollCacheExtent.viewport(2.0),
+                              scrollCacheExtent: adaptiveScrollCacheExtent(
+                                mobileViewportFactor: 0.75,
+                                desktopViewportFactor: 1.5,
+                              ),
                               slivers: [
                                 SliverPadding(
                                   padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
@@ -699,6 +740,43 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                             ),
                                           ),
                                         ),
+                                        if (query.trim().length >= 3 && !isRefining) ...[
+                                          const SizedBox(width: 8),
+                                          InkWell(
+                                            borderRadius: BorderRadius.circular(999),
+                                            onTap: () {
+                                              ref.read(searchProvider.notifier).submitSearch(
+                                                    query,
+                                                    forceOnline: true,
+                                                  );
+                                            },
+                                            child: Padding(
+                                              padding: const EdgeInsets.symmetric(
+                                                horizontal: 8,
+                                                vertical: 3,
+                                              ),
+                                              child: Row(
+                                                mainAxisSize: MainAxisSize.min,
+                                                children: [
+                                                  Icon(
+                                                    Symbols.travel_explore,
+                                                    size: 13,
+                                                    color: colorScheme.primary,
+                                                  ),
+                                                  const SizedBox(width: 4),
+                                                  Text(
+                                                    'Sync online',
+                                                    style: TextStyle(
+                                                      color: colorScheme.primary,
+                                                      fontSize: 11,
+                                                      fontWeight: FontWeight.w700,
+                                                    ),
+                                                  ),
+                                                ],
+                                              ),
+                                            ),
+                                          ),
+                                        ],
                                         if (hasFilters) ...[
                                           const SizedBox(width: 8),
                                           InkWell(
@@ -720,47 +798,67 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                   ),
                                 ),
                                 SliverPadding(
-                                  padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg, vertical: AppSpacing.sm),
-                                  sliver: SliverGrid(
-                                    gridDelegate: AnimeGridDelegate.posterGrid(
-                                      maxWidth: availableWidth,
-                                      textScale: textScale,
-                                    ),
-                                    delegate: SliverChildBuilderDelegate(
-                                      (context, index) {
-                                        final anime = items[index];
-                                        final heroTag = 'search_${anime.id}';
-                                        return AniStaggeredItem(
-                                          index: index,
-                                          child: AnimeCard(
-                                            key: ValueKey<int>(anime.id),
-                                            anime: anime,
-                                            heroTag: heroTag,
-                                            onTap: () {
-                                              ref.read(analyticsServiceProvider).trackSearchResultClick(
-                                                    query: query,
-                                                    animeId: anime.id,
-                                                    rank: index + 1,
-                                                  );
-                                              context.push(
-                                                AppRoutes.animeDetailRoute(anime.id),
-                                                extra: {'anime': anime, 'heroTag': heroTag},
-                                              );
-                                            },
-                                          ),
-                                        );
-                                      },
-                                      childCount: items.length,
-                                      findChildIndexCallback: (Key key) {
-                                        if (key is ValueKey<int>) {
-                                          final idx = items.indexWhere((element) => element.id == key.value);
-                                          return idx >= 0 ? idx : null;
-                                        }
-                                        return null;
-                                      },
-                                      addAutomaticKeepAlives: true,
-                                      addRepaintBoundaries: true,
-                                    ),
+                                  padding: EdgeInsets.symmetric(
+                                    horizontal: MediaQuery.sizeOf(context).width < 760.0
+                                        ? 8.0
+                                        : context.aniSpacing.pagePadH,
+                                    vertical: context.aniSpacing.sm,
+                                  ),
+                                  sliver: Builder(
+                                    builder: (context) {
+                                      final padH = MediaQuery.sizeOf(context).width < 760.0
+                                          ? 8.0
+                                          : context.aniSpacing.pagePadH;
+                                      final gridLayout = AnimeGridDelegate.computeLayout(
+                                        context: context,
+                                        maxWidth: availableWidth,
+                                        horizontalPadding: padH * 2,
+                                      );
+                                      final cardWidth = gridLayout.cardWidth;
+                                      final idToIndex = <int, int>{
+                                        for (var i = 0; i < items.length; i++) items[i].id: i,
+                                      };
+                                      return SliverGrid(
+                                        gridDelegate: AnimeGridDelegate.posterGrid(
+                                          context: context,
+                                          maxWidth: availableWidth,
+                                          textScale: textScale,
+                                          horizontalPadding: padH * 2,
+                                        ),
+                                        delegate: SliverChildBuilderDelegate(
+                                          (context, index) {
+                                            final anime = items[index];
+                                            final heroTag = 'search_${anime.id}';
+                                            return AnimeCard(
+                                              key: ValueKey<int>(anime.id),
+                                              anime: anime,
+                                              cardWidth: cardWidth,
+                                              heroTag: heroTag,
+                                              onTap: () {
+                                                ref.read(analyticsServiceProvider).trackSearchResultClick(
+                                                      query: query,
+                                                      animeId: anime.id,
+                                                      rank: index + 1,
+                                                    );
+                                                context.push(
+                                                  AppRoutes.animeDetailRoute(anime.id),
+                                                  extra: {'anime': anime, 'heroTag': heroTag},
+                                                );
+                                              },
+                                            );
+                                          },
+                                          childCount: items.length,
+                                          findChildIndexCallback: (Key key) {
+                                            if (key is ValueKey<int>) {
+                                              return idToIndex[key.value];
+                                            }
+                                            return null;
+                                          },
+                                          addAutomaticKeepAlives: false,
+                                          addRepaintBoundaries: true,
+                                        ),
+                                      );
+                                    },
                                   ),
                                 ),
                                 SliverToBoxAdapter(
@@ -1138,10 +1236,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ),
             const SizedBox(height: 6),
             // Recent search history chips (UI-DEF-13: Swipe-to-dismiss support)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: recentSearches.map((term) {
+            _ExpandableChipGrid(
+              targetMinWidth: 168,
+              maxColumns: 6,
+              items: recentSearches.map((term) {
                 return Dismissible(
                   key: ValueKey('recent_$term'),
                   direction: DismissDirection.up,
@@ -1150,6 +1248,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     ref.read(recentSearchesProvider.notifier).removeSearch(term);
                   },
                   child: AniFilterChip(
+                    expand: true,
                     icon: Symbols.search,
                     label: term,
                     onTap: () => _onSelectQuery(term),
@@ -1181,11 +1280,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ],
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: trendingTerms.map((term) {
+            _ExpandableChipGrid(
+              targetMinWidth: 168,
+              maxColumns: 6,
+              items: trendingTerms.map((term) {
                 return AniFilterChip(
+                  expand: true,
                   icon: Symbols.bolt,
                   label: term,
                   customColor: Colors.amber.shade700,
@@ -1276,7 +1376,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           // 3b. Quick Micro-Trope Presets
           Row(
             children: [
-              Icon(Symbols.auto_awesome, size: 18, color: colorScheme.primary),
+              Icon(Symbols.tune, size: 18, color: colorScheme.primary),
               const SizedBox(width: 6),
               Flexible(
                 child: Text(
@@ -1289,11 +1389,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
             ],
           ),
           const SizedBox(height: 10),
-          Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            children: _tropePresets.map((preset) {
+          _ExpandableChipGrid(
+            targetMinWidth: 210,
+            maxColumns: 4,
+            items: _tropePresets.map((preset) {
               return AniFilterChip(
+                expand: true,
                 icon: preset.icon,
                 label: preset.label,
                 onTap: () => _applyTropePreset(preset.filter),
@@ -1319,11 +1420,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               ],
             ),
             const SizedBox(height: 10),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: popularTags.map((tag) {
+            _ExpandableChipGrid(
+              targetMinWidth: 168,
+              maxColumns: 6,
+              items: popularTags.map((tag) {
                 return AniFilterChip(
+                  expand: true,
                   icon: Symbols.label,
                   label: tag,
                   onTap: () => _onSelectTag(tag),
@@ -1401,14 +1503,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       final anime = animeList[index];
                       return SizedBox(
                         width: railCardWidth,
-                        child: AniStaggeredItem(
-                          index: index,
-                          child: AnimeCard(
-                            anime: anime,
-                            onTap: () {
-                              context.push(AppRoutes.animeDetailRoute(anime.id), extra: anime);
-                            },
-                          ),
+                        child: AnimeCard(
+                          anime: anime,
+                          cardWidth: railCardWidth,
+                          onTap: () {
+                            context.push(AppRoutes.animeDetailRoute(anime.id), extra: anime);
+                          },
                         ),
                       );
                     },
@@ -1441,6 +1541,7 @@ class _SearchHeaderBar extends StatefulWidget {
   final FocusNode? focusNode;
   final bool hasFilters;
   final ValueChanged<String> onQueryChanged;
+  final ValueChanged<String>? onSubmitted;
   final VoidCallback onClear;
   final VoidCallback onOpenFilters;
 
@@ -1449,6 +1550,7 @@ class _SearchHeaderBar extends StatefulWidget {
     this.focusNode,
     required this.hasFilters,
     required this.onQueryChanged,
+    this.onSubmitted,
     required this.onClear,
     required this.onOpenFilters,
   });
@@ -1492,7 +1594,7 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
       height: AppDimensions.controlLg + 2,
       decoration: AppSurfaces.cardDecoration(
         context,
-        radius: AppRadius.card,
+        radius: AniSurfaceStyle.inputRadiusOf(context),
         tier: GlassSurfaceTier.primary,
         borderColor: _focused
             ? cs.primary
@@ -1508,26 +1610,25 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
           ),
           const SizedBox(width: 10),
           Expanded(
-            child: TextField(
-              controller: widget.controller,
-              focusNode: _effectiveFocusNode,
-              onChanged: widget.onQueryChanged,
-              inputFormatters: [
-                LengthLimitingTextInputFormatter(SearchNotifier.maxQueryLength),
-              ],
-              style: theme.textTheme.bodyLarge?.copyWith(fontSize: 13.5),
-              decoration: InputDecoration(
-                hintText: context.l10n.searchInputHint,
-                hintStyle: theme.textTheme.bodyMedium?.copyWith(
-                  color: cs.onSurfaceVariant.withValues(alpha: 0.75),
-                  fontSize: 13.5,
+            child: AniInputScrollGuard(
+              child: TextField(
+                controller: widget.controller,
+                focusNode: _effectiveFocusNode,
+                textInputAction: TextInputAction.search,
+                scrollPhysics: aniInputScrollPhysics,
+                onChanged: widget.onQueryChanged,
+                onSubmitted: widget.onSubmitted,
+                inputFormatters: [
+                  LengthLimitingTextInputFormatter(SearchNotifier.maxQueryLength),
+                ],
+                style: theme.textTheme.bodyLarge?.copyWith(fontSize: 13.5),
+                decoration: aniBorderlessInputDecoration(
+                  hintText: context.l10n.searchInputHint,
+                  hintStyle: theme.textTheme.bodyMedium?.copyWith(
+                    color: cs.onSurfaceVariant.withValues(alpha: 0.75),
+                    fontSize: 13.5,
+                  ),
                 ),
-                border: InputBorder.none,
-                enabledBorder: InputBorder.none,
-                focusedBorder: InputBorder.none,
-                filled: false,
-                isDense: true,
-                contentPadding: EdgeInsets.zero,
               ),
             ),
           ),
@@ -1546,7 +1647,9 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
           Padding(
             padding: const EdgeInsets.only(right: 6),
             child: InkWell(
-              borderRadius: BorderRadius.circular(10),
+              borderRadius: BorderRadius.circular(
+                AniSurfaceStyle.buttonRadiusOf(context, compact: true),
+              ),
               onTap: widget.onOpenFilters,
               child: Container(
                 height: AppDimensions.controlSm,
@@ -1555,7 +1658,9 @@ class _SearchHeaderBarState extends State<_SearchHeaderBar> {
                   color: widget.hasFilters
                       ? cs.primary.withValues(alpha: 0.12)
                       : cs.surfaceContainerHighest.withValues(alpha: isDark ? 0.45 : 0.6),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: BorderRadius.circular(
+                    AniSurfaceStyle.buttonRadiusOf(context, compact: true),
+                  ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
@@ -1624,102 +1729,189 @@ class _GenreExploreTileState extends State<_GenreExploreTile> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDark = theme.brightness == Brightness.dark;
+    final enableHover = PlatformGuard.enableHoverEffects;
+    final effectiveHovered = enableHover && _hovered;
 
-    return RepaintBoundary(
-      child: MouseRegion(
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: widget.onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          decoration: BoxDecoration(
-            color: isDark
-                ? cs.surfaceContainerLow.withValues(alpha: _hovered ? 0.95 : 0.78)
-                : Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: _hovered
-                  ? widget.color.withValues(alpha: 0.7)
-                  : (isDark
-                      ? widget.color.withValues(alpha: 0.28)
-                      : widget.color.withValues(alpha: 0.24)),
-              width: _hovered ? 1.4 : 1,
-            ),
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                widget.color.withValues(alpha: isDark ? (_hovered ? 0.18 : 0.11) : (_hovered ? 0.11 : 0.05)),
-                isDark ? cs.surfaceContainerLow : Colors.white,
-              ],
-            ),
-            boxShadow: [
-              if (!isDark)
-                BoxShadow(
-                  color: widget.color.withValues(alpha: _hovered ? 0.14 : 0.06),
-                  blurRadius: _hovered ? 12 : 6,
-                  offset: const Offset(0, 2),
-                ),
-            ],
+    final lightBase = Color.lerp(Colors.white, widget.color, effectiveHovered ? 0.16 : 0.10)!;
+    final lightLeft = Color.lerp(lightBase, widget.color, effectiveHovered ? 0.16 : 0.12)!;
+    final darkRight = Color.lerp(cs.surfaceContainerLow, widget.color, effectiveHovered ? 0.22 : 0.14)!;
+    final darkLeft = Color.lerp(darkRight, Colors.black, 0.18)!;
+
+    final tileBody = InkWell(
+      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
+      onTap: widget.onTap,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
+          border: Border.all(
+            color: effectiveHovered
+                ? widget.color.withValues(alpha: 0.7)
+                : (isDark
+                    ? widget.color.withValues(alpha: 0.28)
+                    : widget.color.withValues(alpha: 0.24)),
+            width: effectiveHovered ? 1.4 : 1,
           ),
-          child: LayoutBuilder(
-            builder: (context, tileConstraints) {
-              final isVeryNarrow = tileConstraints.maxWidth < 130;
-              final showChevron = tileConstraints.maxWidth >= 180;
-              final iconBoxSize = isVeryNarrow ? 28.0 : 32.0;
-              final iconGlyphSize = isVeryNarrow ? 15.0 : 17.0;
+          gradient: LinearGradient(
+            begin: Alignment.centerLeft,
+            end: Alignment.centerRight,
+            colors: isDark ? [darkLeft, darkRight] : [lightLeft, lightBase],
+          ),
+          boxShadow: [
+            if (!isDark && !PlatformGuard.useLightweightShadows)
+              BoxShadow(
+                color: widget.color.withValues(alpha: effectiveHovered ? 0.14 : 0.06),
+                blurRadius: effectiveHovered ? 12 : 6,
+                offset: const Offset(0, 2),
+              ),
+          ],
+        ),
+        child: LayoutBuilder(
+          builder: (context, tileConstraints) {
+            final isVeryNarrow = tileConstraints.maxWidth < 130;
+            final showChevron = tileConstraints.maxWidth >= 180;
+            final iconBoxSize = isVeryNarrow ? 28.0 : 32.0;
+            final iconGlyphSize = isVeryNarrow ? 15.0 : 17.0;
 
-              return Padding(
-                padding: EdgeInsets.symmetric(
-                  horizontal: isVeryNarrow ? 6 : 10,
-                  vertical: 4,
-                ),
-                child: Row(
-                  children: [
-                    Container(
-                      width: iconBoxSize,
-                      height: iconBoxSize,
-                      decoration: BoxDecoration(
-                        color: widget.color.withValues(alpha: isDark ? 0.22 : 0.14),
-                        borderRadius: BorderRadius.circular(8),
-                      ),
-                      child: Icon(widget.icon, size: iconGlyphSize, color: widget.color),
-                    ),
-                    const SizedBox(width: 8),
-                    Expanded(
-                      child: Text(
-                        widget.name,
-                        style: theme.textTheme.labelMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          fontSize: isVeryNarrow ? 11.0 : 12.0,
-                          height: 1.15,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+            return Padding(
+              padding: EdgeInsets.symmetric(
+                horizontal: isVeryNarrow ? 6 : 10,
+                vertical: 4,
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: iconBoxSize,
+                    height: iconBoxSize,
+                    decoration: BoxDecoration(
+                      color: widget.color.withValues(alpha: isDark ? 0.22 : 0.14),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                        context,
+                        compact: true,
                       ),
                     ),
-                    if (showChevron) ...[
-                      const SizedBox(width: 4),
-                      AnimatedOpacity(
-                        duration: const Duration(milliseconds: 150),
-                        opacity: _hovered ? 0.9 : 0.35,
-                        child: Icon(
-                          Symbols.chevron_right,
-                          size: 15,
-                          color: _hovered ? widget.color : cs.onSurfaceVariant,
-                        ),
+                    child: Icon(widget.icon, size: iconGlyphSize, color: widget.color),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      widget.name,
+                      style: theme.textTheme.labelMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                        fontSize: isVeryNarrow ? 11.0 : 12.0,
+                        height: 1.15,
                       ),
-                    ],
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  if (showChevron) ...[
+                    const SizedBox(width: 4),
+                    Icon(
+                      Symbols.chevron_right,
+                      size: 15,
+                      color: effectiveHovered
+                          ? widget.color.withValues(alpha: 0.9)
+                          : cs.onSurfaceVariant.withValues(alpha: 0.35),
+                    ),
                   ],
-                ),
-              );
-            },
-          ),
-          ),
+                ],
+              ),
+            );
+          },
         ),
       ),
+    );
+
+    if (!enableHover) return tileBody;
+
+    return MouseRegion(
+      onEnter: (_) {
+        if (ScrollActivityGuard.isScrolling) return;
+        if (!_hovered) setState(() => _hovered = true);
+      },
+      onExit: (_) {
+        if (_hovered) setState(() => _hovered = false);
+      },
+      child: tileBody,
+    );
+  }
+}
+
+/// Responsive flexible-width chip grid that aligns items into uniform columns and
+/// shows a Show more / Show less toggle whenever items exceed two horizontal lines.
+class _ExpandableChipGrid extends StatefulWidget {
+  final List<Widget> items;
+  final double targetMinWidth;
+  final int maxColumns;
+
+  const _ExpandableChipGrid({
+    required this.items,
+    this.targetMinWidth = 168.0,
+    this.maxColumns = 6,
+  });
+
+  @override
+  State<_ExpandableChipGrid> createState() => _ExpandableChipGridState();
+}
+
+class _ExpandableChipGridState extends State<_ExpandableChipGrid> {
+  static const int _minColumns = 2;
+  static const double _spacing = 8.0;
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    if (widget.items.isEmpty) return const SizedBox.shrink();
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final cols = ((constraints.maxWidth + _spacing) /
+                (widget.targetMinWidth + _spacing))
+            .floor()
+            .clamp(_minColumns, widget.maxColumns);
+
+        final maxCollapsed = cols * 2;
+        final hasMore = widget.items.length > maxCollapsed;
+        final hiddenCount = widget.items.length - maxCollapsed;
+        final visibleItems = (hasMore && !_expanded)
+            ? widget.items.take(maxCollapsed).toList()
+            : widget.items;
+
+        final rows = <Widget>[];
+        for (int i = 0; i < visibleItems.length; i += cols) {
+          if (i > 0) rows.add(const SizedBox(height: _spacing));
+          rows.add(
+            Row(
+              children: [
+                for (int c = 0; c < cols; c++) ...[
+                  if (c > 0) const SizedBox(width: _spacing),
+                  Expanded(
+                    child: i + c < visibleItems.length
+                        ? visibleItems[i + c]
+                        : const SizedBox.shrink(),
+                  ),
+                ],
+              ],
+            ),
+          );
+        }
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            ...rows,
+            if (hasMore) ...[
+              const SizedBox(height: 6),
+              AniButton.ghost(
+                size: AniButtonSize.small,
+                icon: _expanded ? Symbols.expand_less : Symbols.expand_more,
+                label: _expanded ? 'Show less' : 'Show more (+$hiddenCount)',
+                onPressed: () => setState(() => _expanded = !_expanded),
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 }

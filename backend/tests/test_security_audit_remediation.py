@@ -499,15 +499,35 @@ async def test_phase1_maintenance_mode_and_refresh_reuse():
             await db.refresh(admin)
             admin_tok = create_access_token({"sub": str(admin.id), "role": "super_admin"})
 
-        # Refresh token replay kills newly rotated refresh token too
+        # Refresh token rotation grace window protects concurrent retries while post-grace replay wipes family
         r_rot = await client.post("/api/v1/auth/refresh", json={"refresh_token": tok1})
         assert r_rot.status_code == 200
         tok2 = r_rot.json()["refresh_token"]
 
+        # Within 15s grace window, old token is rejected (401) without wiping newly rotated tok2
+        r_grace_replay = await client.post("/api/v1/auth/refresh", json={"refresh_token": tok1})
+        assert r_grace_replay.status_code == 401
+        r_tok2_ok = await client.post("/api/v1/auth/refresh", json={"refresh_token": tok2})
+        assert r_tok2_ok.status_code == 200
+        tok3 = r_tok2_ok.json()["refresh_token"]
+
+        # Simulate grace-window expiry on tok1 and verify theft-replay cascade revokes active tok3
+        async with async_session_factory() as db:
+            rev_rows = (
+                await db.execute(
+                    select(RefreshToken).where(
+                        RefreshToken.user_id == u.id,
+                        RefreshToken.revoked.is_(True),
+                    )
+                )
+            ).scalars().all()
+            for row in rev_rows:
+                await cache_service.delete(f"rt_grace:{row.id}")
+
         r_replay = await client.post("/api/v1/auth/refresh", json={"refresh_token": tok1})
         assert r_replay.status_code == 401
-        r_tok2 = await client.post("/api/v1/auth/refresh", json={"refresh_token": tok2})
-        assert r_tok2.status_code == 401
+        r_tok3 = await client.post("/api/v1/auth/refresh", json={"refresh_token": tok3})
+        assert r_tok3.status_code == 401
 
         # Toggle maintenance_mode on and off cleanly
         admin_hdrs = {"Authorization": f"Bearer {admin_tok}"}

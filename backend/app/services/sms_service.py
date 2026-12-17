@@ -11,6 +11,7 @@ import httpx
 
 from app.config import settings
 from app.services.service_verification_service import DeliveryResult, mask_phone_target
+from app.services.sync.http_pool import build_ssl_context
 
 logger = logging.getLogger("anitrack.sms")
 
@@ -82,7 +83,7 @@ class TwilioSMSProvider(SMSProvider):
 
         url = f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Messages.json"
         try:
-            async with httpx.AsyncClient(timeout=12.0) as client:
+            async with httpx.AsyncClient(timeout=12.0, verify=build_ssl_context()) as client:
                 resp = await client.post(
                     url,
                     data={"To": to_phone, "From": from_num, "Body": body},
@@ -157,7 +158,7 @@ class TwilioSMSProvider(SMSProvider):
         checks["config_valid"] = True
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, verify=build_ssl_context()) as client:
                 acct_resp = await client.get(
                     f"https://api.twilio.com/2010-04-01/Accounts/{sid}.json",
                     auth=(sid, token),
@@ -249,7 +250,7 @@ class WebhookSMSProvider(SMSProvider):
             headers["X-AniTrack-Signature"] = f"sha256={sig}"
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with httpx.AsyncClient(timeout=10.0, verify=build_ssl_context()) as client:
                 resp = await client.post(url, content=raw_bytes, headers=headers)
             latency = int((time.perf_counter() - start) * 1000)
             if 200 <= resp.status_code < 300:

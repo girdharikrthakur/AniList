@@ -8,5 +8,7 @@ export 'ani_nav_card.dart';
 export 'ani_text_field.dart';
 export 'ani_toast.dart';
 export 'in_app_notification.dart';
+export 'package:anitrack/core/constants/app_spacing.dart' show AniDensityTokens;
+export 'package:anitrack/core/theme/app_theme.dart' show AniDensityContext, AniSurfaceStyle;
 export '../widgets/glass_container.dart' show AppSurfaces, GlassSurfaceTier;
 export 'package:flutter/rendering.dart' show ScrollCacheExtent;

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from typing import Optional, Tuple
 from jose import JWTError, jwt
 from app.config import settings
+from app.core.time_utils import utc_now
 
 
 def hash_token(raw_token: str) -> str:
@@ -14,12 +15,13 @@ def hash_token(raw_token: str) -> str:
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -> str:
     """Create a signed JWT access token."""
     to_encode = data.copy()
+    now = utc_now()
     if expires_delta:
-        expire = datetime.utcnow() + expires_delta
+        expire = now + expires_delta
     else:
-        expire = datetime.utcnow() + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        expire = now + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
 
-    to_encode.update({"exp": expire, "iat": datetime.utcnow(), "type": to_encode.get("type", "access")})
+    to_encode.update({"exp": expire, "iat": now, "type": to_encode.get("type", "access")})
     encoded_jwt = jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
     return encoded_jwt
 
@@ -32,14 +34,19 @@ def create_refresh_token() -> Tuple[str, str, datetime]:
     """
     raw_token = secrets.token_urlsafe(64)
     token_hash = hash_token(raw_token)
-    expires_at = datetime.utcnow() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
+    expires_at = utc_now() + timedelta(days=settings.REFRESH_TOKEN_EXPIRE_DAYS)
     return raw_token, token_hash, expires_at
 
 
 def decode_access_token(token: str) -> Optional[dict]:
     """Decode and validate a JWT access token, rejecting non-access challenge tokens."""
     try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        payload = jwt.decode(
+            token,
+            settings.SECRET_KEY,
+            algorithms=[settings.ALGORITHM],
+            options={"leeway": 15},
+        )
         tok_type = payload.get("type")
         if tok_type is not None and tok_type != "access":
             return None
@@ -56,13 +63,14 @@ def create_mfa_token(
     Returns: (encoded_jwt, jti).
     """
     jti = secrets.token_hex(16)
-    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=5))
+    now = utc_now()
+    expire = now + (expires_delta or timedelta(minutes=5))
     payload = {
         "sub": str(user_id),
         "type": "mfa_challenge",
         "allowed_methods": allowed_methods,
         "jti": jti,
-        "iat": datetime.utcnow(),
+        "iat": now,
         "exp": expire,
     }
     encoded = jwt.encode(payload, settings.SECRET_KEY, algorithm=settings.ALGORITHM)

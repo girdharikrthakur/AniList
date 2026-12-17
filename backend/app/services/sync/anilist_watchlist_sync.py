@@ -1,4 +1,4 @@
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
@@ -15,6 +15,7 @@ from app.schemas.watchlist import (
     WatchlistResponse,
 )
 from app.services.anime_service import AnimeService
+from app.core.time_utils import utc_now
 from app.services.auth_service import AuthService
 from app.services.sync.anilist_client import AniListAuthError, anilist_client
 
@@ -61,7 +62,7 @@ def _parse_fuzzy_date(raw: Optional[Dict[str, Any]]) -> Optional[datetime]:
     if not y:
         return None
     try:
-        return datetime(int(y), int(m or 1), int(d or 1))
+        return datetime(int(y), int(m or 1), int(d or 1), tzinfo=timezone.utc)
     except Exception:
         return None
 
@@ -113,9 +114,9 @@ class AniListWatchlistSyncService:
                 completed_at=_fuzzy_date_to_dict(entry.completed_at),
             )
             entry.anilist_entry_id = saved.get("id") or entry.anilist_entry_id
-            entry.anilist_updated_at = saved.get("updatedAt") or int(datetime.utcnow().timestamp())
+            entry.anilist_updated_at = saved.get("updatedAt") or int(utc_now().timestamp())
             entry.sync_status = "SYNCED"
-            entry.last_synced_at = datetime.utcnow()
+            entry.last_synced_at = utc_now()
             await db.commit()
             await db.refresh(entry)
             return True
@@ -169,7 +170,7 @@ class AniListWatchlistSyncService:
         entry.anilist_entry_id = remote.get("id") or entry.anilist_entry_id
         entry.anilist_updated_at = remote.get("updatedAt") or entry.anilist_updated_at
         entry.sync_status = "SYNCED"
-        entry.last_synced_at = datetime.utcnow()
+        entry.last_synced_at = utc_now()
 
     @staticmethod
     async def sync_with_anilist(
@@ -187,7 +188,11 @@ class AniListWatchlistSyncService:
         try:
             remote_entries = await anilist_client.get_all_media_list_entries(token, anilist_user_id)
         except AniListAuthError as exc:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc))
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail=str(exc),
+                headers={"X-Auth-Scope": "external_oauth"},
+            )
 
         local_rows = (
             await db.execute(
@@ -267,7 +272,7 @@ class AniListWatchlistSyncService:
                 else:
                     local_entry.anilist_entry_id = remote.get("id") or local_entry.anilist_entry_id
                     local_entry.sync_status = "SYNCED"
-                    local_entry.last_synced_at = datetime.utcnow()
+                    local_entry.last_synced_at = utc_now()
                 continue
 
             # Both dirty locally and changed remotely?
@@ -347,9 +352,9 @@ class AniListWatchlistSyncService:
                     completed_at=_fuzzy_date_to_dict(entry.completed_at),
                 )
                 entry.anilist_entry_id = saved.get("id") or entry.anilist_entry_id
-                entry.anilist_updated_at = saved.get("updatedAt") or int(datetime.utcnow().timestamp())
+                entry.anilist_updated_at = saved.get("updatedAt") or int(utc_now().timestamp())
                 entry.sync_status = "SYNCED"
-                entry.last_synced_at = datetime.utcnow()
+                entry.last_synced_at = utc_now()
                 result.pushed_count += 1
                 result.updated_remote += 1
             except AniListAuthError as exc:
@@ -414,9 +419,9 @@ class AniListWatchlistSyncService:
             completed_at=_fuzzy_date_to_dict(entry.completed_at),
         )
         entry.anilist_entry_id = saved.get("id") or entry.anilist_entry_id
-        entry.anilist_updated_at = saved.get("updatedAt") or int(datetime.utcnow().timestamp())
+        entry.anilist_updated_at = saved.get("updatedAt") or int(utc_now().timestamp())
         entry.sync_status = "SYNCED"
-        entry.last_synced_at = datetime.utcnow()
+        entry.last_synced_at = utc_now()
         await db.commit()
         await db.refresh(entry)
         return entry

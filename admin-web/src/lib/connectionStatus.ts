@@ -35,14 +35,23 @@ class ConnectionStatusManager {
     );
 
     for (const url of candidates) {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 8000);
       try {
-        const res = await fetch(url, { method: 'GET', cache: 'no-store' });
+        const res = await fetch(url, {
+          method: 'GET',
+          cache: 'no-store',
+          credentials: 'include',
+          signal: controller.signal,
+        });
         if (res.ok) {
           this.setOffline(false);
           return true;
         }
       } catch {
-        // Try next candidate
+        // Try next candidate or timed out
+      } finally {
+        clearTimeout(timeoutId);
       }
     }
     return false;

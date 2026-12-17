@@ -75,10 +75,10 @@ class _EpisodeRatingModalState extends ConsumerState<EpisodeRatingModal> {
     setState(() => _isSaving = false);
 
     if (ok) {
-      AniToast.success(context, 'Rated Episode ${widget.episodeNumber}: ${_rating.toStringAsFixed(1)} / 10');
+      InAppNotification.success(context, 'Rated Episode ${widget.episodeNumber}: ${_rating.toStringAsFixed(1)} / 10');
       Navigator.of(context).pop();
     } else {
-      AniToast.error(context, 'Failed to save episode rating');
+      InAppNotification.error(context, 'Failed to save episode rating');
     }
   }
 
@@ -110,7 +110,7 @@ class _EpisodeRatingModalState extends ConsumerState<EpisodeRatingModal> {
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
           decoration: BoxDecoration(
             color: colorScheme.primaryContainer.withValues(alpha: 0.35),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
             border: Border.all(color: colorScheme.primary.withValues(alpha: 0.35)),
           ),
           child: Column(
@@ -173,7 +173,7 @@ class _EpisodeRatingModalState extends ConsumerState<EpisodeRatingModal> {
                     color: isSelected
                         ? colorScheme.primary
                         : colorScheme.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     border: Border.all(
                       color: isSelected
                           ? colorScheme.primary

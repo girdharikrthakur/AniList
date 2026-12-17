@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
+import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/shared/widgets/anime_card.dart';
 import 'package:anitrack/shared/widgets/anime_grid_delegate.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class _ShimmerAnimationInherited extends InheritedWidget {
   final Animation<double> animation;
@@ -39,6 +44,8 @@ class _ShimmerTickerScopeState extends State<ShimmerTickerScope>
   AnimationController? _controller;
   Animation<double>? _animation;
   bool _reducedMotion = false;
+  bool _waitingForRoute = false;
+  VoidCallback? _cancelRouteWatch;
 
   @override
   void didChangeDependencies() {
@@ -46,12 +53,32 @@ class _ShimmerTickerScopeState extends State<ShimmerTickerScope>
     final disable = MediaQuery.disableAnimationsOf(context);
     if (disable) {
       _reducedMotion = true;
+      _cancelRouteWatch?.call();
+      _cancelRouteWatch = null;
       _controller?.stop();
-    } else {
-      _reducedMotion = false;
-      _ensureController();
-      if (_controller != null && !_controller!.isAnimating) {
-        _controller!.repeat(reverse: true);
+      return;
+    }
+
+    _reducedMotion = false;
+    _ensureController();
+
+    if (!_waitingForRoute && !_controller!.isAnimating) {
+      var settledSync = false;
+      _cancelRouteWatch = watchRouteTransitionSettled(
+        route: ModalRoute.of(context),
+        onSettled: () {
+          settledSync = true;
+          _waitingForRoute = false;
+          if (mounted && !_reducedMotion && _controller != null && !_controller!.isAnimating) {
+            _controller!.repeat(reverse: true);
+          }
+        },
+      );
+      if (!settledSync) {
+        // Keep skeleton calm during route push flight so 12-20 shimmer boxes
+        // do not invalidate every frame mid-transition; pulse resumes on land.
+        _waitingForRoute = true;
+        _controller!.value = 0.28;
       }
     }
   }
@@ -70,6 +97,8 @@ class _ShimmerTickerScopeState extends State<ShimmerTickerScope>
 
   @override
   void dispose() {
+    _cancelRouteWatch?.call();
+    _cancelRouteWatch = null;
     _controller?.dispose();
     super.dispose();
   }
@@ -86,7 +115,7 @@ class _ShimmerTickerScopeState extends State<ShimmerTickerScope>
   }
 }
 
-class ShimmerBox extends StatefulWidget {
+class ShimmerBox extends StatelessWidget {
   final double width;
   final double height;
   final BorderRadius? borderRadius;
@@ -99,41 +128,13 @@ class ShimmerBox extends StatefulWidget {
   });
 
   @override
-  State<ShimmerBox> createState() => _ShimmerBoxState();
-}
-
-class _ShimmerBoxState extends State<ShimmerBox>
-    with SingleTickerProviderStateMixin {
-  AnimationController? _ownedController;
-  Animation<double>? _ownedAnimation;
-
-  void _ensureOwnedAnimation() {
-    if (_ownedController != null) return;
-    final ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1400),
-    )..repeat(reverse: true);
-    _ownedController = ctrl;
-    _ownedAnimation = Tween<double>(begin: 0.3, end: 0.78).animate(
-      CurvedAnimation(parent: ctrl, curve: Curves.easeInOut),
-    );
-  }
-
-  @override
-  void dispose() {
-    _ownedController?.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final radius = widget.borderRadius ?? BorderRadius.circular(12);
+    final radius = borderRadius ?? AniSurfaceStyle.panelBorderRadiusOf(context);
     if (MediaQuery.disableAnimationsOf(context)) {
-      _ownedController?.stop();
       return Container(
-        width: widget.width,
-        height: widget.height,
+        width: width,
+        height: height,
         decoration: BoxDecoration(
           color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.52),
           borderRadius: radius,
@@ -142,28 +143,28 @@ class _ShimmerBoxState extends State<ShimmerBox>
     }
 
     final sharedAnim = _ShimmerAnimationInherited.maybeOf(context);
-    final Animation<double> anim;
-    if (sharedAnim != null) {
-      if (_ownedController != null) {
-        _ownedController!.dispose();
-        _ownedController = null;
-        _ownedAnimation = null;
-      }
-      anim = sharedAnim;
-    } else {
-      _ensureOwnedAnimation();
-      anim = _ownedAnimation!;
+    if (sharedAnim == null) {
+      // Avoid allocating per-widget infinite AnimationControllers for standalone
+      // placeholders (e.g., cached image placeholders outside a ShimmerTickerScope).
+      return Container(
+        width: width,
+        height: height,
+        decoration: BoxDecoration(
+          color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.48),
+          borderRadius: radius,
+        ),
+      );
     }
 
     return AnimatedBuilder(
-      animation: anim,
+      animation: sharedAnim,
       builder: (context, child) {
         return Container(
-          width: widget.width,
-          height: widget.height,
+          width: width,
+          height: height,
           decoration: BoxDecoration(
             color: colorScheme.surfaceContainerHighest.withValues(
-              alpha: anim.value,
+              alpha: sharedAnim.value,
             ),
             borderRadius: radius,
           ),
@@ -189,7 +190,7 @@ class SkeletonSurfaceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final radius = borderRadius ?? BorderRadius.circular(12);
+    final radius = borderRadius ?? AniSurfaceStyle.cardBorderRadiusOf(context);
     return Container(
       padding: padding,
       decoration: BoxDecoration(
@@ -222,75 +223,137 @@ class ShimmerAnimeCard extends StatelessWidget {
             (constraints.hasBoundedWidth && constraints.maxWidth > 0
                 ? constraints.maxWidth
                 : 164.0);
+        final isDark = Theme.of(context).brightness == Brightness.dark;
         final isCompact = effectiveWidth < 120.0;
-        final gap1 = isCompact ? 5.0 : 8.0;
-        final gap2 = isCompact ? 2.0 : 4.0;
-        final posterRadius = BorderRadius.circular(isCompact ? 10 : 16);
+        final badgeOffset = isCompact ? 5.0 : 8.0;
+        final scoreBadgeSize = isCompact ? 22.0 : 28.0;
+        final padH = isCompact ? 8.0 : 10.0;
+        final padBottom = isCompact ? 8.0 : 10.5;
+        final gap1 = isCompact ? 6.5 : 9.0;
+        final gap2 = isCompact ? 3.5 : 5.0;
+        final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.35);
+        final titleBoxHeight = (isCompact ? 25.0 : 30.0) * textScale;
+        final subtitleBoxHeight = (isCompact ? 13.5 : 15.5) * textScale;
+        final outerRadius = isCompact
+            ? AniSurfaceStyle.mediaRadiusOf(context)
+            : AniSurfaceStyle.cardRadiusOf(context);
         final hasBoundedHeight =
             constraints.hasBoundedHeight && constraints.maxHeight.isFinite;
+        final restingBorderColor = isDark
+            ? Colors.white.withValues(alpha: 0.14)
+            : Colors.black.withValues(alpha: 0.14);
 
         final posterStack = Stack(
           fit: StackFit.expand,
           children: [
-            ShimmerBox(
+            const ShimmerBox(
               width: double.infinity,
               height: double.infinity,
-              borderRadius: posterRadius,
+              borderRadius: BorderRadius.zero,
             ),
             Positioned(
-              top: isCompact ? 6 : 8,
-              left: isCompact ? 6 : 8,
+              top: badgeOffset,
+              left: badgeOffset,
               child: ShimmerBox(
-                width: isCompact ? 28 : 36,
-                height: isCompact ? 14 : 18,
-                borderRadius: BorderRadius.circular(4),
+                width: isCompact ? 26 : 34,
+                height: isCompact ? 13 : 16,
+                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
               ),
             ),
             Positioned(
-              bottom: isCompact ? 6 : 8,
-              right: isCompact ? 6 : 8,
+              bottom: badgeOffset,
+              left: badgeOffset,
               child: ShimmerBox(
-                width: isCompact ? 34 : 42,
-                height: isCompact ? 16 : 20,
-                borderRadius: BorderRadius.circular(6),
+                width: isCompact ? 30 : 40,
+                height: isCompact ? 13 : 16,
+                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+              ),
+            ),
+            Positioned(
+              bottom: badgeOffset,
+              right: badgeOffset,
+              child: ShimmerBox(
+                width: scoreBadgeSize,
+                height: scoreBadgeSize,
+                borderRadius: BorderRadius.circular(scoreBadgeSize / 2),
               ),
             ),
           ],
         );
 
-        return SizedBox(
+        return Container(
           width: effectiveWidth,
-          height: hasBoundedHeight ? constraints.maxHeight : null,
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            mainAxisSize: hasBoundedHeight ? MainAxisSize.max : MainAxisSize.min,
-            children: [
-              if (hasBoundedHeight)
-                Expanded(child: posterStack)
-              else
-                AspectRatio(
-                  aspectRatio: 2 / 3,
-                  child: posterStack,
+          height: hasBoundedHeight
+              ? constraints.maxHeight
+              : AnimeCard.computeHeight(
+                  cardWidth: effectiveWidth,
+                  textScale: textScale,
                 ),
-              SizedBox(height: gap1),
-              ShimmerBox(
-                width: effectiveWidth * 0.9,
-                height: isCompact ? 10 : 12,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              const SizedBox(height: 4),
-              ShimmerBox(
-                width: effectiveWidth * 0.58,
-                height: isCompact ? 10 : 12,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              SizedBox(height: gap2 + 2),
-              ShimmerBox(
-                width: effectiveWidth * 0.45,
-                height: isCompact ? 8 : 10,
-                borderRadius: BorderRadius.circular(4),
-              ),
-            ],
+          decoration: AppSurfaces.cardDecoration(
+            context,
+            radius: outerRadius,
+            borderColor: restingBorderColor,
+            withShadow: false,
+          ),
+          child: ClipRRect(
+            borderRadius: BorderRadius.circular(
+              AniSurfaceStyle.innerRadius(outerRadius),
+            ),
+            clipBehavior: PlatformGuard.cardClipBehavior,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: hasBoundedHeight ? MainAxisSize.max : MainAxisSize.min,
+              children: [
+                if (hasBoundedHeight)
+                  Expanded(child: posterStack)
+                else
+                  AspectRatio(
+                    aspectRatio: 2 / 3,
+                    child: posterStack,
+                  ),
+                Padding(
+                  padding: EdgeInsets.fromLTRB(padH, gap1, padH, padBottom),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        height: titleBoxHeight,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            ShimmerBox(
+                              width: (effectiveWidth - padH * 2) * 0.9,
+                              height: isCompact ? 9.5 : 11.5,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            const SizedBox(height: 3.5),
+                            ShimmerBox(
+                              width: (effectiveWidth - padH * 2) * 0.58,
+                              height: isCompact ? 9.5 : 11.5,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ],
+                        ),
+                      ),
+                      SizedBox(height: gap2),
+                      SizedBox(
+                        height: subtitleBoxHeight,
+                        child: Align(
+                          alignment: Alignment.centerLeft,
+                          child: ShimmerBox(
+                            width: (effectiveWidth - padH * 2) * 0.45,
+                            height: isCompact ? 8 : 9.5,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
           ),
         );
       },
@@ -338,11 +401,21 @@ class ShimmerCardRow extends StatelessWidget {
 class ShimmerGrid extends StatelessWidget {
   final int count;
   final double aspectRatio;
+  final EdgeInsetsGeometry padding;
+  final double? targetExtent;
+  final int? minColumns;
+  final int maxColumns;
+  final bool showResultHeader;
 
   const ShimmerGrid({
     super.key,
     this.count = 12,
     this.aspectRatio = 0.48,
+    this.padding = const EdgeInsets.all(AppSpacing.lg),
+    this.targetExtent,
+    this.minColumns,
+    this.maxColumns = 14,
+    this.showResultHeader = false,
   });
 
   @override
@@ -350,17 +423,50 @@ class ShimmerGrid extends StatelessWidget {
     return ShimmerTickerScope(
       child: LayoutBuilder(
         builder: (context, constraints) {
-          final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
-          return GridView.builder(
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+          final grid = GridView.builder(
             physics: const NeverScrollableScrollPhysics(),
             shrinkWrap: true,
-            padding: const EdgeInsets.all(16),
+            addAutomaticKeepAlives: false,
+            addRepaintBoundaries: true,
+            padding: padding,
             gridDelegate: AnimeGridDelegate.posterGrid(
+              context: context,
               maxWidth: constraints.maxWidth,
               textScale: textScale,
+              targetExtent: targetExtent,
+              minColumns: minColumns,
+              maxColumns: maxColumns,
             ),
             itemCount: count,
             itemBuilder: (_, _) => const ShimmerAnimeCard(),
+          );
+
+          if (!showResultHeader) return grid;
+
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(
+                  AppSpacing.lg,
+                  AppSpacing.md,
+                  AppSpacing.lg,
+                  AppSpacing.sm,
+                ),
+                child: Row(
+                  children: [
+                    ShimmerBox(
+                      width: 180,
+                      height: 14,
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                  ],
+                ),
+              ),
+              grid,
+            ],
           );
         },
       ),
@@ -368,7 +474,7 @@ class ShimmerGrid extends StatelessWidget {
   }
 }
 
-/// Hero banner skeleton mirroring HeroSlideshow dimensions and overlay hierarchy.
+/// Hero banner skeleton mirroring HeroSlideshow dimensions, overlay hierarchy, and indicator dots.
 class ShimmerHeroSlideshow extends StatelessWidget {
   final double height;
 
@@ -377,119 +483,203 @@ class ShimmerHeroSlideshow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    return Container(
-      height: height,
-      margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerHigh.withValues(alpha: 0.4),
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: cs.outlineVariant.withValues(alpha: 0.25),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          const ShimmerBox(
-            width: double.infinity,
-            height: double.infinity,
-            borderRadius: BorderRadius.zero,
-          ),
-          Padding(
-            padding: const EdgeInsets.all(20),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisAlignment: MainAxisAlignment.end,
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 2),
+          child: Container(
+            height: height - 4,
+            decoration: BoxDecoration(
+              color: cs.surfaceContainerHigh.withValues(alpha: 0.4),
+              borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
+              border: Border.all(
+                color: cs.outlineVariant.withValues(alpha: 0.25),
+              ),
+            ),
+            clipBehavior: PlatformGuard.cardClipBehavior,
+            child: Stack(
+              fit: StackFit.expand,
               children: [
-                ShimmerBox(
-                  width: 112,
-                  height: 22,
-                  borderRadius: BorderRadius.circular(8),
+                const ShimmerBox(
+                  width: double.infinity,
+                  height: double.infinity,
+                  borderRadius: BorderRadius.zero,
                 ),
-                const SizedBox(height: 10),
-                ShimmerBox(
-                  width: 260,
-                  height: 24,
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                const SizedBox(height: 8),
-                ShimmerBox(
-                  width: 210,
-                  height: 14,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    ShimmerBox(width: 64, height: 22, borderRadius: BorderRadius.circular(8)),
-                    const SizedBox(width: 8),
-                    ShimmerBox(width: 72, height: 22, borderRadius: BorderRadius.circular(8)),
-                    const SizedBox(width: 8),
-                    ShimmerBox(width: 58, height: 22, borderRadius: BorderRadius.circular(8)),
-                  ],
+                Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisAlignment: MainAxisAlignment.end,
+                    children: [
+                      ShimmerBox(
+                        width: 112,
+                        height: 22,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      const SizedBox(height: 10),
+                      ShimmerBox(
+                        width: 260,
+                        height: 24,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      const SizedBox(height: 8),
+                      ShimmerBox(
+                        width: 210,
+                        height: 14,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      const SizedBox(height: 12),
+                      Row(
+                        children: [
+                          ShimmerBox(width: 64, height: 22, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
+                          const SizedBox(width: 8),
+                          ShimmerBox(width: 72, height: 22, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
+                          const SizedBox(width: 8),
+                          ShimmerBox(width: 58, height: 22, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),
           ),
-        ],
-      ),
+        ),
+        const SizedBox(height: 8),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: List.generate(
+            4,
+            (i) => Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 3),
+              child: ShimmerBox(
+                width: i == 0 ? 18 : 6,
+                height: 6,
+                borderRadius: BorderRadius.circular(3),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }
 
-/// Skeleton row mirroring AnimeCardCompact (50x72 poster, title, metadata, progress bar, action button).
+/// Skeleton row mirroring AnimeCardCompact (76x108 poster, title/meta + status/score, progress bar, Edit/+1 buttons).
 class ShimmerCompactAnimeCard extends StatelessWidget {
   const ShimmerCompactAnimeCard({super.key});
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
-      child: SkeletonSurfaceCard(
-        borderRadius: BorderRadius.circular(12),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        child: Row(
-          children: [
-            ShimmerBox(
-              width: 50,
-              height: 72,
-              borderRadius: BorderRadius.circular(6),
-            ),
-            const SizedBox(width: 14),
-            Expanded(
+    return SkeletonSurfaceCard(
+      borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: 12,
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.center,
+        children: [
+          ShimmerBox(
+            width: 76,
+            height: 108,
+            borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minHeight: 108),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.center,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  ShimmerBox(
-                    width: double.infinity,
-                    height: 14,
-                    borderRadius: BorderRadius.circular(4),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ShimmerBox(
+                              width: double.infinity,
+                              height: 15,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            const SizedBox(height: 5),
+                            ShimmerBox(
+                              width: 130,
+                              height: 11,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          ShimmerBox(
+                            width: 58,
+                            height: 20,
+                            borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                          ),
+                          const SizedBox(width: 6),
+                          ShimmerBox(
+                            width: 28,
+                            height: 28,
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ],
+                      ),
+                    ],
                   ),
-                  const SizedBox(height: 6),
-                  ShimmerBox(
-                    width: 140,
-                    height: 11,
-                    borderRadius: BorderRadius.circular(4),
-                  ),
-                  const SizedBox(height: 10),
-                  ShimmerBox(
-                    width: double.infinity,
-                    height: 6,
-                    borderRadius: BorderRadius.circular(3),
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.center,
+                    children: [
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            ShimmerBox(
+                              width: 64,
+                              height: 11,
+                              borderRadius: BorderRadius.circular(4),
+                            ),
+                            const SizedBox(height: 6),
+                            ShimmerBox(
+                              width: double.infinity,
+                              height: 6,
+                              borderRadius: BorderRadius.circular(3),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      ShimmerBox(
+                        width: 34,
+                        height: 34,
+                        borderRadius: BorderRadius.circular(
+                          AniSurfaceStyle.buttonRadiusOf(context),
+                        ),
+                      ),
+                      const SizedBox(width: 7),
+                      ShimmerBox(
+                        width: 46,
+                        height: 34,
+                        borderRadius: BorderRadius.circular(
+                          AniSurfaceStyle.buttonRadiusOf(context),
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
             ),
-            const SizedBox(width: 12),
-            ShimmerBox(
-              width: 34,
-              height: 34,
-              borderRadius: BorderRadius.circular(10),
-            ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -497,8 +687,13 @@ class ShimmerCompactAnimeCard extends StatelessWidget {
 
 class ShimmerCompactAnimeGrid extends StatelessWidget {
   final int count;
+  final bool isPosterGrid;
 
-  const ShimmerCompactAnimeGrid({super.key, this.count = 8});
+  const ShimmerCompactAnimeGrid({
+    super.key,
+    this.count = 8,
+    this.isPosterGrid = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -506,33 +701,76 @@ class ShimmerCompactAnimeGrid extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final w = constraints.maxWidth;
-          final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
-          if (w >= 1020) {
-            final cols = (w / 340).floor().clamp(3, 5);
+          final textScale = MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.6);
+
+          if (isPosterGrid) {
+            final gridLayout = AnimeGridDelegate.computeLayout(
+              context: context,
+              maxWidth: w,
+            );
+            final cardW = gridLayout.cardWidth;
+            final isCompactCard = cardW < 145.0;
+            final extraFooter = (isCompactCard ? 74.0 : 88.0) *
+                textScale.clamp(1.0, 1.35);
+            final posterTileHeight = AnimeCard.computeHeight(
+                  cardWidth: cardW,
+                  textScale: textScale,
+                  coverOnly: true,
+                ) +
+                extraFooter;
+
             return GridView.builder(
-              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              addAutomaticKeepAlives: false,
+              addRepaintBoundaries: true,
+              padding: const EdgeInsets.symmetric(
+                horizontal: AppSpacing.lg,
+                vertical: 12,
+              ),
               gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: cols,
-                mainAxisExtent: 96,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 12,
+                crossAxisCount: gridLayout.crossAxisCount,
+                mainAxisExtent: posterTileHeight,
+                mainAxisSpacing: gridLayout.mainAxisSpacing,
+                crossAxisSpacing: gridLayout.crossAxisSpacing,
               ),
               itemCount: count,
+              itemBuilder: (_, _) => ShimmerAnimeCard(width: cardW),
+            );
+          }
+
+          if (w < 640) {
+            return ListView.separated(
+              addAutomaticKeepAlives: false,
+              addRepaintBoundaries: true,
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              itemCount: count,
+              separatorBuilder: (_, _) => const SizedBox(height: 10),
               itemBuilder: (_, _) => const ShimmerCompactAnimeCard(),
             );
           }
+
+          final listSize = AniSurfaceStyle.listCardSizeOf(context);
+          final desktopCols = switch (listSize) {
+            'compact' => w < 900 ? 2 : (w / 320).floor().clamp(3, 6),
+            'large' => w < 1060 ? 2 : (w / 420).floor().clamp(2, 4),
+            _ => w < 1020 ? 2 : (w / 360).floor().clamp(3, 5),
+          };
+          final desktopExtent = switch (listSize) {
+            'compact' => (116 * textScale).clamp(116.0, 190.0),
+            'large' => (174 * textScale).clamp(174.0, 276.0),
+            _ => (144 * textScale).clamp(144.0, 232.0),
+          };
           return GridView.builder(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-            gridDelegate: AnimeGridDelegate.posterGrid(
-              maxWidth: w,
-              horizontalPadding: 24,
-              crossAxisSpacing: w < AppBreakpoints.mobile ? 8 : 12,
+            addAutomaticKeepAlives: false,
+            addRepaintBoundaries: true,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+              crossAxisCount: desktopCols,
+              mainAxisExtent: desktopExtent,
               mainAxisSpacing: 12,
-              textScale: textScale,
-              extraBottomExtent: 34,
+              crossAxisSpacing: 12,
             ),
             itemCount: count,
-            itemBuilder: (_, _) => const ShimmerAnimeCard(),
+            itemBuilder: (_, _) => const ShimmerCompactAnimeCard(),
           );
         },
       ),
@@ -540,56 +778,137 @@ class ShimmerCompactAnimeGrid extends StatelessWidget {
   }
 }
 
-/// Schedule card skeleton matching AiringScheduleScreen (90px cover + episode badge + time + title).
+/// Schedule card skeleton matching AiringScheduleScreen (106/122px poster + header band + 4-row 2-column grid).
 class _ShimmerScheduleCard extends StatelessWidget {
-  const _ShimmerScheduleCard();
+  final bool isCompactCard;
+
+  const _ShimmerScheduleCard({this.isCompactCard = false});
 
   @override
   Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final cardRadius = AniSurfaceStyle.cardRadiusOf(context);
+    final gridBorderColor = cs.outlineVariant.withValues(alpha: 0.22);
+
     return SkeletonSurfaceCard(
-      borderRadius: BorderRadius.circular(12),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          ShimmerBox(
-            width: 90,
-            height: double.infinity,
-            borderRadius: const BorderRadius.horizontal(left: Radius.circular(12)),
-          ),
-          Expanded(
-            child: Padding(
-              padding: const EdgeInsets.all(12),
+      borderRadius: BorderRadius.circular(cardRadius),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(AniSurfaceStyle.innerRadius(cardRadius)),
+        clipBehavior: PlatformGuard.cardClipBehavior,
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              width: isCompactCard ? 106 : 122,
+              decoration: BoxDecoration(
+                border: Border(
+                  right: BorderSide(color: gridBorderColor, width: 1),
+                ),
+              ),
+              child: const ShimmerBox(
+                width: double.infinity,
+                height: double.infinity,
+                borderRadius: BorderRadius.zero,
+              ),
+            ),
+            Expanded(
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Row(
-                    children: [
-                      ShimmerBox(width: 44, height: 18, borderRadius: BorderRadius.circular(4)),
-                      const SizedBox(width: 8),
-                      ShimmerBox(width: 72, height: 12, borderRadius: BorderRadius.circular(4)),
-                    ],
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(8, 6, 6, 5),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(color: gridBorderColor, width: 1),
+                      ),
+                    ),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              ShimmerBox(
+                                width: double.infinity,
+                                height: 12,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              const SizedBox(height: 4),
+                              ShimmerBox(
+                                width: 96,
+                                height: 11,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ShimmerBox(
+                          width: 30,
+                          height: 18,
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                        ),
+                        const SizedBox(width: 4),
+                        ShimmerBox(
+                          width: 22,
+                          height: 22,
+                          borderRadius: BorderRadius.circular(AppRadius.pill),
+                        ),
+                      ],
+                    ),
                   ),
-                  Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ShimmerBox(width: double.infinity, height: 14, borderRadius: BorderRadius.circular(4)),
-                      const SizedBox(height: 6),
-                      ShimmerBox(width: 120, height: 12, borderRadius: BorderRadius.circular(4)),
-                    ],
-                  ),
-                  Row(
-                    children: [
-                      ShimmerBox(width: 58, height: 18, borderRadius: BorderRadius.circular(6)),
-                      const SizedBox(width: 6),
-                      ShimmerBox(width: 52, height: 18, borderRadius: BorderRadius.circular(6)),
-                    ],
-                  ),
+                  for (var row = 0; row < 4; row++)
+                    Expanded(
+                      child: Container(
+                        decoration: row < 3
+                            ? BoxDecoration(
+                                border: Border(
+                                  bottom: BorderSide(color: gridBorderColor, width: 1),
+                                ),
+                              )
+                            : null,
+                        child: Row(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            Expanded(
+                              flex: row == 3 ? 3 : 1,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7),
+                                decoration: BoxDecoration(
+                                  border: Border(
+                                    right: BorderSide(color: gridBorderColor, width: 1),
+                                  ),
+                                ),
+                                alignment: Alignment.centerLeft,
+                                child: ShimmerBox(
+                                  width: row == 3 ? 72 : 58,
+                                  height: 10,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              flex: row == 3 ? 2 : 1,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7),
+                                alignment: Alignment.centerLeft,
+                                child: ShimmerBox(
+                                  width: row == 3 ? 44 : 54,
+                                  height: 10,
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
-          ),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -607,13 +926,20 @@ class ShimmerScheduleGrid extends StatelessWidget {
         builder: (context, constraints) {
           final width = constraints.maxWidth;
           final paddingH = width < AppBreakpoints.mobile ? 12.0 : 16.0;
-          final spacing = width < AppBreakpoints.mobile ? 8.0 : 16.0;
-          final crossAxisCount = (width / 320).floor().clamp(3, 5);
-          final cardWidth =
-              (width - (paddingH * 2) - ((crossAxisCount - 1) * spacing)) / crossAxisCount;
-          final isCompactVertical = cardWidth < 235.0;
-          final mainAxisExtent = isCompactVertical ? (cardWidth * 1.35) + 64.0 : 148.0;
+          final spacing = width < AppBreakpoints.mobile ? 10.0 : 14.0;
+          final crossAxisCount = width < AppBreakpoints.mobile
+              ? 1
+              : (width < AppBreakpoints.tablet
+                  ? 2
+                  : (width / 380).floor().clamp(2, 4));
+          final textScale =
+              MediaQuery.textScalerOf(context).scale(1.0).clamp(1.0, 1.3);
+          final isMobileGrid = width < AppBreakpoints.mobile;
+          final mainAxisExtent = (isMobileGrid ? 152.0 : 158.0) * textScale;
+
           return GridView.builder(
+            addAutomaticKeepAlives: false,
+            addRepaintBoundaries: true,
             padding: EdgeInsets.all(paddingH),
             gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
               crossAxisCount: crossAxisCount,
@@ -623,7 +949,7 @@ class ShimmerScheduleGrid extends StatelessWidget {
             ),
             itemCount: count,
             itemBuilder: (_, _) =>
-                isCompactVertical ? const ShimmerAnimeCard() : const _ShimmerScheduleCard(),
+                _ShimmerScheduleCard(isCompactCard: isMobileGrid),
           );
         },
       ),
@@ -642,9 +968,9 @@ class ShimmerFeedPostCard extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Card(
       elevation: 0,
-      clipBehavior: Clip.antiAlias,
+      clipBehavior: PlatformGuard.cardClipBehavior,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
         side: BorderSide(color: cs.outlineVariant.withValues(alpha: 0.45)),
       ),
       child: Column(
@@ -670,7 +996,7 @@ class ShimmerFeedPostCard extends StatelessWidget {
                     ShimmerBox(
                       width: 34,
                       height: 34,
-                      borderRadius: BorderRadius.circular(17),
+                      borderRadius: BorderRadius.circular(AppRadius.pill),
                     ),
                     const SizedBox(width: 10),
                     Expanded(
@@ -683,7 +1009,7 @@ class ShimmerFeedPostCard extends StatelessWidget {
                         ],
                       ),
                     ),
-                    ShimmerBox(width: 58, height: 22, borderRadius: BorderRadius.circular(8)),
+                    ShimmerBox(width: 58, height: 22, borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context)),
                   ],
                 ),
                 const SizedBox(height: 14),
@@ -695,11 +1021,11 @@ class ShimmerFeedPostCard extends StatelessWidget {
                 const SizedBox(height: 14),
                 Row(
                   children: [
-                    ShimmerBox(width: 56, height: 28, borderRadius: BorderRadius.circular(14)),
+                    ShimmerBox(width: 56, height: 28, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                     const SizedBox(width: 8),
-                    ShimmerBox(width: 56, height: 28, borderRadius: BorderRadius.circular(14)),
+                    ShimmerBox(width: 56, height: 28, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                     const Spacer(),
-                    ShimmerBox(width: 34, height: 28, borderRadius: BorderRadius.circular(14)),
+                    ShimmerBox(width: 34, height: 28, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                   ],
                 ),
               ],
@@ -713,10 +1039,14 @@ class ShimmerFeedPostCard extends StatelessWidget {
 
 class ShimmerPostFeed extends StatelessWidget {
   final bool singleColumnConstrained;
+  final int? columns;
+  final bool embedded;
 
   const ShimmerPostFeed({
     super.key,
     this.singleColumnConstrained = false,
+    this.columns,
+    this.embedded = false,
   });
 
   @override
@@ -740,35 +1070,57 @@ class ShimmerPostFeed extends StatelessWidget {
           }
 
           final w = constraints.maxWidth;
-          final columns = w >= AppBreakpoints.desktop
-              ? 3
-              : w >= 760
-                  ? 2
-                  : 1;
+          final viewportW = MediaQuery.sizeOf(context).width;
+          final resolvedColumns = columns ??
+              (viewportW >= AppBreakpoints.desktop
+                  ? 3
+                  : viewportW >= AppBreakpoints.mobile
+                      ? 2
+                      : 1);
+          final horizontalPad = embedded ? 0.0 : (w < AppBreakpoints.mobile ? AppSpacing.md : AppSpacing.lg);
+          final verticalPadding = EdgeInsets.fromLTRB(
+            horizontalPad,
+            AppSpacing.md,
+            horizontalPad,
+            AppSpacing.xl,
+          );
 
-          if (columns == 1) {
+          if (resolvedColumns <= 1) {
             return ListView.separated(
-              padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
+              addAutomaticKeepAlives: false,
+              addRepaintBoundaries: true,
+              padding: verticalPadding,
               itemCount: 4,
-              separatorBuilder: (_, _) => const SizedBox(height: 14),
+              separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.md),
               itemBuilder: (_, idx) => ShimmerFeedPostCard(showMedia: idx.isEven),
             );
           }
 
-          final cardWidth = ((w - 40 - (columns - 1) * 16) / columns).clamp(260.0, 520.0);
-          return SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(20, 12, 20, 28),
-            child: Wrap(
-              spacing: 16,
-              runSpacing: 16,
-              children: List.generate(
-                columns * 2,
-                (idx) => SizedBox(
-                  width: cardWidth,
-                  child: ShimmerFeedPostCard(showMedia: idx % 2 == 0),
+          final rowCount = 2;
+          return ListView.separated(
+            addAutomaticKeepAlives: false,
+            addRepaintBoundaries: true,
+            padding: verticalPadding,
+            itemCount: rowCount,
+            separatorBuilder: (_, _) => const SizedBox(height: AppSpacing.lg),
+            itemBuilder: (_, rowIdx) {
+              final start = rowIdx * resolvedColumns;
+              return IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (var col = 0; col < resolvedColumns; col++) ...[
+                      if (col > 0) const SizedBox(width: AppSpacing.lg),
+                      Expanded(
+                        child: ShimmerFeedPostCard(
+                          showMedia: (start + col).isEven,
+                        ),
+                      ),
+                    ],
+                  ],
                 ),
-              ),
-            ),
+              );
+            },
           );
         },
       ),
@@ -796,12 +1148,12 @@ class ShimmerPostDetailPage extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const AspectRatio(
+                AspectRatio(
                   aspectRatio: 16 / 9,
                   child: ShimmerBox(
                     width: double.infinity,
                     height: double.infinity,
-                    borderRadius: BorderRadius.all(Radius.circular(18)),
+                    borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -818,7 +1170,7 @@ class ShimmerPostDetailPage extends StatelessWidget {
                       ],
                     ),
                     const Spacer(),
-                    ShimmerBox(width: 88, height: 32, borderRadius: BorderRadius.circular(16)),
+                    ShimmerBox(width: 88, height: 32, borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(context, compact: true)),
                   ],
                 ),
                 const SizedBox(height: 18),
@@ -828,14 +1180,14 @@ class ShimmerPostDetailPage extends StatelessWidget {
                 const SizedBox(height: 16),
                 Row(
                   children: [
-                    ShimmerBox(width: 68, height: 24, borderRadius: BorderRadius.circular(12)),
+                    ShimmerBox(width: 68, height: 24, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                     const SizedBox(width: 8),
-                    ShimmerBox(width: 78, height: 24, borderRadius: BorderRadius.circular(12)),
+                    ShimmerBox(width: 78, height: 24, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                   ],
                 ),
                 const SizedBox(height: 20),
                 SkeletonSurfaceCard(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
                   padding: const EdgeInsets.all(16),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
@@ -846,7 +1198,7 @@ class ShimmerPostDetailPage extends StatelessWidget {
                       const SizedBox(height: 10),
                       ShimmerBox(width: 280, height: 14, borderRadius: BorderRadius.circular(4)),
                       const SizedBox(height: 16),
-                      ShimmerBox(width: double.infinity, height: 96, borderRadius: BorderRadius.circular(10)),
+                      ShimmerBox(width: double.infinity, height: 96, borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true)),
                     ],
                   ),
                 ),
@@ -867,7 +1219,7 @@ class ShimmerProfileStatsCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return SkeletonSurfaceCard(
-      borderRadius: BorderRadius.circular(14),
+      borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
       padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -880,7 +1232,7 @@ class ShimmerProfileStatsCard extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
                   decoration: BoxDecoration(
                     color: Theme.of(context).colorScheme.surface.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                   ),
                   child: Column(
                     children: [
@@ -895,8 +1247,109 @@ class ShimmerProfileStatsCard extends StatelessWidget {
               );
             }),
           ),
-          const SizedBox(height: 14),
-          ShimmerBox(width: double.infinity, height: 10, borderRadius: BorderRadius.circular(5)),
+          const SizedBox(height: 16),
+          const Divider(height: 1, thickness: 0.5),
+          const SizedBox(height: 12),
+          ShimmerBox(width: 112, height: 12, borderRadius: BorderRadius.circular(4)),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            children: [
+              for (final width in const [62.0, 74.0, 56.0, 68.0])
+                ShimmerBox(
+                  width: width,
+                  height: 24,
+                  borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// Role card skeleton mirroring VoiceActorDetailScreen._buildRoleCard.
+class ShimmerRoleCard extends StatelessWidget {
+  const ShimmerRoleCard({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
+        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.2)),
+      ),
+      clipBehavior: PlatformGuard.cardClipBehavior,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          AspectRatio(
+            aspectRatio: 2 / 3,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                const ShimmerBox(
+                  width: double.infinity,
+                  height: double.infinity,
+                  borderRadius: BorderRadius.zero,
+                ),
+                Positioned(
+                  top: 6,
+                  left: 6,
+                  child: ShimmerBox(
+                    width: 28,
+                    height: 14,
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                  ),
+                ),
+                Positioned(
+                  bottom: 6,
+                  right: 6,
+                  child: ShimmerBox(
+                    width: 22,
+                    height: 22,
+                    borderRadius: BorderRadius.circular(AppRadius.pill),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          Expanded(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ShimmerBox(
+                        width: double.infinity,
+                        height: 11,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      const SizedBox(height: 4),
+                      ShimmerBox(
+                        width: 68,
+                        height: 11,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ],
+                  ),
+                  ShimmerBox(
+                    width: double.infinity,
+                    height: 20,
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ],
       ),
     );
@@ -921,7 +1374,7 @@ class ShimmerAdminOverviewSkeleton extends StatelessWidget {
             children: List.generate(
               4,
               (_) => SkeletonSurfaceCard(
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
                 padding: const EdgeInsets.all(16),
                 child: SizedBox(
                   width: 176,
@@ -947,7 +1400,7 @@ class ShimmerAdminOverviewSkeleton extends StatelessWidget {
           ),
           const SizedBox(height: 20),
           SkeletonSurfaceCard(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -958,7 +1411,7 @@ class ShimmerAdminOverviewSkeleton extends StatelessWidget {
                   4,
                   (i) => Padding(
                     padding: EdgeInsets.only(bottom: i < 3 ? 10 : 0),
-                    child: ShimmerBox(width: double.infinity, height: 34, borderRadius: BorderRadius.circular(8)),
+                    child: ShimmerBox(width: double.infinity, height: 34, borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(context, compact: true)),
                   ),
                 ),
               ],
@@ -996,14 +1449,14 @@ class ShimmerAdminListSkeleton extends StatelessWidget {
       itemCount: itemCount,
       separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, _) => SkeletonSurfaceCard(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
         child: Row(
           children: [
             ShimmerBox(
               width: hasThumbnail ? 44 : 28,
               height: hasThumbnail ? 60 : 28,
-              borderRadius: BorderRadius.circular(hasThumbnail ? 6 : 8),
+              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
             ),
             const SizedBox(width: 12),
             Expanded(
@@ -1017,7 +1470,7 @@ class ShimmerAdminListSkeleton extends StatelessWidget {
               ),
             ),
             const SizedBox(width: 12),
-            ShimmerBox(width: 72, height: 28, borderRadius: BorderRadius.circular(8)),
+            ShimmerBox(width: 72, height: 28, borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(context, compact: true)),
           ],
         ),
       ),

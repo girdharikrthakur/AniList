@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   IconTrophy,
   IconPin,
@@ -10,7 +11,7 @@ import {
   IconSearchMinimal,
   IconLayers,
 } from './MinimalistIcons';
-import { adminApi } from '../lib/api';
+import { adminApi, resolveMediaUrl } from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
 import type { AdminHallOfFameSlotItem } from '../types/admin';
 
@@ -47,6 +48,24 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
   const [selectedAnimeId, setSelectedAnimeId] = useState<number | null>(null);
   const [selectedAnimeTitle, setSelectedAnimeTitle] = useState<string>('');
   const [customHeadline, setCustomHeadline] = useState<string>('');
+  const eraModalRef = useRef<HTMLDivElement>(null);
+  const assignModalRef = useRef<HTMLDivElement>(null);
+  const eraTitleId = useId();
+  const eraInputId = useId();
+  const assignTitleId = useId();
+  const searchInputId = useId();
+  const headlineInputId = useId();
+
+  useDialogAccessibility({
+    isOpen: showCustomModal,
+    onClose: () => setShowCustomModal(false),
+    containerRef: eraModalRef,
+  });
+  useDialogAccessibility({
+    isOpen: assignTargetRank !== null,
+    onClose: () => setAssignTargetRank(null),
+    containerRef: assignModalRef,
+  });
 
   const {
     data: hofData,
@@ -184,7 +203,7 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
             <div className="flex gap-3">
               {anime.cover_image_large ? (
                 <img
-                  src={anime.cover_image_large}
+                  src={resolveMediaUrl(anime.cover_image_large)}
                   alt={anime.title_romaji}
                   className="h-24 w-16 rounded-lg object-cover shrink-0 border border-slate-200 dark:border-white/10 shadow-xs cursor-pointer"
                   onClick={() => onInspectAnime(anime.id)}
@@ -381,12 +400,23 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
 
       {/* Custom Era Modal */}
       {showCustomModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div
+          ref={eraModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={eraTitleId}
+          tabIndex={-1}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setShowCustomModal(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-sm rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-xl">
             <div className="flex items-center justify-between">
-              <h4 className="font-bold text-sm">Select Custom Year / Era</h4>
+              <h4 id={eraTitleId} className="font-bold text-sm">Select Custom Year / Era</h4>
               <button
                 type="button"
+                aria-label="Close custom era dialog"
                 onClick={() => setShowCustomModal(false)}
                 className="text-slate-400 hover:text-slate-200"
               >
@@ -395,10 +425,11 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
             </div>
             <form onSubmit={handleApplyCustomEra} className="space-y-3">
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
+                <label htmlFor={eraInputId} className="block text-xs font-medium text-slate-500 mb-1">
                   Year (e.g. 2027, 2019) or Era Keyword
                 </label>
                 <input
+                  id={eraInputId}
                   type="text"
                   value={customEraInput}
                   onChange={(e) => setCustomEraInput(e.target.value)}
@@ -429,11 +460,21 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
 
       {/* Assign Anime Modal */}
       {assignTargetRank !== null && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4">
+        <div
+          ref={assignModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={assignTitleId}
+          tabIndex={-1}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setAssignTargetRank(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4"
+        >
           <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-xl max-h-[90vh] flex flex-col">
             <div className="flex items-center justify-between">
               <div>
-                <h4 className="font-bold text-sm">
+                <h4 id={assignTitleId} className="font-bold text-sm">
                   Assign Podium Slot #{assignTargetRank} · {selectedEra}
                 </h4>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -442,6 +483,7 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
               </div>
               <button
                 type="button"
+                aria-label="Close assign anime dialog"
                 onClick={() => setAssignTargetRank(null)}
                 className="text-slate-400 hover:text-slate-200"
               >
@@ -451,12 +493,13 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
 
             <div className="space-y-3 flex-1 overflow-y-auto">
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
+                <label htmlFor={searchInputId} className="block text-xs font-medium text-slate-500 mb-1">
                   Search Title
                 </label>
                 <div className="relative">
                   <IconSearchMinimal className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
                   <input
+                    id={searchInputId}
                     type="text"
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
@@ -501,7 +544,7 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
                     >
                       {r.cover_image_large ? (
                         <img
-                          src={r.cover_image_large}
+                          src={resolveMediaUrl(r.cover_image_large)}
                           alt=""
                           className="h-9 w-6 rounded object-cover shrink-0"
                         />
@@ -520,10 +563,11 @@ export const HallOfFamePodiumConsole: React.FC<HallOfFamePodiumConsoleProps> = (
               )}
 
               <div>
-                <label className="block text-xs font-medium text-slate-500 mb-1">
+                <label htmlFor={headlineInputId} className="block text-xs font-medium text-slate-500 mb-1">
                   Custom Headline Pitch (optional)
                 </label>
                 <input
+                  id={headlineInputId}
                   type="text"
                   value={customHeadline}
                   onChange={(e) => setCustomHeadline(e.target.value)}

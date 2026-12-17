@@ -10,6 +10,7 @@ import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/theme_provider.dart';
+import 'package:anitrack/features/settings/widgets/workspace_theme_studio_sheet.dart';
 import 'package:anitrack/l10n/generated/app_localizations.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
@@ -35,7 +36,6 @@ class _AppearanceSettingsSectionState
   Widget _buildCard(BuildContext context, {required List<Widget> children}) {
     return GlassContainer(
       padding: EdgeInsets.zero,
-      borderRadius: BorderRadius.circular(18),
       child: Column(
         children: children,
       ),
@@ -69,21 +69,39 @@ class _AppearanceSettingsSectionState
             ),
           ],
         ),
-        const SizedBox(height: 8),
-        Row(
-          children: [
-            for (var i = 0; i < presets.length; i++) ...[
-              if (i > 0) const SizedBox(width: 8),
-              Expanded(
-                child: _buildPresetTile(
-                  context: context,
-                  ref: ref,
-                  preset: presets[i],
-                  isSelected: currentPreset.id == presets[i].id,
+        const SizedBox(height: 6),
+        LayoutBuilder(
+          builder: (context, constraints) {
+            final columns = constraints.maxWidth >= 420 ? 3 : 2;
+            final rows = <Widget>[];
+            for (var start = 0; start < presets.length; start += columns) {
+              if (start > 0) rows.add(const SizedBox(height: 6));
+              final slice = presets.skip(start).take(columns).toList();
+              rows.add(
+                Row(
+                  children: [
+                    for (var i = 0; i < columns; i++) ...[
+                      if (i > 0) const SizedBox(width: 6),
+                      Expanded(
+                        child: i < slice.length
+                            ? _buildPresetTile(
+                                context: context,
+                                ref: ref,
+                                preset: slice[i],
+                                isSelected: currentPreset.id == slice[i].id,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ],
                 ),
-              ),
-            ],
-          ],
+              );
+            }
+            return Column(
+              mainAxisSize: MainAxisSize.min,
+              children: rows,
+            );
+          },
         ),
       ],
     );
@@ -98,97 +116,98 @@ class _AppearanceSettingsSectionState
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final isDarkCard = preset.preferredMode == ThemeMode.dark;
-    final fgOnCanvas = isDarkCard ? const Color(0xFFF5F5F5) : const Color(0xFF171717);
+    // Keep foreground contrast high: brighter ink + lighter lifted foreground in Dark Mode;
+    // deeper ink + darker tinted foreground in Light Mode.
+    final fgOnCard = isDarkCard ? const Color(0xFFF8FAFC) : const Color(0xFF090F1D);
+    final tileFill = preset.surfaceColor;
     final borderColor = isSelected
         ? (preset.isMonochrome ? cs.onSurface : preset.primary)
         : (isDarkCard
-            ? Colors.white.withValues(alpha: 0.14)
-            : Colors.black.withValues(alpha: 0.12));
+            ? Colors.white.withValues(alpha: 0.22)
+            : Colors.black.withValues(alpha: 0.18));
 
+    final tileRadius = AniSurfaceStyle.panelBorderRadiusOf(context);
     return Tooltip(
       message: preset.name,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: tileRadius,
         onTap: () => ref.read(themePresetProvider.notifier).setPreset(preset),
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
           decoration: BoxDecoration(
-            color: preset.canvasColor,
-            borderRadius: BorderRadius.circular(12),
+            color: tileFill,
+            borderRadius: tileRadius,
             border: Border.all(
               color: borderColor,
-              width: isSelected ? 2.0 : 1.0,
+              width: isSelected ? 1.8 : 1.0,
             ),
             boxShadow: isSelected
-                ? [
-                    BoxShadow(
-                      color: preset.primary.withValues(alpha: 0.28),
-                      blurRadius: 10,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
+                ? AppShadows.customGlow(
+                    context,
+                    color: preset.primary,
+                    alpha: 0.28,
+                    blurRadius: 8,
+                    offset: const Offset(0, 2),
+                  )
                 : null,
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+          child: Row(
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: preset.surfaceColor,
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: isDarkCard
-                            ? Colors.white.withValues(alpha: 0.10)
-                            : Colors.black.withValues(alpha: 0.08),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 3),
+                decoration: BoxDecoration(
+                  color: preset.canvasColor,
+                  borderRadius: BorderRadius.circular(999),
+                  border: Border.all(
+                    color: isDarkCard
+                        ? Colors.white.withValues(alpha: 0.16)
+                        : Colors.black.withValues(alpha: 0.12),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        color: preset.primary,
+                        shape: BoxShape.circle,
                       ),
                     ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Container(
-                          width: 10,
-                          height: 10,
-                          decoration: BoxDecoration(
-                            color: preset.primary,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 4),
-                        Container(
-                          width: 8,
-                          height: 8,
-                          decoration: BoxDecoration(
-                            color: preset.secondary,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                      ],
+                    const SizedBox(width: 3),
+                    Container(
+                      width: 7,
+                      height: 7,
+                      decoration: BoxDecoration(
+                        color: preset.secondary,
+                        shape: BoxShape.circle,
+                      ),
                     ),
-                  ),
-                  Icon(
-                    isSelected ? Symbols.check_circle : preset.icon,
-                    size: 15,
-                    color: isSelected
-                        ? (preset.isMonochrome ? fgOnCanvas : preset.primary)
-                        : fgOnCanvas.withValues(alpha: 0.72),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              Text(
-                preset.name,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
-                  color: fgOnCanvas,
+                  ],
                 ),
+              ),
+              const SizedBox(width: 7),
+              Expanded(
+                child: Text(
+                  preset.name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: isSelected ? FontWeight.w700 : FontWeight.w600,
+                    color: fgOnCard,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 4),
+              Icon(
+                isSelected ? Symbols.check_circle : preset.icon,
+                size: 14,
+                color: isSelected
+                    ? (preset.isMonochrome ? fgOnCard : preset.primary)
+                    : fgOnCard.withValues(alpha: 0.78),
               ),
             ],
           ),
@@ -213,7 +232,7 @@ class _AppearanceSettingsSectionState
           height: 34,
           decoration: BoxDecoration(
             color: cs.surfaceContainerHighest.withValues(alpha: 0.65),
-            borderRadius: BorderRadius.circular(9),
+            borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
             border: Border.all(
               color: cs.outlineVariant.withValues(alpha: 0.3),
             ),
@@ -271,7 +290,9 @@ class _AppearanceSettingsSectionState
             ? cs.surfaceContainerHighest.withValues(alpha: isDark ? 0.85 : 0.95)
             : Colors.transparent,
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(
+            AniSurfaceStyle.buttonRadiusOf(context, compact: true),
+          ),
           side: BorderSide(
             color: isSelected
                 ? cs.outlineVariant.withValues(alpha: isDark ? 0.7 : 0.85)
@@ -321,14 +342,14 @@ class _AppearanceSettingsSectionState
     final currentThemeMode = ref.watch(themeModeProvider);
     final currentThemePreset = ref.watch(themePresetProvider);
     final isOled = ref.watch(oledModeProvider);
-    final isGlass = ref.watch(glassmorphismProvider);
-    final glassTransparency = ref.watch(glassTransparencyProvider);
     final currentFont = ref.watch(fontPresetProvider);
     final committedFontScale = ref.watch(fontScaleProvider);
     final appLocaleCode = ref.watch(userPreferencesProvider.select((p) => p.appLocale));
     final titleLanguage = ref.watch(userPreferencesProvider.select((p) => p.titleLanguage));
     final systemLocale = View.of(context).platformDispatcher.locale;
     final effectiveLocaleOption = resolveEffectiveLocaleOption(appLocaleCode, systemLocale);
+    final prefs = ref.watch(userPreferencesProvider);
+    final prefsNotifier = ref.read(userPreferencesProvider.notifier);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -361,7 +382,7 @@ class _AppearanceSettingsSectionState
                     padding: const EdgeInsets.all(4),
                     decoration: BoxDecoration(
                       color: colorScheme.surfaceContainerLowest.withValues(alpha: 0.45),
-                      borderRadius: BorderRadius.circular(11),
+                      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                       border: Border.all(
                         color: colorScheme.outlineVariant.withValues(alpha: 0.25),
                       ),
@@ -423,10 +444,12 @@ class _AppearanceSettingsSectionState
                       padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                       decoration: BoxDecoration(
                         color: colorScheme.primary.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                       ),
                       child: Text(
-                        currentThemePreset.name,
+                        prefs.hasAnyCustomColor
+                            ? '${currentThemePreset.name} · Custom'
+                            : currentThemePreset.name,
                         style: TextStyle(
                           fontSize: 11,
                           fontWeight: FontWeight.bold,
@@ -457,6 +480,16 @@ class _AppearanceSettingsSectionState
               ),
             ),
             const Divider(height: 1, thickness: 0.5),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: StudioCustomColorsSection(),
+            ),
+            const Divider(height: 1, thickness: 0.5),
+            const Padding(
+              padding: EdgeInsets.all(16),
+              child: StudioShadowDepthSection(),
+            ),
+            const Divider(height: 1, thickness: 0.5),
             SwitchListTile(
               secondary: const Icon(Symbols.contrast),
               title: Text(l10n.appearanceOledTitle),
@@ -466,18 +499,45 @@ class _AppearanceSettingsSectionState
             ),
             const Divider(height: 1, thickness: 0.5),
             SwitchListTile(
-              key: const Key('appearance_glassmorphism_switch'),
-              secondary: const Icon(Symbols.blur_on),
-              title: Text(l10n.appearanceGlassmorphismTitle),
-              subtitle: Text(l10n.appearanceGlassmorphismSub),
-              value: isGlass,
-              onChanged: (val) => ref.read(glassmorphismProvider.notifier).setEnabled(val),
+              secondary: const Icon(Symbols.high_quality),
+              title: const Text('High Contrast Mode'),
+              subtitle: const Text(
+                'Boosts borders, outlines, and text legibility across cards',
+              ),
+              value: prefs.highContrastMode,
+              onChanged: prefsNotifier.setHighContrastMode,
             ),
             const Divider(height: 1, thickness: 0.5),
-            _buildGlassTransparencyRow(
-              context: context,
-              transparency: glassTransparency,
-              glassEnabled: isGlass,
+            SwitchListTile(
+              secondary: const Icon(Symbols.motion_photos_off),
+              title: const Text('Reduced Motion & Instant Mode'),
+              subtitle: const Text(
+                'Minimize route transition slides, hover scaling, and UI motion',
+              ),
+              value: prefs.reducedMotion,
+              onChanged: prefsNotifier.setReducedMotion,
+            ),
+          ],
+        ),
+
+        const SizedBox(height: 14),
+
+        // 3. Workspace Layout & Startup Card
+        _buildCard(
+          context,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+              child: _buildCardHeader(
+                context,
+                icon: Symbols.tune,
+                title: 'Workspace Layout & Startup',
+                subtitle: 'Adjust information density, corner radius, canvas width, and start tab',
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: StudioWorkspaceLayoutSection(),
             ),
           ],
         ),
@@ -520,6 +580,21 @@ class _AppearanceSettingsSectionState
             _buildFontScaleRow(
               context: context,
               committedScale: committedFontScale,
+            ),
+            const Divider(height: 1, thickness: 0.5),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 12, 16, 14),
+              child: StudioFontWeightSection(),
+            ),
+            const Divider(height: 1, thickness: 0.5),
+            SwitchListTile(
+              secondary: const Icon(Symbols.pin),
+              title: const Text('Tabular Numerals'),
+              subtitle: const Text(
+                'Equal-width figures for aligned scores, episode counts, and counters',
+              ),
+              value: prefs.tabularNumerals,
+              onChanged: prefsNotifier.setTabularNumerals,
             ),
             const Divider(height: 1, thickness: 0.5),
             _AppearanceDropdownRow<String>(
@@ -647,7 +722,7 @@ class _AppearanceSettingsSectionState
                             padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                             decoration: BoxDecoration(
                               color: colorScheme.primary.withValues(alpha: 0.15),
-                              borderRadius: BorderRadius.circular(6),
+                              borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                             ),
                             child: Text(
                               '${currentThemePreset.name} · ${currentFont.name} · ${(effectiveScale * 100).round()}%',
@@ -677,7 +752,7 @@ class _AppearanceSettingsSectionState
                 height: 64,
                 decoration: BoxDecoration(
                   color: colorScheme.primary.withValues(alpha: 0.2),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                   border: Border.all(color: colorScheme.primary.withValues(alpha: 0.4)),
                 ),
                 child: Icon(Symbols.movie, size: 26, color: colorScheme.primary),
@@ -714,7 +789,7 @@ class _AppearanceSettingsSectionState
                           padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                           decoration: BoxDecoration(
                             color: colorScheme.primary,
-                            borderRadius: BorderRadius.circular(4),
+                            borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                           ),
                           child: Text(
                             '9.3',
@@ -738,6 +813,28 @@ class _AppearanceSettingsSectionState
               ),
             ],
           ),
+        ),
+
+        const SizedBox(height: 14),
+
+        // 6. Studio Presets & Shareable Config JSON Card
+        _buildCard(
+          context,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+              child: _buildCardHeader(
+                context,
+                icon: Symbols.layers,
+                title: 'Studio Presets & Backup',
+                subtitle: 'Apply 1-click studio recipes or import/export shareable theme JSON',
+              ),
+            ),
+            const Padding(
+              padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
+              child: StudioRecipesAndJsonSection(showResetButton: true),
+            ),
+          ],
         ),
       ],
     );
@@ -814,7 +911,7 @@ class _AppearanceSettingsSectionState
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
                       color: colorScheme.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     ),
                     child: Text(
                       '$pct%',
@@ -874,131 +971,6 @@ class _AppearanceSettingsSectionState
             ],
           );
         },
-      ),
-    );
-  }
-
-  Widget _buildGlassTransparencyRow({
-    required BuildContext context,
-    required double transparency,
-    required bool glassEnabled,
-  }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final clamped = transparency.clamp(
-      UserPreferences.minGlassTransparency,
-      UserPreferences.maxGlassTransparency,
-    );
-    final pct = (clamped * 100).round();
-    final isDefault = (clamped - UserPreferences.defaultGlassTransparency).abs() < 0.01;
-
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Row(
-            children: [
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Glass Transparency',
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: 2),
-                    Text(
-                      glassEnabled
-                          ? 'Adjusts glass surface translucency across cards, panels, and menus'
-                          : 'Enable Frosted Glassmorphism above to apply live transparency',
-                      style: TextStyle(
-                        fontSize: 11.5,
-                        color: colorScheme.onSurfaceVariant,
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(width: 8),
-              if (!isDefault) ...[
-                TextButton(
-                  style: TextButton.styleFrom(
-                    visualDensity: VisualDensity.compact,
-                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                    minimumSize: Size.zero,
-                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  ),
-                  onPressed: () {
-                    ref
-                        .read(glassTransparencyProvider.notifier)
-                        .setTransparency(UserPreferences.defaultGlassTransparency);
-                  },
-                  child: const Text(
-                    'Reset',
-                    style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600),
-                  ),
-                ),
-                const SizedBox(width: 4),
-              ],
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                decoration: BoxDecoration(
-                  color: colorScheme.primary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  '$pct%',
-                  key: const Key('appearance_glass_transparency_pct'),
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: FontWeight.w700,
-                    color: colorScheme.primary,
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 6),
-          Row(
-            children: [
-              Icon(
-                Symbols.opacity,
-                size: 16,
-                color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),
-              ),
-              Expanded(
-                child: SliderTheme(
-                  data: SliderTheme.of(context).copyWith(
-                    trackHeight: 4,
-                    tickMarkShape: SliderTickMarkShape.noTickMark,
-                    thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 8),
-                    overlayShape: const RoundSliderOverlayShape(overlayRadius: 16),
-                  ),
-                  child: Slider(
-                    key: const Key('appearance_glass_transparency_slider'),
-                    value: clamped,
-                    min: UserPreferences.minGlassTransparency,
-                    max: UserPreferences.maxGlassTransparency,
-                    onChanged: (val) {
-                      ref.read(glassTransparencyProvider.notifier).setTransparency(val);
-                    },
-                  ),
-                ),
-              ),
-              Icon(
-                Symbols.blur_on,
-                size: 16,
-                color: glassEnabled
-                    ? colorScheme.primary
-                    : colorScheme.onSurfaceVariant.withValues(alpha: 0.45),
-              ),
-            ],
-          ),
-        ],
       ),
     );
   }

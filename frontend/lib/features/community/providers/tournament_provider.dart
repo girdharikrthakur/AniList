@@ -2,7 +2,6 @@ import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
-import 'package:anitrack/features/admin/providers/admin_provider.dart';
 import 'package:anitrack/features/community/models/tournament_model.dart';
 
 final communityTournamentsProvider =
@@ -44,7 +43,6 @@ class TournamentActionsNotifier extends StateNotifier<AsyncValue<void>> {
     _ref.invalidate(seasonalTournamentProvider);
     _ref.invalidate(seasonalTournamentByIdProvider);
     _ref.invalidate(communityTournamentsProvider);
-    _ref.invalidate(adminTournamentsProvider);
   }
 
   Future<bool> castVote({

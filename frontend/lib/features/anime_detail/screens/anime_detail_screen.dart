@@ -1,29 +1,33 @@
-import 'package:cached_network_image/cached_network_image.dart';
+import 'dart:async';
+
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
-import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/l10n/anime_l10n_mapper.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
+import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/theme/ambient_glass_background.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
+import 'package:anitrack/core/utils/ani_scroll_controller.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/features/anime_detail/providers/anime_detail_provider.dart';
-import 'package:anitrack/features/admin/widgets/creator_studio_card_exporter.dart';
+import 'package:anitrack/shared/widgets/creator_studio_card_exporter.dart';
 import 'package:anitrack/features/reports/widgets/report_issue_dialog.dart';
 import 'package:anitrack/shared/widgets/anime_reminder_bell.dart';
+import 'package:anitrack/shared/widgets/in_app_trailer_dialog.dart';
 import 'package:anitrack/features/anime_detail/widgets/anime_journey_receipt_modal.dart';
+import 'package:anitrack/features/anime_detail/widgets/anime_detail_sidebar_section.dart';
 import 'package:anitrack/features/anime_detail/widgets/binge_planner_card.dart';
 import 'package:anitrack/features/anime_detail/widgets/cast_details_modal.dart';
 import 'package:anitrack/features/anime_detail/widgets/franchise_timeline_graph.dart';
@@ -34,6 +38,8 @@ import 'package:anitrack/features/profile/providers/taste_dna_provider.dart';
 import 'package:anitrack/features/watchlist/models/watchlist_model.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_horizontal_scroll_arrows.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 import 'package:anitrack/features/anime_detail/widgets/anitrack_rating_bar.dart';
 import 'package:anitrack/shared/widgets/genre_chip.dart';
@@ -59,23 +65,80 @@ class AnimeDetailScreen extends ConsumerStatefulWidget {
 }
 
 class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
+  static final RegExp _htmlTagStripRegex = RegExp(r'<[^>]*>|&[^;]+;');
+  final ScrollController _mobileScrollController = AniScrollController();
+  final ScrollController _desktopScrollController = AniScrollController();
   bool _isSynopsisExpanded = false;
   bool _isRefreshing = false;
   String _selectedLanguage = 'Japanese';
   Color? _ambientColor;
   String? _extractedForUrl;
+  bool _isTransitionSettled = false;
+  bool _watchedRouteTransition = false;
+  VoidCallback? _cancelTransitionWatch;
   final Set<int> _autoHealedAnimeIds = <int>{};
+  Timer? _bgSyncRefreshTimer;
+  int _bgSyncRefreshCount = 0;
   late final DateTime _openedAt;
 
   FeatureFlagsState get _flags => ref.watch(featureFlagsProvider);
 
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_isTransitionSettled || _watchedRouteTransition) return;
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _isTransitionSettled = true;
+      return;
+    }
+    _watchedRouteTransition = true;
+    var initializing = true;
+    _cancelTransitionWatch = watchRouteTransitionSettled(
+      route: ModalRoute.of(context),
+      onSettled: () {
+        if (_isTransitionSettled) return;
+        if (initializing) {
+          _isTransitionSettled = true;
+        } else if (mounted) {
+          setState(() => _isTransitionSettled = true);
+        }
+      },
+    );
+    initializing = false;
+  }
+
   Future<void> _silentAutoHeal(AnimeDetailModel anime) async {
     if (_isRefreshing) return;
+    final cache = ref.read(dataCacheServiceProvider);
+    final cooldownKey = 'heal_${anime.id}';
+    if (cache.isActionOnCooldown(cooldownKey, const Duration(hours: 24))) {
+      return;
+    }
+    await cache.markActionCooldown(cooldownKey);
     try {
       await forceRefreshAnimeDetail(ref, anime.id);
     } catch (_) {
       // Silent background repair: keep rendered data usable if offline or cooling down.
     }
+  }
+
+  void _scheduleBgSyncRefresh() {
+    if (!mounted || _isRefreshing || _bgSyncRefreshCount >= 1) return;
+    _bgSyncRefreshTimer?.cancel();
+    _bgSyncRefreshTimer = Timer(const Duration(milliseconds: 1800), () async {
+      if (!mounted || _isRefreshing || _bgSyncRefreshCount >= 1) return;
+      _bgSyncRefreshCount += 1;
+      try {
+        final cache = ref.read(dataCacheServiceProvider);
+        await cache.deleteKey(CacheDomain.catalog, 'detail_${widget.animeId}');
+        await cache.syncAfterLocalMutation(ref.read(dioProvider));
+        if (mounted) {
+          ref.invalidate(animeDetailProvider(widget.animeId));
+        }
+      } catch (_) {
+        // Silent best-effort refresh; keep current UI intact if offline.
+      }
+    });
   }
 
   @override
@@ -91,6 +154,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
 
   @override
   void dispose() {
+    _bgSyncRefreshTimer?.cancel();
+    _bgSyncRefreshTimer = null;
+    _cancelTransitionWatch?.call();
+    _cancelTransitionWatch = null;
+    _mobileScrollController.dispose();
+    _desktopScrollController.dispose();
     final elapsedMs = DateTime.now().toUtc().difference(_openedAt).inMilliseconds;
     try {
       ref.read(analyticsServiceProvider).trackAnimeDwell(widget.animeId, elapsedMs);
@@ -100,6 +169,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
 
   Future<void> _refreshData(AnimeDetailModel anime) async {
     if (_isRefreshing) return;
+    _bgSyncRefreshTimer?.cancel();
     setState(() => _isRefreshing = true);
     InAppNotification.refreshing(context);
     try {
@@ -121,7 +191,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     }
   }
 
-  void _advanceEpisodeSmart(BuildContext context, AnimeDetailModel anime, int currentProgress) {
+  Future<void> _advanceEpisodeSmart(BuildContext context, AnimeDetailModel anime, int currentProgress) async {
     final skipFiller = ref.read(skipFillerModeProvider);
     final episodesAsync = ref.read(animeEpisodesProvider(anime.id));
     final episodes = episodesAsync.valueOrNull ?? anime.episodesList;
@@ -135,20 +205,39 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         final targetEp = nextCanon.first.number;
         final skipped = targetEp - currentProgress - 1;
         if (skipped > 0) {
-          ref.read(watchlistProvider.notifier).updateProgress(anime.id, targetEp);
-          AniToast.info(
-            context,
-            'Skipped $skipped filler episode${skipped == 1 ? '' : 's'} -> Ep $targetEp',
-          );
+          final ok = await ref
+              .read(watchlistProvider.notifier)
+              .updateProgress(anime.id, targetEp);
+          if (!context.mounted) return;
+          if (ok) {
+            InAppNotification.info(
+              context,
+              'Skipped $skipped filler episode${skipped == 1 ? '' : 's'} -> Ep $targetEp',
+            );
+          } else {
+            InAppNotification.error(
+              context,
+              ref.read(watchlistProvider.notifier).lastErrorMessage ??
+                  'Could not update episode progress',
+            );
+          }
           return;
         }
       }
     }
 
-    ref.read(watchlistProvider.notifier).incrementProgress(anime.id);
+    final ok = await ref.read(watchlistProvider.notifier).incrementProgress(anime.id);
+    if (!context.mounted || ok) return;
+    final errMsg = ref.read(watchlistProvider.notifier).lastErrorMessage;
+    if (errMsg != null) {
+      InAppNotification.error(context, errMsg);
+    }
   }
 
   Widget _buildAudioTracksStrip(BuildContext context, AnimeDetailModel anime) {
+    if (!_flags.isDetailSectionEnabled('audio_tracks')) {
+      return const SizedBox.shrink();
+    }
     final languages = anime.availableLanguages;
     if (languages.isEmpty && anime.audioTracks.isEmpty) {
       return const SizedBox.shrink();
@@ -198,7 +287,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                 color: isIndianDub
                     ? colorScheme.primary.withValues(alpha: 0.14)
                     : colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                 border: Border.all(
                   color: isIndianDub
                       ? colorScheme.primary.withValues(alpha: 0.4)
@@ -233,7 +322,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3.5),
         decoration: BoxDecoration(
           color: badgeColor.withValues(alpha: 0.14),
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
           border: Border.all(color: badgeColor.withValues(alpha: 0.45)),
         ),
         child: Row(
@@ -256,16 +345,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
   }
 
   void _extractPalette(String? imageUrl) async {
-    if (imageUrl == null || imageUrl == _extractedForUrl) return;
+    if (!_isTransitionSettled || imageUrl == null || imageUrl == _extractedForUrl) return;
     _extractedForUrl = imageUrl;
-
-    // Defer palette extraction until after the route transition finishes
-    // to prevent main-isolate CPU contention during high-refresh page flight.
-    final modalRoute = ModalRoute.of(context);
-    if (modalRoute != null && modalRoute.animation != null && !modalRoute.animation!.isCompleted) {
-      await Future.delayed(AppMotion.pageDuration + const Duration(milliseconds: 60));
-    }
-    if (!mounted) return;
 
     final brightness = Theme.of(context).brightness;
     final cached = AmbientImagePaletteCache.getCached(imageUrl, brightness);
@@ -285,6 +366,52 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         });
       }
     } catch (_) {}
+  }
+
+  Widget _buildDetailPosterHero({
+    required BuildContext context,
+    required String? imageUrl,
+    required BorderRadius borderRadius,
+    required List<BoxShadow> boxShadow,
+    required int memCacheWidth,
+    double? width,
+    double? height,
+  }) {
+    final colorScheme = Theme.of(context).colorScheme;
+    final imageChild = imageUrl != null
+        ? AniNetworkImage(
+            imageUrl: imageUrl,
+            memCacheWidth: memCacheWidth,
+            height: height,
+            fit: BoxFit.cover,
+            useShimmerPlaceholder: widget.heroTag == null,
+          )
+        : Container(
+            color: colorScheme.surfaceContainerHighest,
+            height: height,
+          );
+
+    final Widget heroOrImage = widget.heroTag != null
+        ? Hero(
+            tag: widget.heroTag!,
+            child: imageChild,
+          )
+        : imageChild;
+
+    final Widget clipped = ClipRRect(
+      borderRadius: borderRadius,
+      child: width != null || height != null
+          ? SizedBox(width: width, height: height, child: heroOrImage)
+          : heroOrImage,
+    );
+
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: borderRadius,
+        boxShadow: boxShadow,
+      ),
+      child: clipped,
+    );
   }
 
   Widget _buildAppBarButton({
@@ -395,6 +522,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     IconButton.filledTonal(
+                      tooltip: 'Decrease episode progress',
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Symbols.remove, size: 16),
                       onPressed: selectedVal > 0
@@ -406,6 +534,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ),
                     const SizedBox(width: 14),
                     IconButton.filledTonal(
+                      tooltip: 'Increase episode progress',
                       visualDensity: VisualDensity.compact,
                       icon: const Icon(Symbols.add, size: 16),
                       onPressed: (availableEpisodes == null || selectedVal < availableEpisodes)
@@ -439,10 +568,25 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
           label: l10n.cancel,
         ),
         AniButton.primary(
-          onPressed: () {
-            ref.read(watchlistProvider.notifier).updateProgress(animeId, selectedVal);
+          onPressed: () async {
+            final ok = await ref
+                .read(watchlistProvider.notifier)
+                .updateProgress(animeId, selectedVal);
+            if (!dialogCtx.mounted) return;
             AniDialog.pop(dialogCtx);
-            InAppNotification.success(context, l10n.quickPeekEpisodeRecorded(selectedVal));
+            if (!context.mounted) return;
+            if (ok) {
+              InAppNotification.success(
+                context,
+                l10n.quickPeekEpisodeRecorded(selectedVal),
+              );
+            } else {
+              InAppNotification.error(
+                context,
+                ref.read(watchlistProvider.notifier).lastErrorMessage ??
+                    'Could not save episode progress',
+              );
+            }
           },
           label: l10n.detailSaveProgress,
         ),
@@ -463,12 +607,16 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
           children: [
             Center(
               child: ClipRRect(
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
                 child: InteractiveViewer(
                   maxScale: 4.0,
-                  child: CachedNetworkImage(
+                  child: AniNetworkImage(
                     imageUrl: imageUrl,
+                    memCacheWidth: 1440,
                     fit: BoxFit.contain,
+                    useShimmerPlaceholder: true,
+                    showRetryOnError: true,
+                    showRetryLabel: true,
                   ),
                 ),
               ),
@@ -477,6 +625,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
               top: 12,
               right: 12,
               child: IconButton.filled(
+                tooltip: 'Close image preview',
                 style: IconButton.styleFrom(backgroundColor: Colors.black54),
                 onPressed: () => Navigator.of(context).pop(),
                 icon: const Icon(Symbols.close, color: Colors.white, size: 20),
@@ -491,6 +640,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
   Color _watchlistStatusColor(String status) {
     return switch (status) {
       'WATCHING' => AppColors.watching,
+      'REWATCHING' => AppColors.rewatching,
       'PLAN_TO_WATCH' => AppColors.planToWatch,
       'COMPLETED' => AppColors.completed,
       'PAUSED' || 'ON_HOLD' => AppColors.paused,
@@ -514,6 +664,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         label: 'Watching',
         sublabel: 'Currently airing or binging episodes',
         icon: Symbols.play_circle,
+      ),
+      (
+        value: 'REWATCHING',
+        label: 'Rewatching',
+        sublabel: 'Rewatching a completed series',
+        icon: Symbols.replay,
       ),
       (
         value: 'PLAN_TO_WATCH',
@@ -588,12 +744,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
             );
     if (!mounted) return;
     if (success) {
-      AniToast.success(
+      InAppNotification.success(
         context,
         currentEntry != null ? 'Updated status to $statusLabel' : 'Added to $statusLabel',
       );
     } else {
-      AniToast.warning(
+      InAppNotification.warning(
         context,
         isAuthenticated
             ? 'Could not update watchlist for "${anime.displayTitle}"'
@@ -652,40 +808,41 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-      decoration: AppSurfaces.cardDecoration(context, radius: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: AppSurfaces.cardDecoration(context, radius: 9),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Flexible(
+              Expanded(
                 child: Text(
                   label.toUpperCase(),
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: theme.textTheme.labelSmall?.copyWith(
                     color: colorScheme.onSurfaceVariant,
-                    fontSize: 9.5,
+                    fontSize: 9.0,
+                    height: 1.15,
                     fontWeight: FontWeight.w700,
-                    letterSpacing: 0.6,
+                    letterSpacing: 0.45,
                   ),
                 ),
               ),
               const SizedBox(width: 4),
-              Icon(icon, size: 15, color: colorScheme.primary),
+              Icon(icon, size: 13.5, color: colorScheme.primary),
             ],
           ),
-          const SizedBox(height: 5),
+          const SizedBox(height: 2),
           Text(
             value,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodySmall?.copyWith(
               fontWeight: FontWeight.w700,
-              fontSize: 12.5,
+              fontSize: 11.5,
+              height: 1.2,
             ),
           ),
         ],
@@ -723,8 +880,23 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         (icon: Symbols.video_library, label: l10n.detailEpisodes, value: l10n.epsShort(anime.episodes!)),
       if (anime.duration != null)
         (icon: Symbols.timer, label: l10n.detailDuration, value: '${anime.duration} mins'),
-      if (anime.source != null)
-        (icon: Symbols.menu_book, label: l10n.detailSource, value: anime.source!.replaceAll('_', ' ')),
+      if (anime.originalSource != null && anime.originalSource!.trim().isNotEmpty)
+        (
+          icon: Symbols.menu_book,
+          label: l10n.detailSource,
+          value: anime.originalSource!.replaceAll('_', ' '),
+        ),
+      if (anime.countryOfOrigin != null && anime.countryOfOrigin!.trim().isNotEmpty)
+        (icon: Symbols.public, label: 'Country', value: anime.countryOfOrigin!),
+      if ((anime.broadcastDay != null && anime.broadcastDay!.trim().isNotEmpty) ||
+          (anime.broadcastTime != null && anime.broadcastTime!.trim().isNotEmpty))
+        (
+          icon: Symbols.schedule,
+          label: 'Broadcast',
+          value: [anime.broadcastDay, anime.broadcastTime]
+              .where((v) => v != null && v.trim().isNotEmpty)
+              .join(' '),
+        ),
       if (includeAired && anime.airedString != null && anime.airedString!.isNotEmpty)
         (icon: Symbols.date_range, label: l10n.detailAiredPeriod, value: anime.airedString!),
     ];
@@ -735,7 +907,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     for (int i = 0; i < specs.length; i += columns) {
       final rowCells = <Widget>[];
       for (int c = 0; c < columns; c++) {
-        if (c > 0) rowCells.add(const SizedBox(width: 10));
+        if (c > 0) rowCells.add(const SizedBox(width: 6));
         if (i + c < specs.length) {
           final item = specs[i + c];
           rowCells.add(
@@ -747,7 +919,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
           rowCells.add(const Expanded(child: SizedBox.shrink()));
         }
       }
-      if (i > 0) rows.add(const SizedBox(height: 10));
+      if (i > 0) rows.add(const SizedBox(height: 6));
       rows.add(
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -758,8 +930,150 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     }
 
     return Column(
+      key: const ValueKey('detail_key_specs_grid'),
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: rows,
+    );
+  }
+
+  Widget _buildAlternativeTitlesSection(BuildContext context, AnimeDetailModel anime) {
+    if (!_flags.isDetailSectionEnabled('alt_titles')) return const SizedBox.shrink();
+    final primaryTitles = {
+      anime.displayTitle.trim().toLowerCase(),
+      if (anime.titleRomaji.trim().isNotEmpty) anime.titleRomaji.trim().toLowerCase(),
+      if (anime.titleEnglish != null) anime.titleEnglish!.trim().toLowerCase(),
+      if (anime.titleNative != null) anime.titleNative!.trim().toLowerCase(),
+    };
+    final altTitles = anime.synonyms
+        .map((s) => s.trim())
+        .where((s) => s.isNotEmpty && !primaryTitles.contains(s.toLowerCase()))
+        .toList();
+    if (altTitles.isEmpty) return const SizedBox.shrink();
+
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSectionTitleRow(
+            context,
+            icon: Symbols.translate,
+            title: 'Alternative Titles',
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: altTitles.take(10).map((title) {
+              return Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: AppSurfaces.cardDecoration(context, radius: 6),
+                child: Text(
+                  title,
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: colorScheme.onSurfaceVariant,
+                  ),
+                ),
+              );
+            }).toList(),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildStaffSection(BuildContext context, AnimeDetailModel anime) {
+    if (!_flags.isDetailSectionEnabled('staff') || anime.staff.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final theme = Theme.of(context);
+    final colorScheme = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          _buildSectionTitleRow(
+            context,
+            icon: Symbols.badge,
+            title: 'Staff & Creators',
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 76,
+            child: AniHorizontalScrollArrows(
+              arrowSize: 26,
+              builder: (context, scrollCtrl) => ListView.separated(
+                controller: scrollCtrl,
+                scrollDirection: Axis.horizontal,
+                itemCount: anime.staff.length.clamp(0, 16),
+                separatorBuilder: (_, _) => const SizedBox(width: 10),
+                itemBuilder: (context, index) {
+                  final member = anime.staff[index];
+                  return Container(
+                    width: 185,
+                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                    decoration: AppSurfaces.panelDecoration(context),
+                    child: Row(
+                      children: [
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(20),
+                          child: SizedBox(
+                            width: 40,
+                            height: 40,
+                            child: member.imageUrl != null
+                                ? AniNetworkImage(
+                                    imageUrl: member.imageUrl!,
+                                    memCacheWidth: 80,
+                                    fit: BoxFit.cover,
+                                    showRetryOnError: false,
+                                    placeholder: Container(color: colorScheme.surfaceContainerHighest),
+                                    errorWidget: Container(
+                                      color: colorScheme.surfaceContainerHighest,
+                                      child: const Icon(Symbols.person, size: 18),
+                                    ),
+                                  )
+                                : Container(
+                                    color: colorScheme.surfaceContainerHighest,
+                                    child: const Icon(Symbols.person, size: 18),
+                                  ),
+                          ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                member.name,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.w700),
+                              ),
+                              if (member.role != null && member.role!.isNotEmpty)
+                                Text(
+                                  member.role!,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: theme.textTheme.labelSmall?.copyWith(
+                                    color: colorScheme.onSurfaceVariant,
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 
@@ -770,7 +1084,9 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     bool stacked = false,
   }) {
     final l10n = context.l10n;
-    final hasTrailer = anime.trailerUrl != null && anime.trailerUrl!.isNotEmpty;
+    final hasTrailer = _flags.isDetailSectionEnabled('trailer') &&
+        anime.trailerUrl != null &&
+        anime.trailerUrl!.isNotEmpty;
     final statusLabel = entry != null
         ? AnimeL10nMapper.watchlistStatus(l10n, entry.status)
         : l10n.detailAddToWatchlist;
@@ -793,10 +1109,10 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
           );
 
     Future<void> openTrailer() async {
-      await safeLaunchExternalUrl(
-        anime.trailerUrl,
-        context: context,
-        failureMessage: 'Could not open trailer link.',
+      await showInAppTrailerDialog(
+        context,
+        title: anime.displayTitle,
+        trailerUrl: anime.trailerUrl!,
       );
     }
 
@@ -804,6 +1120,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
       return SizedBox(width: double.infinity, child: watchlistButton);
     }
 
+    final trailerThumb = anime.trailerThumbnail;
+    final hasTrailerThumb = trailerThumb != null && trailerThumb.isNotEmpty;
     final trailerButton = AniButton.outline(
       onPressed: openTrailer,
       icon: Symbols.smart_display,
@@ -812,23 +1130,91 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
       isFullWidth: true,
     );
 
+    final trailerPreview = hasTrailerThumb
+        ? GestureDetector(
+            onTap: openTrailer,
+            child: ClipRRect(
+              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
+              child: SizedBox(
+                height: 112,
+                child: Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    AniNetworkImage(
+                      imageUrl: trailerThumb,
+                      memCacheWidth: 480,
+                      fit: BoxFit.cover,
+                      showRetryOnError: false,
+                    ),
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.12),
+                            Colors.black.withValues(alpha: 0.58),
+                          ],
+                        ),
+                      ),
+                    ),
+                    Center(
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          borderRadius: AniSurfaceStyle.toastBorderRadiusOf(context),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            const Icon(Symbols.play_arrow, color: Colors.white, size: 18),
+                            const SizedBox(width: 4),
+                            Text(
+                              l10n.detailWatchTrailer,
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 12,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          )
+        : null;
+
     if (stacked) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           watchlistButton,
           const SizedBox(height: 10),
-          trailerButton,
+          if (trailerPreview != null) trailerPreview else trailerButton,
         ],
       );
     }
 
-    return Row(
-      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Expanded(child: watchlistButton),
-        const SizedBox(width: 10),
-        Expanded(child: trailerButton),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            Expanded(child: watchlistButton),
+            const SizedBox(width: 10),
+            Expanded(child: trailerButton),
+          ],
+        ),
+        if (trailerPreview != null) ...[
+          const SizedBox(height: 10),
+          trailerPreview,
+        ],
       ],
     );
   }
@@ -864,7 +1250,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                 ],
               ),
               InkWell(
-                borderRadius: BorderRadius.circular(6),
+                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                 onTap: () => _showSetProgressModal(
                   context,
                   anime.id,
@@ -1002,137 +1388,134 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     );
   }
 
+  AnimeDetailModel _tempModelFromInitial() {
+    final initial = widget.initialAnime!;
+    return AnimeDetailModel(
+      id: initial.id,
+      anilistId: initial.anilistId,
+      malId: initial.malId,
+      titleRomaji: initial.titleRomaji,
+      titleEnglish: initial.titleEnglish,
+      titleNative: initial.titleNative,
+      description: initial.shortDescription ?? initial.description,
+      shortDescription: initial.shortDescription,
+      coverImageLarge: initial.coverImageLarge ?? initial.coverImageMedium,
+      coverImageMedium: initial.coverImageMedium,
+      bannerImage: initial.bannerImage,
+      status: initial.status,
+      format: initial.format,
+      episodes: initial.episodes,
+      duration: initial.duration,
+      season: initial.season,
+      seasonYear: initial.seasonYear,
+      avgScore: initial.avgScore,
+      popularity: initial.popularity,
+      genres: initial.genres,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    ref.listen<int>(bgSyncHintSignalProvider, (prev, next) {
+      if (prev != null && next != prev) {
+        _scheduleBgSyncRefresh();
+      }
+    });
     final detailAsync = ref.watch(animeDetailProvider(widget.animeId));
-    final isWide = MediaQuery.sizeOf(context).width >= 768.0;
-    final activeImageUrl = detailAsync.valueOrNull?.coverImageLarge ??
-        detailAsync.valueOrNull?.bannerImage ??
-        widget.initialAnime?.coverImageLarge ??
-        widget.initialAnime?.coverImageMedium ??
-        widget.initialAnime?.bannerImage;
 
     return AmbientGlassSurface(
       primaryAccent: _ambientColor,
-      accentImageUrl: activeImageUrl,
-      child: detailAsync.when(
-      data: (anime) {
-        final img = anime.coverImageLarge ?? anime.bannerImage;
-        if (img != null && _extractedForUrl != img) {
-          WidgetsBinding.instance.addPostFrameCallback((_) => _extractPalette(img));
-        }
-        if (!_isRefreshing &&
-            anime.needsMetadataHeal &&
-            !_autoHealedAnimeIds.contains(anime.id)) {
-          _autoHealedAnimeIds.add(anime.id);
-          WidgetsBinding.instance.addPostFrameCallback((_) {
-            if (mounted) _silentAutoHeal(anime);
-          });
-        }
-        return isWide
-            ? _buildDesktopLayout(context, anime)
-            : _buildMobileLayout(context, anime);
-      },
-      loading: () {
-        if (widget.initialAnime != null) {
-          final tempModel = AnimeDetailModel(
-            id: widget.initialAnime!.id,
-            anilistId: widget.initialAnime!.anilistId,
-            malId: widget.initialAnime!.malId,
-            titleRomaji: widget.initialAnime!.titleRomaji,
-            titleEnglish: widget.initialAnime!.titleEnglish,
-            titleNative: widget.initialAnime!.titleNative,
-            description: widget.initialAnime!.shortDescription ?? widget.initialAnime!.description,
-            shortDescription: widget.initialAnime!.shortDescription,
-            coverImageLarge: widget.initialAnime!.coverImageLarge ?? widget.initialAnime!.coverImageMedium,
-            coverImageMedium: widget.initialAnime!.coverImageMedium,
-            bannerImage: widget.initialAnime!.bannerImage,
-            status: widget.initialAnime!.status,
-            format: widget.initialAnime!.format,
-            episodes: widget.initialAnime!.episodes,
-            duration: widget.initialAnime!.duration,
-            season: widget.initialAnime!.season,
-            seasonYear: widget.initialAnime!.seasonYear,
-            avgScore: widget.initialAnime!.avgScore,
-            popularity: widget.initialAnime!.popularity,
-            genres: widget.initialAnime!.genres,
-          );
-          return isWide
-              ? _buildDesktopLayout(context, tempModel, isLoadingDeepData: true)
-              : _buildMobileLayout(context, tempModel, isLoadingDeepData: true);
-        }
-        return _buildDetailSkeleton(context, isWide);
-      },
-      error: (err, _) {
-        if (widget.initialAnime != null) {
-          final tempModel = AnimeDetailModel(
-            id: widget.initialAnime!.id,
-            anilistId: widget.initialAnime!.anilistId,
-            malId: widget.initialAnime!.malId,
-            titleRomaji: widget.initialAnime!.titleRomaji,
-            titleEnglish: widget.initialAnime!.titleEnglish,
-            titleNative: widget.initialAnime!.titleNative,
-            description: widget.initialAnime!.shortDescription ?? widget.initialAnime!.description,
-            shortDescription: widget.initialAnime!.shortDescription,
-            coverImageLarge: widget.initialAnime!.coverImageLarge ?? widget.initialAnime!.coverImageMedium,
-            coverImageMedium: widget.initialAnime!.coverImageMedium,
-            bannerImage: widget.initialAnime!.bannerImage,
-            status: widget.initialAnime!.status,
-            format: widget.initialAnime!.format,
-            episodes: widget.initialAnime!.episodes,
-            duration: widget.initialAnime!.duration,
-            season: widget.initialAnime!.season,
-            seasonYear: widget.initialAnime!.seasonYear,
-            avgScore: widget.initialAnime!.avgScore,
-            popularity: widget.initialAnime!.popularity,
-            genres: widget.initialAnime!.genres,
-          );
-          return isWide
-              ? _buildDesktopLayout(
-                  context,
-                  tempModel,
-                  isLoadingDeepData: false,
-                  detailError: err,
-                )
-              : _buildMobileLayout(
-                  context,
-                  tempModel,
-                  isLoadingDeepData: false,
-                  detailError: err,
-                );
-        }
-
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(context.l10n.detailTitle),
-            leading: IconButton(
-              icon: const Icon(Symbols.arrow_back),
-              onPressed: () {
-                if (context.canPop()) {
-                  context.pop();
-                } else {
-                  context.go(AppRoutes.discover);
-                }
-              },
-            ),
-          ),
-          body: ErrorStateWidget.fromError(
-            error: err,
-            subject: 'anime',
-            onRetry: () {
-              ref.invalidate(animeDetailProvider(widget.animeId));
-            },
-            secondaryLabel: context.l10n.detailBackToDiscover,
-            onSecondaryAction: () {
-              if (context.canPop()) {
-                context.pop();
-              } else {
-                context.go(AppRoutes.discover);
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          final isWide = constraints.maxWidth >= 768.0;
+          return detailAsync.when(
+            skipLoadingOnReload: true,
+            data: (anime) {
+              final img = anime.coverImageLarge ?? anime.bannerImage;
+              if (_isTransitionSettled && img != null && _extractedForUrl != img) {
+                WidgetsBinding.instance.addPostFrameCallback((_) => _extractPalette(img));
               }
+              if (!_isRefreshing &&
+                  anime.needsMetadataHeal &&
+                  !_autoHealedAnimeIds.contains(anime.id)) {
+                _autoHealedAnimeIds.add(anime.id);
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) _silentAutoHeal(anime);
+                });
+              }
+              return isWide
+                  ? _buildDesktopLayout(context, anime, availableWidth: constraints.maxWidth)
+                  : _buildMobileLayout(context, anime);
             },
-          ),
-        );
-      },
+            loading: () {
+              if (widget.initialAnime != null) {
+                final tempModel = _tempModelFromInitial();
+                return isWide
+                    ? _buildDesktopLayout(
+                        context,
+                        tempModel,
+                        isLoadingDeepData: true,
+                        availableWidth: constraints.maxWidth,
+                      )
+                    : _buildMobileLayout(context, tempModel, isLoadingDeepData: true);
+              }
+              return ShimmerTickerScope(
+                child: _buildDetailSkeleton(context, isWide),
+              );
+            },
+            error: (err, _) {
+              if (widget.initialAnime != null) {
+                final tempModel = _tempModelFromInitial();
+                return isWide
+                    ? _buildDesktopLayout(
+                        context,
+                        tempModel,
+                        isLoadingDeepData: false,
+                        detailError: err,
+                        availableWidth: constraints.maxWidth,
+                      )
+                    : _buildMobileLayout(
+                        context,
+                        tempModel,
+                        isLoadingDeepData: false,
+                        detailError: err,
+                      );
+              }
+
+              return Scaffold(
+                appBar: AppBar(
+                  title: Text(context.l10n.detailTitle),
+                  leading: IconButton(
+                    icon: const Icon(Symbols.arrow_back),
+                    tooltip: 'Back',
+                    onPressed: () {
+                      if (context.canPop()) {
+                        context.pop();
+                      } else {
+                        context.go(AppRoutes.discover);
+                      }
+                    },
+                  ),
+                ),
+                body: ErrorStateWidget.fromError(
+                  error: err,
+                  subject: 'anime',
+                  onRetry: () {
+                    ref.invalidate(animeDetailProvider(widget.animeId));
+                  },
+                  secondaryLabel: context.l10n.detailBackToDiscover,
+                  onSecondaryAction: () {
+                    if (context.canPop()) {
+                      context.pop();
+                    } else {
+                      context.go(AppRoutes.discover);
+                    }
+                  },
+                ),
+              );
+            },
+          );
+        },
       ),
     );
   }
@@ -1143,6 +1526,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         appBar: AppBar(
           leading: IconButton(
             icon: const Icon(Symbols.arrow_back),
+            tooltip: 'Back',
             onPressed: () => Navigator.of(context).maybePop(),
           ),
         ),
@@ -1151,7 +1535,9 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
           child: Align(
             alignment: Alignment.topCenter,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
+              constraints: BoxConstraints(
+                maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+              ),
               child: Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -1160,12 +1546,11 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        ShimmerBox(width: 290, height: 410, borderRadius: BorderRadius.circular(16)),
+                        ShimmerBox(width: 290, height: 410, borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context)),
                         const SizedBox(height: 16),
-                        ShimmerBox(width: 290, height: 46, borderRadius: BorderRadius.circular(12)),
+                        ShimmerBox(width: 290, height: 46, borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(context)),
                         const SizedBox(height: 16),
                         SkeletonSurfaceCard(
-                          borderRadius: BorderRadius.circular(12),
                           padding: const EdgeInsets.all(14),
                           child: Column(
                             children: [
@@ -1203,23 +1588,22 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        ShimmerBox(width: double.infinity, height: 220, borderRadius: BorderRadius.circular(16)),
+                        ShimmerBox(width: double.infinity, height: 220, borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context)),
                         const SizedBox(height: 16),
-                        ShimmerBox(width: 320, height: 32, borderRadius: BorderRadius.circular(6)),
+                        ShimmerBox(width: 320, height: 32, borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context)),
                         const SizedBox(height: 12),
                         Row(
                           children: [
-                            ShimmerBox(width: 60, height: 24, borderRadius: BorderRadius.circular(6)),
+                            ShimmerBox(width: 60, height: 24, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                             const SizedBox(width: 8),
-                            ShimmerBox(width: 90, height: 24, borderRadius: BorderRadius.circular(6)),
+                            ShimmerBox(width: 90, height: 24, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                             const SizedBox(width: 8),
-                            ShimmerBox(width: 80, height: 24, borderRadius: BorderRadius.circular(6)),
+                            ShimmerBox(width: 80, height: 24, borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context)),
                           ],
                         ),
                         const SizedBox(height: 18),
                         SkeletonSurfaceCard(
-                          borderRadius: BorderRadius.circular(14),
-                          padding: const EdgeInsets.all(16),
+                          padding: EdgeInsets.all(context.aniSpacing.cardPad),
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
@@ -1248,6 +1632,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Symbols.arrow_back),
+          tooltip: 'Back',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
       ),
@@ -1261,12 +1646,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  ShimmerBox(width: double.infinity, height: 200, borderRadius: BorderRadius.circular(16)),
+                  ShimmerBox(width: double.infinity, height: 200, borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context)),
                   const SizedBox(height: 16),
                   Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      ShimmerBox(width: 115, height: 168, borderRadius: BorderRadius.circular(12)),
+                      ShimmerBox(width: 115, height: 168, borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context)),
                       const SizedBox(width: 14),
                       Expanded(
                         child: Column(
@@ -1276,17 +1661,16 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                             const SizedBox(height: 8),
                             ShimmerBox(width: 120, height: 14, borderRadius: BorderRadius.circular(4)),
                             const SizedBox(height: 12),
-                            ShimmerBox(width: 70, height: 20, borderRadius: BorderRadius.circular(4)),
+                            ShimmerBox(width: 70, height: 20, borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context)),
                           ],
                         ),
                       ),
                     ],
                   ),
                   const SizedBox(height: 16),
-                  Center(child: ShimmerBox(width: 340, height: 44, borderRadius: BorderRadius.circular(12))),
+                  Center(child: ShimmerBox(width: 340, height: 44, borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(context))),
                   const SizedBox(height: 16),
                   SkeletonSurfaceCard(
-                    borderRadius: BorderRadius.circular(12),
                     padding: const EdgeInsets.all(14),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1319,11 +1703,11 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         itemCount: 3,
         separatorBuilder: (_, _) => const SizedBox(width: 12),
         itemBuilder: (_, _) => SkeletonSurfaceCard(
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
           child: ShimmerBox(
             width: itemWidth,
             height: height,
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
           ),
         ),
       ),
@@ -1346,7 +1730,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
               ShimmerBox(
                 width: itemWidth,
                 height: 112,
-                borderRadius: BorderRadius.circular(12),
+                borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
               ),
               const SizedBox(height: 8),
               ShimmerBox(width: itemWidth * 0.85, height: 12, borderRadius: BorderRadius.circular(4)),
@@ -1371,7 +1755,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
       decoration: BoxDecoration(
         color: colorScheme.errorContainer.withValues(alpha: 0.25),
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
         border: Border.all(
           color: colorScheme.error.withValues(alpha: 0.35),
         ),
@@ -1439,7 +1823,11 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 560),
           child: CustomScrollView(
-            scrollCacheExtent: const ScrollCacheExtent.viewport(2.0),
+            controller: _mobileScrollController,
+            scrollCacheExtent: adaptiveScrollCacheExtent(
+              mobileViewportFactor: 0.75,
+              desktopViewportFactor: 1.5,
+            ),
             slivers: [
               // 1. Collapsing Parallax Banner Header
               SliverAppBar(
@@ -1522,38 +1910,43 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                   background: Stack(
                     fit: StackFit.expand,
                     children: [
-                      ShaderMask(
-                        blendMode: BlendMode.dstIn,
-                        shaderCallback: (rect) => const LinearGradient(
-                          begin: Alignment.topCenter,
-                          end: Alignment.bottomCenter,
-                          colors: [
-                            Colors.white,
-                            Colors.white,
-                            Colors.transparent,
-                          ],
-                          stops: [0.0, 0.56, 1.0],
-                        ).createShader(rect),
+                      RepaintBoundary(
                         child: anime.bannerImage != null
-                            ? CachedNetworkImage(
+                            ? AniNetworkImage(
                                 imageUrl: anime.bannerImage!,
                                 memCacheWidth: 1080,
-                                memCacheHeight: 540,
                                 fit: BoxFit.cover,
                                 fadeInDuration: const Duration(milliseconds: 250),
-                                placeholder: (context, url) =>
-                                    Container(color: colorScheme.surfaceContainerHighest),
-                                errorWidget: (context, url, error) =>
-                                    Container(color: colorScheme.surfaceContainerHighest),
+                                useShimmerPlaceholder: true,
                               )
                             : (anime.coverImageLarge != null
-                                ? CachedNetworkImage(
+                                ? AniNetworkImage(
                                     imageUrl: anime.coverImageLarge!,
                                     memCacheWidth: 600,
-                                    memCacheHeight: 900,
                                     fit: BoxFit.cover,
+                                    showRetryOnError: false,
                                   )
                                 : Container(color: colorScheme.surfaceContainerHighest)),
+                      ),
+
+                      // Bottom edge fade scrim into page surface (avoids ShaderMask dstIn saveLayer)
+                      Positioned.fill(
+                        child: IgnorePointer(
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              gradient: LinearGradient(
+                                begin: Alignment.topCenter,
+                                end: Alignment.bottomCenter,
+                                colors: [
+                                  Colors.transparent,
+                                  colorScheme.surface.withValues(alpha: 0.72),
+                                  colorScheme.surface,
+                                ],
+                                stops: const [0.56, 0.88, 1.0],
+                              ),
+                            ),
+                          ),
+                        ),
                       ),
 
                       // Subtle top vignette for back/action buttons legibility
@@ -1579,7 +1972,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
               // 2. Info Header (Poster + Title + Actions)
               SliverToBoxAdapter(
               child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 16),
+                padding: EdgeInsets.symmetric(horizontal: context.aniSpacing.pagePadH),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
@@ -1587,42 +1980,14 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         // Poster Card with Hero
-                        Container(
-                          decoration: BoxDecoration(
-                            borderRadius: AppRadius.cardRadius,
-                            boxShadow: AppShadows.elevation1(context),
-                          ),
-                          child: ClipRRect(
-                            borderRadius: AppRadius.cardRadius,
-                            child: SizedBox(
-                              width: 115,
-                              height: 168,
-                              child: widget.heroTag != null
-                                  ? Hero(
-                                      tag: widget.heroTag!,
-                                      child: (anime.coverImageLarge ?? anime.coverImageMedium) != null
-                                          ? CachedNetworkImage(
-                                              imageUrl: (anime.coverImageLarge ?? anime.coverImageMedium)!,
-                                              memCacheWidth: 345,
-                                              memCacheHeight: 504,
-                                              fit: BoxFit.cover,
-                                              placeholder: (context, url) => Container(color: colorScheme.surfaceContainerHighest),
-                                              errorWidget: (context, url, error) => Container(color: colorScheme.surfaceContainerHighest),
-                                            )
-                                          : Container(color: colorScheme.surfaceContainerHighest),
-                                    )
-                                  : ((anime.coverImageLarge ?? anime.coverImageMedium) != null
-                                      ? CachedNetworkImage(
-                                          imageUrl: (anime.coverImageLarge ?? anime.coverImageMedium)!,
-                                          memCacheWidth: 345,
-                                          memCacheHeight: 504,
-                                          fit: BoxFit.cover,
-                                          placeholder: (context, url) => Container(color: colorScheme.surfaceContainerHighest),
-                                          errorWidget: (context, url, error) => Container(color: colorScheme.surfaceContainerHighest),
-                                        )
-                                      : Container(color: colorScheme.surfaceContainerHighest)),
-                            ),
-                          ),
+                        _buildDetailPosterHero(
+                          context: context,
+                          imageUrl: anime.coverImageLarge ?? anime.coverImageMedium,
+                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
+                          boxShadow: AppShadows.elevation1(context),
+                          memCacheWidth: 345,
+                          width: 115,
+                          height: 168,
                         ),
                         const SizedBox(width: 14),
 
@@ -1660,7 +2025,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
                                         color: colorScheme.primaryContainer,
-                                        borderRadius: BorderRadius.circular(4),
+                                        borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                       ),
                                       child: Text(
                                         anime.format!,
@@ -1676,7 +2041,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                       decoration: BoxDecoration(
                                         color: colorScheme.surfaceContainerHighest,
-                                        borderRadius: BorderRadius.circular(4),
+                                        borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                       ),
                                       child: Text(
                                         anime.status!.replaceAll('_', ' '),
@@ -1732,92 +2097,94 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     if (detailError != null) _buildDetailErrorBanner(context, detailError),
 
                     // Aligned Metrics Strip (Score + External Rating + Taste Match)
-                    if (anime.avgScore != null || anime.imdbRating != null)
-                      Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                        decoration: AppSurfaces.cardDecoration(context, radius: 14),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            if (anime.avgScore != null)
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  ScoreBadge(score: anime.avgScore, size: 32),
-                                  const SizedBox(width: 8),
-                                  Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Text(
-                                        'Community Score',
-                                        style: theme.textTheme.labelSmall?.copyWith(
-                                          color: colorScheme.onSurfaceVariant,
-                                          fontSize: 10,
-                                        ),
-                                      ),
-                                      Text(
-                                        '${(anime.avgScore! > 10 ? anime.avgScore! / 10 : anime.avgScore!).toStringAsFixed(1)} / 10',
-                                        style: theme.textTheme.labelMedium?.copyWith(
-                                          fontWeight: FontWeight.bold,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ],
-                              )
-                            else
-                              const SizedBox.shrink(),
-                            Flexible(
-                              child: Wrap(
-                                spacing: 8,
-                                runSpacing: 6,
-                                alignment: WrapAlignment.end,
-                                crossAxisAlignment: WrapCrossAlignment.center,
-                                children: [
-                                  if (anime.imdbRating != null)
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.15),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
-                                      ),
-                                      child: Row(
-                                        mainAxisSize: MainAxisSize.min,
-                                        children: [
-                                          Icon(Symbols.leaderboard, size: 14, color: AppColors.adaptAccent(context, Colors.amber)),
-                                          const SizedBox(width: 4),
-                                          Text(
-                                            'Rating ${anime.imdbRating!.toStringAsFixed(1)}',
-                                            style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5, color: AppColors.adaptAccent(context, Colors.amber)),
+                    if (_flags.isDetailSectionEnabled('ratings')) ...[
+                      if (anime.avgScore != null || anime.imdbRating != null) ...[
+                        Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                          decoration: AppSurfaces.cardDecoration(context, radius: 14),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              if (anime.avgScore != null)
+                                Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    ScoreBadge(score: anime.avgScore, size: 32),
+                                    const SizedBox(width: 8),
+                                    Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Text(
+                                          'Community Score',
+                                          style: theme.textTheme.labelSmall?.copyWith(
+                                            color: colorScheme.onSurfaceVariant,
+                                            fontSize: 10,
                                           ),
-                                          if (anime.imdbVotes != null) ...[
+                                        ),
+                                        Text(
+                                          '${(anime.avgScore! > 10 ? anime.avgScore! / 10 : anime.avgScore!).toStringAsFixed(1)} / 10',
+                                          style: theme.textTheme.labelMedium?.copyWith(
+                                            fontWeight: FontWeight.bold,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ],
+                                )
+                              else
+                                const SizedBox.shrink(),
+                              Flexible(
+                                child: Wrap(
+                                  spacing: 8,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.end,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    if (anime.imdbRating != null)
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.15),
+                                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                                          border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
+                                        ),
+                                        child: Row(
+                                          mainAxisSize: MainAxisSize.min,
+                                          children: [
+                                            Icon(Symbols.leaderboard, size: 14, color: AppColors.adaptAccent(context, Colors.amber)),
                                             const SizedBox(width: 4),
                                             Text(
-                                              '(${anime.imdbVotes})',
-                                              style: TextStyle(fontSize: 10, color: colorScheme.onSurfaceVariant),
+                                              'Rating ${anime.imdbRating!.toStringAsFixed(1)}',
+                                              style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5, color: AppColors.adaptAccent(context, Colors.amber)),
                                             ),
+                                            if (anime.imdbVotes != null) ...[
+                                              const SizedBox(width: 4),
+                                              Text(
+                                                '(${anime.imdbVotes})',
+                                                style: TextStyle(fontSize: 10, color: colorScheme.onSurfaceVariant),
+                                              ),
+                                            ],
                                           ],
-                                        ],
+                                        ),
                                       ),
-                                    ),
-                                  _buildTasteMatchBadge(context, anime, colorScheme),
-                                ],
+                                    _buildTasteMatchBadge(context, anime, colorScheme),
+                                  ],
+                                ),
                               ),
-                            ),
-                          ],
+                            ],
+                          ),
                         ),
+                        const SizedBox(height: 12),
+                      ],
+
+                      // AniTrack 10-Point Rating
+                      AniTrackRatingBar(
+                        animeId: anime.id,
+                        animeTitle: anime.titleEnglish ?? anime.titleRomaji,
+                        isCompact: true,
                       ),
-
-                    const SizedBox(height: 12),
-
-                    // AniTrack 10-Point Rating
-                    AniTrackRatingBar(
-                      animeId: anime.id,
-                      animeTitle: anime.titleEnglish ?? anime.titleRomaji,
-                      isCompact: true,
-                    ),
+                    ],
                     _buildAudioTracksStrip(context, anime),
 
                     const SizedBox(height: 14),
@@ -1826,7 +2193,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     if (anime.description == null && anime.shortDescription != null) ...[
                       Container(
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                        decoration: AppSurfaces.cardDecoration(context, radius: 10),
+                        decoration: AppSurfaces.panelDecoration(context),
                         child: Text(
                           anime.shortDescription!,
                           style: theme.textTheme.bodySmall?.copyWith(height: 1.3),
@@ -1850,33 +2217,39 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       ),
                     ],
 
-                    const SizedBox(height: 14),
+                    if (_flags.isDetailSectionEnabled('specs')) ...[
+                      const SizedBox(height: 12),
 
-                    // Structured 2-Column Key Specs Grid
-                    _buildKeySpecsGrid(context, anime, columns: 2),
+                      // Structured 2-Column Compact Key Specs Grid
+                      _buildKeySpecsGrid(context, anime, columns: 2),
 
-                    const SizedBox(height: 16),
+                      const SizedBox(height: 12),
 
-                    // Genres
-                    if (anime.genres.isNotEmpty) ...[
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: anime.genres
-                            .map((g) => GenreChip(label: AnimeL10nMapper.genre(context.l10n, g)))
-                            .toList(),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
+                      // Genres
+                      if (anime.genres.isNotEmpty) ...[
+                        Wrap(
+                          spacing: 6,
+                          runSpacing: 6,
+                          children: anime.genres
+                              .map((g) => GenreChip(label: AnimeL10nMapper.genre(context.l10n, g)))
+                              .toList(),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
+                    ] else
+                      const SizedBox(height: 12),
+
+                    _buildAlternativeTitlesSection(context, anime),
 
                     // Synopsis
-                    if ((anime.description ?? anime.shortDescription) case final synopsisText?) ...[
+                    if ((anime.description ?? anime.shortDescription) case final synopsisText?
+                        when _flags.isDetailSectionEnabled('synopsis')) ...[
                       _buildSectionTitleRow(
                         context,
                         icon: Symbols.subject,
                         title: context.l10n.detailSynopsis,
                         trailing: InkWell(
-                          borderRadius: BorderRadius.circular(6),
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                           onTap: () => setState(() => _isSynopsisExpanded = !_isSynopsisExpanded),
                           child: Padding(
                             padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -1915,7 +2288,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Tags Cloud
-                    if (anime.tags.isNotEmpty) ...[
+                    if (_flags.isDetailSectionEnabled('tags') && anime.tags.isNotEmpty) ...[
                       _buildSectionTitleRow(
                         context,
                         icon: Symbols.tag,
@@ -1942,7 +2315,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Screenshots & Gallery
-                    if (anime.screenshots.isNotEmpty || isLoadingDeepData) ...[
+                    if (_flags.isDetailSectionEnabled('gallery') &&
+                        (anime.screenshots.isNotEmpty || isLoadingDeepData)) ...[
                       _buildSectionTitleRow(
                         context,
                         icon: Symbols.photo_library,
@@ -1952,7 +2326,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                 decoration: BoxDecoration(
                                   color: colorScheme.primary.withValues(alpha: 0.12),
-                                  borderRadius: BorderRadius.circular(8),
+                                  borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                 ),
                                 child: Text(
                                   '${anime.screenshots.length} stills',
@@ -1980,8 +2354,11 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                 : 180.0;
                             return SizedBox(
                               height: sc.isMobile ? 84 : 110,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
+                              child: AniHorizontalScrollArrows(
+                                arrowSize: 28,
+                                builder: (context, scrollCtrl) => ListView.separated(
+                                  controller: scrollCtrl,
+                                  scrollDirection: Axis.horizontal,
                                 itemCount: anime.screenshots.length,
                                 separatorBuilder: (_, _) => SizedBox(width: gap),
                                 itemBuilder: (context, index) {
@@ -1995,21 +2372,22 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                       child: GestureDetector(
                                         onTap: () => _openScreenshotLightbox(context, shot),
                                         child: ClipRRect(
-                                          borderRadius: BorderRadius.circular(10),
+                                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                                           child: SizedBox(
                                             width: shotW,
                                             height: sc.isMobile ? 84 : 110,
                                             child: Stack(
                                               fit: StackFit.expand,
                                               children: [
-                                                CachedNetworkImage(
+                                                AniNetworkImage(
                                                   imageUrl: shot,
                                                   memCacheWidth: 420,
-                                                  memCacheHeight: 260,
                                                   fit: BoxFit.cover,
-                                              placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
-                                              errorWidget: (_, _, _) => Container(color: colorScheme.surfaceContainerHighest),
-                                            ),
+                                                  useShimmerPlaceholder: true,
+                                                  showRetryOnError: false,
+                                                  placeholder: Container(color: colorScheme.surfaceContainerHighest),
+                                                  errorWidget: Container(color: colorScheme.surfaceContainerHighest),
+                                                ),
                                             Positioned(
                                               bottom: 6,
                                               right: 6,
@@ -2017,7 +2395,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                                 padding: const EdgeInsets.all(4),
                                                 decoration: BoxDecoration(
                                                   color: Colors.black54,
-                                                  borderRadius: BorderRadius.circular(4),
+                                                  borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                                 ),
                                                 child: const Icon(Symbols.zoom_in, color: Colors.white, size: 14),
                                               ),
@@ -2031,6 +2409,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                 );
                                 },
                               ),
+                              ),
                             );
                           },
                         )
@@ -2043,7 +2422,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Streaming Links (streaming watch platforms only)
-                    if (anime.streamingLinks.any((s) => s.isWatchPlatform)) ...[
+                    if (_flags.isDetailSectionEnabled('streaming') &&
+                        anime.streamingLinks.any((s) => s.isWatchPlatform)) ...[
                       _WhereToWatchSection(
                         links: anime.streamingLinks.where((s) => s.isWatchPlatform).toList(),
                         animeId: anime.id,
@@ -2054,7 +2434,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Interactive Franchise Timeline & Watch Order
-                    if (_flags.isFeatureEnabled('franchise_graph') && anime.relations.isNotEmpty) ...[
+                    if (_flags.isFeatureEnabled('franchise_graph') &&
+                        anime.animeWatchOrderRelations.isNotEmpty) ...[
                       FranchiseTimelineGraph(
                         anime: anime,
                         currentWatchlistEntry: entry,
@@ -2063,7 +2444,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Multilingual Characters & Voice Actors
-                    if (anime.characters.isNotEmpty || isLoadingDeepData) ...[
+                    if (_flags.isDetailSectionEnabled('characters') &&
+                        (anime.characters.isNotEmpty || isLoadingDeepData)) ...[
                       _buildSectionTitleRow(
                         context,
                         icon: Symbols.groups,
@@ -2136,8 +2518,11 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                             );
                             return SizedBox(
                               height: 175,
-                              child: ListView.separated(
-                                scrollDirection: Axis.horizontal,
+                              child: AniHorizontalScrollArrows(
+                                arrowSize: 28,
+                                builder: (context, scrollCtrl) => ListView.separated(
+                                  controller: scrollCtrl,
+                                  scrollDirection: Axis.horizontal,
                                 itemCount: anime.characters.length,
                                 separatorBuilder: (context, index) => SizedBox(width: gap),
                                 itemBuilder: (context, index) {
@@ -2169,12 +2554,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                           },
                                         );
                                       },
-                                      borderRadius: BorderRadius.circular(12),
+                                      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                                       hoverColor: colorScheme.primary.withValues(alpha: 0.08),
                                       child: Container(
                                         width: cardW,
                                         padding: const EdgeInsets.all(7),
-                                        decoration: AppSurfaces.cardDecoration(context, radius: 12),
+                                        decoration: AppSurfaces.panelDecoration(context),
                                     child: Column(
                                       crossAxisAlignment: CrossAxisAlignment.center,
                                       children: [
@@ -2184,12 +2569,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                             width: sc.isMobile ? 54 : 60,
                                             height: sc.isMobile ? 54 : 60,
                                             child: char.imageUrl != null
-                                                ? CachedNetworkImage(
+                                                ? AniNetworkImage(
                                                     imageUrl: char.imageUrl!,
                                                     memCacheWidth: 180,
-                                                    memCacheHeight: 180,
                                                     fit: BoxFit.cover,
-                                                    errorWidget: (_, _, _) => Container(color: colorScheme.surfaceContainerHighest),
+                                                    showRetryOnError: false,
+                                                    errorWidget: Container(color: colorScheme.surfaceContainerHighest),
                                                   )
                                                 : Container(color: colorScheme.surfaceContainerHighest),
                                           ),
@@ -2221,7 +2606,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                               color: hasMatch
                                                   ? colorScheme.primaryContainer
                                                   : colorScheme.surfaceContainerHighest,
-                                              borderRadius: BorderRadius.circular(4),
+                                              borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                             ),
                                             child: Text(
                                               hasMatch ? _selectedLanguage : '${va.language} (Orig)',
@@ -2253,6 +2638,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                               );
                                 },
                               ),
+                              ),
                             );
                           },
                         ),
@@ -2265,7 +2651,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Theme Song Vault (OP / ED)
-                    if (anime.themes != null) ...[
+                    if (_flags.isFeatureEnabled('theme_vault') && anime.themes != null) ...[
                       ThemeSongVaultCard(
                         animeTitle: anime.displayTitle,
                         themes: anime.themes,
@@ -2280,15 +2666,27 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Smart Episode Guide with Canon/Filler & Kitsu Stills
-                    SmartEpisodeGuide(
-                      anime: anime,
-                      currentProgress: entry?.progress ?? 0,
-                      isInWatchlist: entry != null,
-                    ),
-                    const SizedBox(height: 16),
+                    if (_flags.isDetailSectionEnabled('episode_guide')) ...[
+                      SmartEpisodeGuide(
+                        anime: anime,
+                        currentProgress: entry?.progress ?? 0,
+                        isInWatchlist: entry != null,
+                      ),
+                      const SizedBox(height: 16),
+                    ],
 
                     // Fan Utilities: Aligned Flex Grid
                     _buildUtilityActionsGrid(context, anime),
+                    const SizedBox(height: 20),
+
+                    if (_flags.isDetailSectionEnabled('staff')) ...[
+                      _buildStaffSection(context, anime),
+                      const SizedBox(height: 20),
+                    ],
+                    AnimeDetailSidebarSection(
+                      animeId: anime.id,
+                      isDesktopSidebar: false,
+                    ),
                     const SizedBox(height: 24),
                   ],
                 ),
@@ -2306,12 +2704,19 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
     AnimeDetailModel anime, {
     bool isLoadingDeepData = false,
     Object? detailError,
+    double? availableWidth,
   }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final screenWidth = MediaQuery.sizeOf(context).width;
-    final leftColWidth = screenWidth >= 1000 ? 290.0 : 250.0;
-    final posterHeight = screenWidth >= 1000 ? 410.0 : 355.0;
+    final screenWidth = availableWidth ?? MediaQuery.sizeOf(context).width;
+    final showRightSidebar = screenWidth >= 1120 && _flags.hasAnyDetailSidebarSection;
+    final leftColWidth = showRightSidebar
+        ? (screenWidth >= 1320 ? 270.0 : 244.0)
+        : (screenWidth >= 980 ? 290.0 : 240.0);
+    final posterHeight = showRightSidebar
+        ? (screenWidth >= 1320 ? 380.0 : 345.0)
+        : (screenWidth >= 980 ? 410.0 : 340.0);
+    final rightSidebarWidth = screenWidth >= 1400 ? 245.0 : 228.0;
 
     final watchlistState = ref.watch(watchlistProvider);
     WatchlistEntryModel? entry;
@@ -2326,6 +2731,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
       appBar: AppBar(
         leading: IconButton(
           icon: const Icon(Symbols.arrow_back),
+          tooltip: 'Back',
           onPressed: () => Navigator.of(context).maybePop(),
         ),
         title: Text(anime.displayTitle, maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -2379,15 +2785,15 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(
-            maxWidth: AppBreakpoints.maxContentWidth + 48,
+          constraints: BoxConstraints(
+            maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Left Column: Pinned rail (independently scrollable on short viewports)
               Padding(
-                padding: const EdgeInsets.only(left: 24),
+                padding: const EdgeInsets.only(left: 20),
                 child: SizedBox(
                   width: leftColWidth,
                   child: ScrollConfiguration(
@@ -2399,40 +2805,13 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                       // Large Poster with Hero and Elevation
-                      Container(
-                        decoration: BoxDecoration(
-                          borderRadius: BorderRadius.circular(16),
-                          boxShadow: AppShadows.elevation2(context),
-                        ),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
-                          child: widget.heroTag != null
-                              ? Hero(
-                                  tag: widget.heroTag!,
-                                  child: (anime.coverImageLarge ?? anime.coverImageMedium) != null
-                                      ? CachedNetworkImage(
-                                          imageUrl: (anime.coverImageLarge ?? anime.coverImageMedium)!,
-                                          memCacheWidth: 600,
-                                          memCacheHeight: 900,
-                                          height: posterHeight,
-                                          fit: BoxFit.cover,
-                                          placeholder: (context, url) => Container(color: colorScheme.surfaceContainerHighest, height: posterHeight),
-                                          errorWidget: (context, url, error) => Container(color: colorScheme.surfaceContainerHighest, height: posterHeight),
-                                        )
-                                      : Container(color: colorScheme.surfaceContainerHighest, height: posterHeight),
-                                )
-                              : ((anime.coverImageLarge ?? anime.coverImageMedium) != null
-                                  ? CachedNetworkImage(
-                                      imageUrl: (anime.coverImageLarge ?? anime.coverImageMedium)!,
-                                      memCacheWidth: 600,
-                                      memCacheHeight: 900,
-                                      height: posterHeight,
-                                      fit: BoxFit.cover,
-                                      placeholder: (context, url) => Container(color: colorScheme.surfaceContainerHighest, height: posterHeight),
-                                      errorWidget: (context, url, error) => Container(color: colorScheme.surfaceContainerHighest, height: posterHeight),
-                                    )
-                                  : Container(color: colorScheme.surfaceContainerHighest, height: posterHeight)),
-                        ),
+                      _buildDetailPosterHero(
+                        context: context,
+                        imageUrl: anime.coverImageLarge ?? anime.coverImageMedium,
+                        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
+                        boxShadow: AppShadows.elevation2(context),
+                        memCacheWidth: 600,
+                        height: posterHeight,
                       ),
                       const SizedBox(height: 16),
 
@@ -2445,101 +2824,105 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       const SizedBox(height: 14),
 
                       // Score & Rating Matrix (Flex space-between aligned)
-                      if (anime.avgScore != null || anime.imdbRating != null)
-                        GlassContainer(
-                          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                          borderRadius: BorderRadius.circular(14),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
-                            children: [
-                              if (anime.avgScore != null)
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        ScoreBadge(score: anime.avgScore, size: 34),
-                                        const SizedBox(width: 10),
-                                        Column(
-                                          crossAxisAlignment: CrossAxisAlignment.start,
-                                          children: [
-                                            Text(
-                                              'Average Score',
-                                              style: theme.textTheme.labelSmall?.copyWith(
-                                                color: colorScheme.onSurfaceVariant,
+                      if (_flags.isDetailSectionEnabled('ratings')) ...[
+                        if (anime.avgScore != null || anime.imdbRating != null) ...[
+                          GlassContainer(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                            enableBlur: false,
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                if (anime.avgScore != null)
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          ScoreBadge(score: anime.avgScore, size: 34),
+                                          const SizedBox(width: 10),
+                                          Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(
+                                                'Average Score',
+                                                style: theme.textTheme.labelSmall?.copyWith(
+                                                  color: colorScheme.onSurfaceVariant,
+                                                ),
                                               ),
-                                            ),
-                                            Text(
-                                              'Community',
-                                              style: theme.textTheme.labelMedium?.copyWith(
-                                                fontWeight: FontWeight.w600,
+                                              Text(
+                                                'Community',
+                                                style: theme.textTheme.labelMedium?.copyWith(
+                                                  fontWeight: FontWeight.w600,
+                                                ),
                                               ),
-                                            ),
-                                          ],
-                                        ),
-                                      ],
-                                    ),
-                                    Text(
-                                      '${(anime.avgScore! > 10 ? anime.avgScore! / 10 : anime.avgScore!).toStringAsFixed(1)} / 10',
-                                      style: theme.textTheme.titleSmall?.copyWith(
-                                        fontWeight: FontWeight.w800,
-                                        color: colorScheme.primary,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              if (anime.imdbRating != null) ...[
-                                if (anime.avgScore != null) const Divider(height: 18, thickness: 0.5),
-                                Row(
-                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                                  children: [
-                                    Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Icon(Symbols.leaderboard, size: 16, color: AppColors.adaptAccent(context, Colors.amber)),
-                                        const SizedBox(width: 6),
-                                        Text(
-                                          'Rating',
-                                          style: theme.textTheme.labelMedium?.copyWith(
-                                            color: colorScheme.onSurfaceVariant,
+                                            ],
                                           ),
+                                        ],
+                                      ),
+                                      Text(
+                                        '${(anime.avgScore! > 10 ? anime.avgScore! / 10 : anime.avgScore!).toStringAsFixed(1)} / 10',
+                                        style: theme.textTheme.titleSmall?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          color: colorScheme.primary,
                                         ),
-                                      ],
-                                    ),
-                                    Container(
-                                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                      decoration: BoxDecoration(
-                                        color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.15),
-                                        borderRadius: BorderRadius.circular(6),
-                                        border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
                                       ),
-                                      child: Text(
-                                        anime.imdbVotes != null
-                                            ? '${anime.imdbRating!.toStringAsFixed(1)} (${anime.imdbVotes})'
-                                            : anime.imdbRating!.toStringAsFixed(1),
-                                        style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5, color: AppColors.adaptAccent(context, Colors.amber)),
+                                    ],
+                                  ),
+                                if (anime.imdbRating != null) ...[
+                                  if (anime.avgScore != null) const Divider(height: 18, thickness: 0.5),
+                                  Row(
+                                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                    children: [
+                                      Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Icon(Symbols.leaderboard, size: 16, color: AppColors.adaptAccent(context, Colors.amber)),
+                                          const SizedBox(width: 6),
+                                          Text(
+                                            'Rating',
+                                            style: theme.textTheme.labelMedium?.copyWith(
+                                              color: colorScheme.onSurfaceVariant,
+                                            ),
+                                          ),
+                                        ],
                                       ),
-                                    ),
-                                  ],
-                                ),
+                                      Container(
+                                        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                        decoration: BoxDecoration(
+                                          color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.15),
+                                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                                          border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
+                                        ),
+                                        child: Text(
+                                          anime.imdbVotes != null
+                                              ? '${anime.imdbRating!.toStringAsFixed(1)} (${anime.imdbVotes})'
+                                              : anime.imdbRating!.toStringAsFixed(1),
+                                          style: TextStyle(fontWeight: FontWeight.bold, fontSize: 11.5, color: AppColors.adaptAccent(context, Colors.amber)),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                                const SizedBox(height: 10),
+                                _buildTasteMatchBadge(context, anime, colorScheme),
                               ],
-                              const SizedBox(height: 10),
-                              _buildTasteMatchBadge(context, anime, colorScheme),
-                            ],
+                            ),
                           ),
-                        ),
-                      const SizedBox(height: 12),
+                          const SizedBox(height: 12),
+                        ],
 
-                      // AniTrack 10-Point Community & User Rating
-                      AniTrackRatingBar(
-                        animeId: anime.id,
-                        animeTitle: anime.titleEnglish ?? anime.titleRomaji,
-                      ),
-                      const SizedBox(height: 16),
+                        // AniTrack 10-Point Community & User Rating
+                        AniTrackRatingBar(
+                          animeId: anime.id,
+                          animeTitle: anime.titleEnglish ?? anime.titleRomaji,
+                        ),
+                        const SizedBox(height: 16),
+                      ],
 
                       // Streaming Links Grid (streaming watch platforms only)
-                      if (anime.streamingLinks.any((s) => s.isWatchPlatform))
+                      if (_flags.isDetailSectionEnabled('streaming') &&
+                          anime.streamingLinks.any((s) => s.isWatchPlatform))
                         _WhereToWatchSection(
                           links: anime.streamingLinks.where((s) => s.isWatchPlatform).toList(),
                           animeId: anime.id,
@@ -2554,32 +2937,38 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                 ),
               ),
 
-              const SizedBox(width: 32),
+              const SizedBox(width: 24),
 
-              // Right Main Content Canvas
+              // Center-Left Main Content Canvas
               Expanded(
-                child: SingleChildScrollView(
-                  primary: true,
-                  padding: const EdgeInsets.fromLTRB(0, 16, 24, 24),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
+                child: ScrollConfiguration(
+                  behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+                  child: SingleChildScrollView(
+                    controller: _desktopScrollController,
+                    padding: EdgeInsets.fromLTRB(
+                      0,
+                      16,
+                      showRightSidebar ? 0 : 24,
+                      24,
+                    ),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
                       // Backdrop Banner if available
                       if (anime.bannerImage != null)
                         ClipRRect(
-                          borderRadius: BorderRadius.circular(16),
+                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
                           child: SizedBox(
                             height: 220,
                             width: double.infinity,
                             child: Stack(
                               fit: StackFit.expand,
                               children: [
-                                CachedNetworkImage(
+                                AniNetworkImage(
                                   imageUrl: anime.bannerImage!,
                                   memCacheWidth: 1080,
-                                  memCacheHeight: 480,
                                   fit: BoxFit.cover,
-                                  errorWidget: (_, _, _) => Container(color: colorScheme.surfaceContainerHighest),
+                                  useShimmerPlaceholder: true,
                                 ),
                                 Positioned.fill(
                                   child: DecoratedBox(
@@ -2622,93 +3011,102 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       ],
                       const SizedBox(height: 12),
 
-                      // Format / Status / Release Year / Episodes Meta Chips
-                      Wrap(
-                        spacing: 8,
-                        runSpacing: 6,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        children: [
-                          if (anime.format != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: colorScheme.primaryContainer,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                anime.format!,
-                                style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: colorScheme.onPrimaryContainer),
-                              ),
-                            ),
-                          if (anime.status != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: BoxDecoration(
-                                color: colorScheme.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Text(
-                                anime.status!.replaceAll('_', ' '),
-                                style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
-                              ),
-                            ),
-                          if (anime.releaseYearText != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: AppSurfaces.cardDecoration(context, radius: 6),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Symbols.calendar_today, size: 13, color: colorScheme.primary),
-                                  const SizedBox(width: 5),
-                                  Text(
-                                    anime.releaseYearText!,
-                                    style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: colorScheme.onSurface),
-                                  ),
-                                ],
-                              ),
-                            ),
-                          if (anime.episodes != null)
-                            Container(
-                              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                              decoration: AppSurfaces.cardDecoration(context, radius: 6),
-                              child: Text(
-                                '${anime.episodes} Episodes',
-                                style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
-                              ),
-                            ),
-                        ],
-                      ),
-                      _buildAudioTracksStrip(context, anime),
-                      const SizedBox(height: 16),
-
-                      // Structured 2/3-Column Key Specs Grid Matrix
-                      _buildKeySpecsGrid(
-                        context,
-                        anime,
-                        columns: screenWidth >= 1100 ? 3 : 2,
-                        includeAired: true,
-                      ),
-                      const SizedBox(height: 18),
-
-                      // Genres
-                      if (anime.genres.isNotEmpty) ...[
+                      // Format / Status / Release Year / Episodes Meta Chips + Key Specs + Genres
+                      if (_flags.isDetailSectionEnabled('specs')) ...[
                         Wrap(
-                          spacing: 6,
+                          spacing: 8,
                           runSpacing: 6,
-                          children: anime.genres.map((g) => GenreChip(label: g)).toList(),
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          children: [
+                            if (anime.format != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: colorScheme.primaryContainer,
+                                  borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                                ),
+                                child: Text(
+                                  anime.format!,
+                                  style: TextStyle(fontSize: 12, fontWeight: FontWeight.bold, color: colorScheme.onPrimaryContainer),
+                                ),
+                              ),
+                            if (anime.status != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: colorScheme.surfaceContainerHighest,
+                                  borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                                ),
+                                child: Text(
+                                  anime.status!.replaceAll('_', ' '),
+                                  style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
+                                ),
+                              ),
+                            if (anime.releaseYearText != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: AppSurfaces.cardDecoration(context, radius: 6),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(Symbols.calendar_today, size: 13, color: colorScheme.primary),
+                                    const SizedBox(width: 5),
+                                    Text(
+                                      anime.releaseYearText!,
+                                      style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: colorScheme.onSurface),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            if (anime.episodes != null)
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                                decoration: AppSurfaces.cardDecoration(context, radius: 6),
+                                child: Text(
+                                  '${anime.episodes} Episodes',
+                                  style: TextStyle(fontSize: 12, color: colorScheme.onSurfaceVariant),
+                                ),
+                              ),
+                          ],
                         ),
-                        const SizedBox(height: 18),
+                      ],
+                      _buildAudioTracksStrip(context, anime),
+                      const SizedBox(height: 10),
+
+                      if (_flags.isDetailSectionEnabled('specs')) ...[
+                        // Structured 2/3/4-Column Compact Key Specs Grid Matrix
+                        _buildKeySpecsGrid(
+                          context,
+                          anime,
+                          columns: screenWidth >= 1050
+                              ? 4
+                              : (screenWidth >= 700 ? 3 : 2),
+                          includeAired: true,
+                        ),
+                        const SizedBox(height: 12),
+
+                        // Genres
+                        if (anime.genres.isNotEmpty) ...[
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: anime.genres.map((g) => GenreChip(label: g)).toList(),
+                          ),
+                          const SizedBox(height: 18),
+                        ],
                       ],
 
+                      _buildAlternativeTitlesSection(context, anime),
+
                       // Synopsis
-                      if (anime.description != null) ...[
+                      if ((anime.description ?? anime.shortDescription) case final synopsisText?
+                          when _flags.isDetailSectionEnabled('synopsis')) ...[
                         _buildSectionTitleRow(
                           context,
                           icon: Symbols.subject,
                           title: 'Synopsis',
                           trailing: InkWell(
-                            borderRadius: BorderRadius.circular(6),
+                            borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                             onTap: () => setState(() => _isSynopsisExpanded = !_isSynopsisExpanded),
                             child: Padding(
                               padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
@@ -2725,7 +3123,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                         const SizedBox(height: 8),
                         AnimatedCrossFade(
                           firstChild: Text(
-                            anime.description!.replaceAll(RegExp(r'<[^>]*>|&[^;]+;'), ''),
+                            synopsisText.replaceAll(_htmlTagStripRegex, ''),
                             maxLines: 4,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodyMedium?.copyWith(
@@ -2734,7 +3132,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                             ),
                           ),
                           secondChild: Text(
-                            anime.description!.replaceAll(RegExp(r'<[^>]*>|&[^;]+;'), ''),
+                            synopsisText.replaceAll(_htmlTagStripRegex, ''),
                             style: theme.textTheme.bodyMedium?.copyWith(
                               height: 1.5,
                               color: colorScheme.onSurfaceVariant,
@@ -2747,7 +3145,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       ],
 
                       // Popular Tags Cloud
-                      if (anime.tags.isNotEmpty) ...[
+                      if (_flags.isDetailSectionEnabled('tags') && anime.tags.isNotEmpty) ...[
                         _buildSectionTitleRow(
                           context,
                           icon: Symbols.tag,
@@ -2774,7 +3172,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       ],
 
                       // Screenshots & Gallery
-                      if (anime.screenshots.isNotEmpty || isLoadingDeepData) ...[
+                      if (_flags.isDetailSectionEnabled('gallery') &&
+                          (anime.screenshots.isNotEmpty || isLoadingDeepData)) ...[
                         _buildSectionTitleRow(
                           context,
                           icon: Symbols.photo_library,
@@ -2784,7 +3183,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                                   decoration: BoxDecoration(
                                     color: colorScheme.primary.withValues(alpha: 0.12),
-                                    borderRadius: BorderRadius.circular(8),
+                                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                   ),
                                   child: Text(
                                     '${anime.screenshots.length} stills',
@@ -2801,8 +3200,11 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                         if (anime.screenshots.isNotEmpty)
                           SizedBox(
                             height: 130,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
+                            child: AniHorizontalScrollArrows(
+                              arrowSize: 28,
+                              builder: (context, scrollCtrl) => ListView.separated(
+                                controller: scrollCtrl,
+                                scrollDirection: Axis.horizontal,
                               itemCount: anime.screenshots.length,
                               separatorBuilder: (_, _) => const SizedBox(width: 12),
                               itemBuilder: (context, index) {
@@ -2816,20 +3218,20 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                     child: GestureDetector(
                                       onTap: () => _openScreenshotLightbox(context, shot),
                                       child: ClipRRect(
-                                        borderRadius: BorderRadius.circular(10),
+                                        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                                         child: SizedBox(
                                           width: 210,
                                           height: 130,
                                           child: Stack(
                                             fit: StackFit.expand,
                                             children: [
-                                              CachedNetworkImage(
+                                              AniNetworkImage(
                                                 imageUrl: shot,
                                                 memCacheWidth: 420,
-                                                memCacheHeight: 260,
                                                 fit: BoxFit.cover,
-                                            errorWidget: (_, _, _) => Container(color: colorScheme.surfaceContainerHighest),
-                                          ),
+                                                showRetryOnError: false,
+                                                errorWidget: Container(color: colorScheme.surfaceContainerHighest),
+                                              ),
                                           Positioned(
                                             bottom: 6,
                                             right: 6,
@@ -2837,7 +3239,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                               padding: const EdgeInsets.all(4),
                                               decoration: BoxDecoration(
                                                 color: Colors.black54,
-                                                borderRadius: BorderRadius.circular(4),
+                                                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                               ),
                                               child: const Icon(Symbols.zoom_in, color: Colors.white, size: 14),
                                             ),
@@ -2851,6 +3253,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                             );
                               },
                             ),
+                            ),
                           )
                         else
                           _buildGallerySkeletonRow(height: 130, itemWidth: 210),
@@ -2858,7 +3261,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       ],
 
                     // Interactive Franchise Timeline & Watch Order
-                    if (_flags.isFeatureEnabled('franchise_graph') && anime.relations.isNotEmpty) ...[
+                    if (_flags.isFeatureEnabled('franchise_graph') &&
+                        anime.animeWatchOrderRelations.isNotEmpty) ...[
                       FranchiseTimelineGraph(
                         anime: anime,
                         currentWatchlistEntry: entry,
@@ -2867,7 +3271,8 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                     ],
 
                     // Characters & Voice Cast
-                    if (anime.characters.isNotEmpty || isLoadingDeepData) ...[
+                    if (_flags.isDetailSectionEnabled('characters') &&
+                        (anime.characters.isNotEmpty || isLoadingDeepData)) ...[
                       _buildSectionTitleRow(
                         context,
                         icon: Symbols.groups,
@@ -2929,8 +3334,11 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
 
                           SizedBox(
                             height: 175,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
+                            child: AniHorizontalScrollArrows(
+                              arrowSize: 28,
+                              builder: (context, scrollCtrl) => ListView.separated(
+                                controller: scrollCtrl,
+                                scrollDirection: Axis.horizontal,
                               itemCount: anime.characters.length,
                               separatorBuilder: (context, index) => const SizedBox(width: 12),
                               itemBuilder: (context, index) {
@@ -2962,12 +3370,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                         },
                                       );
                                     },
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                                     hoverColor: colorScheme.primary.withValues(alpha: 0.08),
                                     child: Container(
                                       width: 115,
                                       padding: const EdgeInsets.all(8),
-                                      decoration: AppSurfaces.cardDecoration(context, radius: 12),
+                                      decoration: AppSurfaces.panelDecoration(context),
                                   child: Column(
                                     crossAxisAlignment: CrossAxisAlignment.center,
                                     children: [
@@ -2977,12 +3385,12 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                           width: 60,
                                           height: 60,
                                           child: char.imageUrl != null
-                                              ? CachedNetworkImage(
+                                              ? AniNetworkImage(
                                                   imageUrl: char.imageUrl!,
                                                   memCacheWidth: 180,
-                                                  memCacheHeight: 180,
                                                   fit: BoxFit.cover,
-                                                  errorWidget: (_, _, _) => Container(color: colorScheme.surfaceContainerHighest),
+                                                  showRetryOnError: false,
+                                                  errorWidget: Container(color: colorScheme.surfaceContainerHighest),
                                                 )
                                               : Container(color: colorScheme.surfaceContainerHighest),
                                         ),
@@ -3014,7 +3422,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                                             color: hasMatch
                                                 ? colorScheme.primaryContainer
                                                 : colorScheme.surfaceContainerHighest,
-                                            borderRadius: BorderRadius.circular(4),
+                                            borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                           ),
                                           child: Text(
                                             hasMatch ? _selectedLanguage : '${va.language} (Orig)',
@@ -3041,6 +3449,7 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                               ),
                             );
                               },
+                            ),
                             ),
                           ),
                         ] else ...[
@@ -3096,19 +3505,70 @@ class _AnimeDetailScreenState extends ConsumerState<AnimeDetailScreen> {
                       ],
 
                       // Smart Episode Guide with Canon/Filler & Kitsu Stills
-                      SmartEpisodeGuide(
-                        anime: anime,
-                        currentProgress: entry?.progress ?? 0,
-                        isInWatchlist: entry != null,
-                      ),
-                      const SizedBox(height: 16),
+                      if (_flags.isDetailSectionEnabled('episode_guide')) ...[
+                        SmartEpisodeGuide(
+                          anime: anime,
+                          currentProgress: entry?.progress ?? 0,
+                          isInWatchlist: entry != null,
+                        ),
+                        const SizedBox(height: 16),
+                      ],
 
                       // Fan Utilities: Aligned Flex Grid
                       _buildUtilityActionsGrid(context, anime),
+                      const SizedBox(height: 20),
+
+                      if (_flags.isDetailSectionEnabled('staff'))
+                        _buildStaffSection(context, anime),
+                      if (!showRightSidebar && _flags.hasAnyDetailSidebarSection) ...[
+                        const SizedBox(height: 20),
+                        AnimeDetailSidebarSection(
+                          animeId: anime.id,
+                          isDesktopSidebar: false,
+                        ),
+                      ],
                     ],
                   ),
                 ),
               ),
+              ),
+              if (showRightSidebar) ...[
+                const SizedBox(width: 24),
+                Padding(
+                  padding: const EdgeInsets.only(right: 20),
+                  child: SizedBox(
+                    width: rightSidebarWidth,
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Expanded(
+                          child: ScrollConfiguration(
+                            behavior: ScrollConfiguration.of(context)
+                                .copyWith(scrollbars: false),
+                            child: SingleChildScrollView(
+                              primary: false,
+                              padding: const EdgeInsets.symmetric(vertical: 16),
+                              child: AnimeDetailSidebarSection(
+                                animeId: anime.id,
+                                isDesktopSidebar: true,
+                                includeAd: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                        if (ref
+                            .watch(featureFlagsProvider)
+                            .isDetailSidebarAdEnabled)
+                          const Padding(
+                            key: ValueKey('desktop_fixed_bottom_right_ad'),
+                            padding: EdgeInsets.only(top: 10, bottom: 14),
+                            child: AnimeDetailSponsorAdCard(),
+                          ),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
         ),
@@ -3161,21 +3621,21 @@ class _WhereToWatchSection extends StatelessWidget {
       padding: const EdgeInsets.all(3),
       decoration: BoxDecoration(
         color: brandColor,
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
         border: Border.all(
           color: colorScheme.outlineVariant.withValues(alpha: 0.3),
           width: 0.75,
         ),
       ),
       child: hasIconUrl
-          ? CachedNetworkImage(
+          ? AniNetworkImage(
               imageUrl: s.iconUrl!.trim(),
               memCacheWidth: 96,
-              memCacheHeight: 96,
               fit: BoxFit.contain,
               fadeInDuration: const Duration(milliseconds: 150),
-              placeholder: (_, _) => fallbackIcon(),
-              errorWidget: (_, _, _) => fallbackIcon(),
+              showRetryOnError: false,
+              placeholder: fallbackIcon(),
+              errorWidget: fallbackIcon(),
             )
           : fallbackIcon(),
     );
@@ -3197,7 +3657,7 @@ class _WhereToWatchSection extends StatelessWidget {
           rowCells.add(
             Expanded(
               child: InkWell(
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                 onTap: () async {
                   await safeLaunchExternalUrl(
                     s.url,
@@ -3210,7 +3670,7 @@ class _WhereToWatchSection extends StatelessWidget {
                     horizontal: compact ? 10 : 12,
                     vertical: compact ? 8 : 10,
                   ),
-                  decoration: AppSurfaces.cardDecoration(context, radius: 10),
+                  decoration: AppSurfaces.panelDecoration(context),
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
@@ -3236,7 +3696,7 @@ class _WhereToWatchSection extends StatelessWidget {
                                 padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                                 decoration: BoxDecoration(
                                   color: colorScheme.primary.withValues(alpha: 0.16),
-                                  borderRadius: BorderRadius.circular(4),
+                                  borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                 ),
                                 child: Text(
                                   'FREE',

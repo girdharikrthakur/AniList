@@ -129,7 +129,7 @@ PRIMARY PLATFORM:  $preferredDevice
                       colorScheme.surfaceContainerHighest.withValues(alpha: 0.40),
                     ],
                   ),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
                   border: Border.all(
                     color: colorScheme.primary.withValues(alpha: 0.35),
                   ),
@@ -169,7 +169,7 @@ PRIMARY PLATFORM:  $preferredDevice
                                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                     decoration: BoxDecoration(
                                       color: colorScheme.primary.withValues(alpha: 0.15),
-                                      borderRadius: BorderRadius.circular(12),
+                                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                       border: Border.all(
                                         color: colorScheme.primary.withValues(alpha: 0.4),
                                       ),
@@ -264,7 +264,7 @@ PRIMARY PLATFORM:  $preferredDevice
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                   border: Border.all(
                     color: colorScheme.outlineVariant.withValues(alpha: 0.25),
                   ),
@@ -371,7 +371,7 @@ PRIMARY PLATFORM:  $preferredDevice
                 padding: const EdgeInsets.all(14),
                 decoration: BoxDecoration(
                   color: colorScheme.surfaceContainerLowest,
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                   border: Border.all(
                     color: colorScheme.outlineVariant.withValues(alpha: 0.5),
                     style: BorderStyle.solid,
@@ -414,7 +414,7 @@ PRIMARY PLATFORM:  $preferredDevice
                               preferredDevice: device,
                             );
                             Clipboard.setData(ClipboardData(text: text));
-                            AniToast.success(context, 'Otaku receipt copied to clipboard!');
+                            InAppNotification.success(context, 'Otaku receipt copied to clipboard!');
                           },
                         ),
                       ],

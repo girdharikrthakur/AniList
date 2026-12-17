@@ -258,3 +258,259 @@ async def test_continuation_honesty_canon_breakdown_and_tag_taxonomy(monkeypatch
             if created_user_ids:
                 await db.execute(delete(User).where(User.id.in_(created_user_ids)))
             await db.commit()
+
+
+def test_mangaupdates_continuation_parser_and_season_inference():
+    from app.services.sync.mangaupdates_client import (
+        infer_season_and_part,
+        parse_mangaupdates_continuation,
+    )
+
+    anime_field = {
+        "start": "Vol. 1, Ch. 1 (S1) / Vol. 7, Ch. 61 (S2) / Vol. 15, Ch. 131 (S4 P2)",
+        "end": "Vol. 7, Ch. 60 (S1) / Vol. 13, Ch. 119 (S2) / Vol. 17, Ch. 139 (S4 P2)",
+    }
+
+    s1 = parse_mangaupdates_continuation(
+        anime_field=anime_field,
+        target_season=1,
+        target_part=None,
+        completed=False,
+        latest_chapter=145,
+        series_type="Manga",
+        series_url="https://www.mangaupdates.com/series/frieren",
+    )
+    assert s1 is not None
+    assert s1["manga_start_chapter"] == "61"
+    assert s1["manga_start_volume"] == "7"
+    assert s1["manga_adapted_range"] == "Vol. 1, Ch. 1 - Vol. 7, Ch. 60"
+    assert s1["manga_source_type"] == "Manga"
+    assert s1["manga_verification_source"] == "mangaupdates"
+
+    s2 = parse_mangaupdates_continuation(
+        anime_field=anime_field,
+        target_season=2,
+        target_part=None,
+        completed=False,
+        latest_chapter=145,
+        series_type="Manga",
+        series_url="https://www.mangaupdates.com/series/frieren",
+    )
+    assert s2 is not None
+    assert s2["manga_start_chapter"] == "120"
+    assert s2["manga_start_volume"] == "13"
+    assert s2["manga_adapted_range"] == "Vol. 7, Ch. 61 - Vol. 13, Ch. 119"
+
+    # "Final Season Part 2" without a Season 3 prequel must NOT fabricate S1/S2.
+    unlinked_final = infer_season_and_part(
+        title_english="Attack on Titan Final Season Part 2",
+        title_romaji="Shingeki no Kyojin: The Final Season Part 2",
+    )
+    assert unlinked_final == (None, 2)
+    assert (
+        parse_mangaupdates_continuation(
+            anime_field=anime_field,
+            target_season=unlinked_final[0],
+            target_part=unlinked_final[1],
+        )
+        is None
+    )
+
+    # With a Season 3 prequel, Final Season Part 2 maps cleanly to S4 P2.
+    linked_final = infer_season_and_part(
+        title_english="Attack on Titan Final Season Part 2",
+        title_romaji="Shingeki no Kyojin: The Final Season Part 2",
+        relations=[
+            {
+                "relation": "PREQUEL",
+                "media_type": "ANIME",
+                "type": "TV",
+                "title": "Attack on Titan Season 3 Part 2",
+            }
+        ],
+    )
+    assert linked_final == (4, 2)
+    s4p2 = parse_mangaupdates_continuation(
+        anime_field=anime_field,
+        target_season=linked_final[0],
+        target_part=linked_final[1],
+        completed=True,
+        latest_chapter=139,
+        series_type="Manga",
+        series_url="https://www.mangaupdates.com/series/aot",
+    )
+    assert s4p2 is not None
+    assert s4p2["manga_start_chapter"] is None
+    assert s4p2["manga_adapted_range"] == "Vol. 15, Ch. 131 - Vol. 17, Ch. 139"
+    assert "Full source adaptation completed at Chapter 139." in (s4p2["manga_adaptation_notes"] or "")
+
+
+@pytest.mark.asyncio
+async def test_anime_detail_heals_legacy_relations_missing_source_and_preserves_admin_curations(
+    monkeypatch,
+):
+    import asyncio
+    import json
+    from datetime import datetime, timezone
+    from app.config import settings
+    from app.services.anime_service import AnimeService
+    from app.services.sync.anilist_client import anilist_client
+    from app.services.sync.imdb_client import imdb_client
+    from app.services.sync.jikan_client import jikan_client
+    from app.services.sync.mangaupdates_client import mangaupdates_client
+
+    uid = uuid.uuid4().hex[:8]
+    created_ids = []
+    try:
+        async with async_session_factory() as db:
+            # 1. Legacy anime row from catalog sync: missing original_source + legacy relations missing media_type
+            legacy_anime = Anime(
+                anilist_id=int(uuid.uuid4().int % 800_000_000) + 100_000_000,
+                title_romaji=f"Sousou no Frieren {uid}",
+                title_english="Frieren: Beyond Journey's End",
+                format="TV",
+                status="FINISHED",
+                episodes=28,
+                original_source=None,
+                banner_image="https://cdn.example/frieren_banner.jpg",
+                imdb_rating=8.9,
+                themes_json=json.dumps({"openings": [], "endings": []}),
+                relations_json=json.dumps([
+                    {
+                        "id": 182255,
+                        "relation": "SEQUEL",
+                        "title": "Sousou no Frieren 2nd Season",
+                        "type": "TV",
+                    }
+                ]),
+                fetched_at=datetime.now(timezone.utc),
+            )
+            # 2. Admin-verified anime must NEVER be overwritten by MangaUpdates
+            admin_anime = Anime(
+                anilist_id=int(uuid.uuid4().int % 800_000_000) + 100_000_000,
+                title_romaji=f"Admin Curated {uid}",
+                original_source="MANGA",
+                manga_source_type="Manga",
+                manga_start_chapter="999",
+                manga_verification_source="admin_verified",
+                relations_json=json.dumps([
+                    {
+                        "id": 999001,
+                        "relation": "ADAPTATION",
+                        "media_type": "MANGA",
+                        "title": "Admin Curated Manga",
+                        "type": "MANGA",
+                    }
+                ]),
+                fetched_at=datetime.now(timezone.utc),
+            )
+            db.add_all([legacy_anime, admin_anime])
+            await db.commit()
+            await db.refresh(legacy_anime)
+            await db.refresh(admin_anime)
+            created_ids = [legacy_anime.id, admin_anime.id]
+
+        assert AnimeService._has_legacy_relations_or_missing_source(legacy_anime) is True
+        assert AnimeService._has_legacy_relations_or_missing_source(admin_anime) is False
+
+        async def _fake_mu_fail(*args, **kwargs):
+            raise AssertionError("MangaUpdates must not be called for admin_verified anime")
+
+        monkeypatch.setattr(mangaupdates_client, "fetch_continuation_for_anime", _fake_mu_fail)
+        admin_updates = await AnimeService.enrich_continuation_from_mangaupdates(admin_anime)
+        assert admin_updates == {}
+        assert admin_anime.manga_start_chapter == "999"
+
+        async def _fake_anilist_relations(anilist_id: int, *args, **kwargs):
+            return {
+                "id": anilist_id,
+                "source": "MANGA",
+                "nextAiringEpisode": None,
+                "relations": {
+                    "edges": [
+                        {
+                            "relationType": "ADAPTATION",
+                            "node": {
+                                "id": 118586,
+                                "type": "MANGA",
+                                "format": "MANGA",
+                                "status": "RELEASING",
+                                "title": {
+                                    "romaji": "Sousou no Frieren",
+                                    "english": "Frieren: Beyond Journey's End",
+                                },
+                                "coverImage": {"large": "https://cdn.example/frieren_manga.jpg"},
+                                "seasonYear": 2020,
+                                "episodes": None,
+                                "averageScore": 88,
+                            },
+                        },
+                        {
+                            "relationType": "SEQUEL",
+                            "node": {
+                                "id": 182255,
+                                "type": "ANIME",
+                                "format": "TV",
+                                "status": "NOT_YET_RELEASED",
+                                "title": {
+                                    "romaji": "Sousou no Frieren 2nd Season",
+                                    "english": "Frieren Season 2",
+                                },
+                                "coverImage": {"large": "https://cdn.example/frieren_s2.jpg"},
+                                "seasonYear": 2026,
+                                "episodes": None,
+                                "averageScore": None,
+                            },
+                        },
+                    ]
+                },
+            }
+
+        async def _fake_mu_success(**kwargs):
+            assert kwargs["original_source"] == "MANGA"
+            return {
+                "manga_source_type": "Manga",
+                "manga_start_chapter": "61",
+                "manga_start_volume": "7",
+                "manga_adapted_range": "Vol. 1, Ch. 1 - Vol. 7, Ch. 60",
+                "manga_adaptation_notes": None,
+                "manga_read_url": "https://www.mangaupdates.com/series/frieren",
+                "manga_verification_source": "mangaupdates",
+            }
+
+        async def _noop_none(*args, **kwargs):
+            return None
+
+        async def _noop_list(*args, **kwargs):
+            return []
+
+        monkeypatch.setattr(settings, "APP_ENV", "development")
+        monkeypatch.setattr(anilist_client, "get_relations_and_airing", _fake_anilist_relations)
+        monkeypatch.setattr(mangaupdates_client, "fetch_continuation_for_anime", _fake_mu_success)
+        monkeypatch.setattr(imdb_client, "get_imdb_details", _noop_none)
+        monkeypatch.setattr(jikan_client, "get_pictures", _noop_list)
+        monkeypatch.setattr(jikan_client, "get_relations", _noop_list)
+        monkeypatch.setattr(jikan_client, "get_themes", _noop_none)
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            res = await client.get(f"/api/v1/anime/{legacy_anime.id}")
+            assert res.status_code == 200
+            body = res.json()
+            assert body["original_source"] == "MANGA"
+            assert body["continuation_status"] == "VERIFIED"
+            assert body["manga_start_chapter"] == "61"
+            assert body["manga_start_volume"] == "7"
+            assert body["manga_adapted_range"] == "Vol. 1, Ch. 1 - Vol. 7, Ch. 60"
+            assert body["manga_read_url"] == "https://www.mangaupdates.com/series/frieren"
+            assert body["manga_verification_source"] == "mangaupdates"
+            assert any(r.get("media_type") == "MANGA" for r in body["relations"])
+
+        # Allow scheduled background persistence tasks to flush cleanly before DB cleanup.
+        await asyncio.sleep(0.05)
+    finally:
+        if created_ids:
+            async with async_session_factory() as db:
+                await db.execute(delete(Anime).where(Anime.id.in_(created_ids)))
+                await db.commit()

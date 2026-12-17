@@ -1,8 +1,10 @@
 from datetime import date, datetime
 from typing import Optional
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Date, Float, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.core.time_utils import utc_now
 from app.db.database import Base
+from app.models.base import UTCDateTime
 
 
 class Episode(Base):
@@ -38,8 +40,8 @@ class EpisodeNote(Base):
     note_text: Mapped[str] = mapped_column(Text, nullable=False)
     rating: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     is_spoiler: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False)
 
     __table_args__ = (
         UniqueConstraint("user_id", "anime_id", "episode_number", name="uq_user_anime_episode_note"),

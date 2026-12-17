@@ -28,6 +28,7 @@ import {
 } from '../components/MinimalistIcons';
 import { ErrorStateCard } from '../components/ErrorStateCard';
 import { adminApi } from '../lib/api';
+import { useActiveTabPolling } from '../context/TabVisibilityContext';
 import type { NavSection } from '../components/CommandPalette';
 
 interface OverviewPageProps {
@@ -47,10 +48,11 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
   canWriteCatalog = true,
   canSync = true,
 }) => {
+  const pollOverview = useActiveTabPolling(30_000);
   const { data, isLoading, isError, refetch, isFetching } = useQuery({
     queryKey: ['admin-analytics-overview'],
     queryFn: adminApi.getAnalyticsOverview,
-    refetchInterval: 30_000,
+    refetchInterval: pollOverview,
   });
 
   if (isError) {
@@ -191,13 +193,13 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </div>
 
       {/* KPI Bento Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3.5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
         {kpiCards.map((card) => {
           const Icon = card.icon;
           return (
             <div
               key={card.label}
-              className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 shadow-xs h-full flex flex-col justify-between hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 cursor-default"
+              className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 shadow-xs h-full flex flex-col justify-between hover:-translate-y-0.5 hover:shadow-md transition-all duration-200 cursor-default"
             >
               <div className="flex items-center justify-between">
                 <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
@@ -240,9 +242,9 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </div>
 
       {/* Charts Row */}
-      <div className="grid grid-cols-1 xl:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 xl:grid-cols-3 gap-5">
         {/* 14-Day Velocity Chart */}
-        <div className="xl:col-span-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 h-full flex flex-col justify-between">
+        <div className="xl:col-span-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 sm:p-6 h-full flex flex-col justify-between">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-sm font-semibold">14-Day Community Activity</h3>
@@ -334,8 +336,8 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
       </div>
 
       {/* Bottom Split: Zero-Result Search Insights & Top Genres */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-4 space-y-3 h-full flex flex-col justify-between">
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+        <div className="rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 sm:p-6 space-y-3 h-full flex flex-col justify-between">
           <div>
             <div className="flex items-center justify-between mb-3">
               <div className="flex items-center gap-2">
@@ -357,7 +359,7 @@ export const OverviewPage: React.FC<OverviewPageProps> = ({
             ) : (
               <div className="divide-y divide-slate-100 dark:divide-white/5">
                 {zero_result_searches.map((q) => (
-                  <div key={q.query} className="py-2.5 flex items-center justify-between text-xs">
+                  <div key={q.query} className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
                     <div>
                       <span className="font-medium text-slate-800 dark:text-slate-200">&ldquo;{q.query}&rdquo;</span>
                       <span className="ml-2 text-[11px] text-slate-400">

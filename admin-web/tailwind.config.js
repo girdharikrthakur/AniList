@@ -34,9 +34,13 @@ export default {
         mono: ['JetBrains Mono', 'ui-monospace', 'monospace'],
       },
       boxShadow: {
+        xs: '0 1px 2px 0 rgba(0, 0, 0, 0.05)',
         'm3-sm': '0 1px 2px 0 rgba(0, 0, 0, 0.25)',
         'm3-md': '0 4px 12px 0 rgba(0, 0, 0, 0.35)',
         'm3-lg': '0 8px 24px -4px rgba(0, 0, 0, 0.45)',
+      },
+      backdropBlur: {
+        xs: '2px',
       },
       keyframes: {
         'page-enter': {

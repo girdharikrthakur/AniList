@@ -34,7 +34,7 @@ const ICON_SIZE_CLASSES: Record<AppButtonSize, string> = {
 
 const VARIANT_CLASSES: Record<AppButtonVariant, string> = {
   primary:
-    'bg-orange-600 hover:bg-orange-500 text-white border border-orange-500/40 shadow-xs font-semibold',
+    'bg-orange-700 hover:bg-orange-800 text-white border border-orange-700/40 shadow-xs font-semibold',
   secondary:
     'bg-white/95 dark:bg-white/[0.05] hover:bg-slate-50 dark:hover:bg-white/[0.09] text-slate-700 dark:text-slate-200 border border-slate-200/90 dark:border-white/12 font-medium',
   subtle:

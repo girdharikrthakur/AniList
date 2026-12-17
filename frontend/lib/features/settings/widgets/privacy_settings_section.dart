@@ -110,7 +110,7 @@ class PrivacySettingsSection extends ConsumerWidget {
                     }
                   } catch (e) {
                     if (context.mounted) {
-                      AniToast.error(
+                      InAppNotification.error(
                         context,
                         AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'behavior history'),
                       );
@@ -125,33 +125,167 @@ class PrivacySettingsSection extends ConsumerWidget {
                 subtitle: Text(l10n.privacyDeleteAccountSub),
                 trailing: const Icon(Symbols.chevron_right),
                 onTap: () async {
-                  final confirmed = await AniDialog.confirm(
+                  final currentUser = ref.read(currentUserProvider);
+                  final requiresPassword = currentUser?.hasPassword ?? true;
+                  final stepUp = await _DeleteAccountStepUpDialog.show(
                     context: context,
-                    icon: Symbols.warning,
                     title: l10n.privacyDeleteConfirmTitle,
                     message: l10n.privacyDeleteConfirmMsg,
                     confirmLabel: l10n.privacyDeleteConfirmBtn,
-                    isDestructive: true,
+                    requiresPassword: requiresPassword,
                   );
-                  if (!confirmed || !context.mounted) return;
+                  if (stepUp == null || !context.mounted) return;
                   try {
-                    await ref.read(dioProvider).delete('/auth/me');
-                    await ref.read(authStateProvider.notifier).logout();
+                    await ref.read(dioProvider).delete(
+                      '/auth/me',
+                      data: {
+                        'confirmation': stepUp.confirmation,
+                        if (stepUp.password != null && stepUp.password!.isNotEmpty)
+                          'password': stepUp.password,
+                      },
+                    );
+                    await ref
+                        .read(authStateProvider.notifier)
+                        .clearLocalAfterAccountDeletion(
+                          deletedUserId: currentUser?.id,
+                        );
                     if (context.mounted) {
-                      AniToast.success(context, l10n.privacyDeleteSuccess);
+                      InAppNotification.success(context, l10n.privacyDeleteSuccess);
                       context.go(AppRoutes.login);
                     }
                   } catch (e) {
                     if (context.mounted) {
-                      AniToast.error(
+                      InAppNotification.error(
                         context,
-                        AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'account deletion'),
+                        AppErrorFormatter.friendlyMessage(
+                          e,
+                          fallbackSubject: 'account deletion',
+                        ),
                       );
                     }
                   }
                 },
               ),
             ],
+          ],
+        ),
+      ],
+    );
+  }
+}
+
+class _DeleteAccountStepUpDialog extends StatefulWidget {
+  final String title;
+  final String message;
+  final String confirmLabel;
+  final bool requiresPassword;
+
+  const _DeleteAccountStepUpDialog({
+    required this.title,
+    required this.message,
+    required this.confirmLabel,
+    required this.requiresPassword,
+  });
+
+  static Future<({String confirmation, String? password})?> show({
+    required BuildContext context,
+    required String title,
+    required String message,
+    required String confirmLabel,
+    required bool requiresPassword,
+  }) {
+    return AniDialog.show<({String confirmation, String? password})>(
+      context: context,
+      icon: Symbols.warning,
+      iconColor: Theme.of(context).colorScheme.error,
+      title: title,
+      maxWidth: 460,
+      child: _DeleteAccountStepUpDialog(
+        title: title,
+        message: message,
+        confirmLabel: confirmLabel,
+        requiresPassword: requiresPassword,
+      ),
+    );
+  }
+
+  @override
+  State<_DeleteAccountStepUpDialog> createState() =>
+      _DeleteAccountStepUpDialogState();
+}
+
+class _DeleteAccountStepUpDialogState extends State<_DeleteAccountStepUpDialog> {
+  final _confirmCtrl = TextEditingController();
+  final _passwordCtrl = TextEditingController();
+
+  bool get _canSubmit {
+    final confirmOk = _confirmCtrl.text.trim().toUpperCase() == 'DELETE';
+    final passwordOk = !widget.requiresPassword || _passwordCtrl.text.isNotEmpty;
+    return confirmOk && passwordOk;
+  }
+
+  @override
+  void dispose() {
+    _confirmCtrl.dispose();
+    _passwordCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(
+          widget.message,
+          style: TextStyle(
+            fontSize: 13,
+            color: cs.onSurfaceVariant,
+            height: 1.45,
+          ),
+        ),
+        const SizedBox(height: 14),
+        if (widget.requiresPassword) ...[
+          AniTextField(
+            controller: _passwordCtrl,
+            isPassword: true,
+            autofocus: true,
+            labelText: 'Current Password',
+            hintText: 'Enter your password to confirm',
+            prefixIcon: Symbols.lock,
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+        ],
+        AniTextField(
+          controller: _confirmCtrl,
+          autofocus: !widget.requiresPassword,
+          labelText: 'Type DELETE to confirm',
+          hintText: 'DELETE',
+          prefixIcon: Symbols.warning,
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 16),
+        Row(
+          mainAxisAlignment: MainAxisAlignment.end,
+          children: [
+            AniButton.ghost(
+              label: 'Cancel',
+              onPressed: () => AniDialog.pop(context),
+            ),
+            const SizedBox(width: 8),
+            AniButton.primary(
+              label: widget.confirmLabel,
+              customColor: cs.error,
+              onPressed: _canSubmit
+                  ? () => AniDialog.pop(context, (
+                        confirmation: 'DELETE',
+                        password: _passwordCtrl.text,
+                      ))
+                  : null,
+            ),
           ],
         ),
       ],

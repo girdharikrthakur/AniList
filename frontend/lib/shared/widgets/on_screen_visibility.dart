@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 
 /// Reports whether its [child] currently intersects the enclosing viewport and
 /// whether the application is in the active lifecycle state.
@@ -25,12 +26,13 @@ class _OnScreenVisibilityObserverState extends State<OnScreenVisibilityObserver>
   bool? _lastVisible;
   bool _appResumed = true;
   bool _checkScheduled = false;
+  double? _lastEvaluatedPixels;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _scheduleCheck();
+    _scheduleCheck(force: true);
   }
 
   @override
@@ -38,11 +40,11 @@ class _OnScreenVisibilityObserverState extends State<OnScreenVisibilityObserver>
     super.didChangeDependencies();
     final nextPosition = Scrollable.maybeOf(context)?.position;
     if (!identical(nextPosition, _scrollPosition)) {
-      _scrollPosition?.removeListener(_scheduleCheck);
+      _scrollPosition?.removeListener(_onScrollPositionChanged);
       _scrollPosition = nextPosition;
-      _scrollPosition?.addListener(_scheduleCheck);
+      _scrollPosition?.addListener(_onScrollPositionChanged);
     }
-    _scheduleCheck();
+    _scheduleCheck(force: true);
   }
 
   @override
@@ -50,19 +52,45 @@ class _OnScreenVisibilityObserverState extends State<OnScreenVisibilityObserver>
     final resumed = state == AppLifecycleState.resumed;
     if (_appResumed != resumed) {
       _appResumed = resumed;
-      _scheduleCheck();
+      _scheduleCheck(force: true);
     }
   }
 
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
-    _scrollPosition?.removeListener(_scheduleCheck);
+    _scrollPosition?.removeListener(_onScrollPositionChanged);
     super.dispose();
   }
 
-  void _scheduleCheck() {
+  void _onScrollPositionChanged() {
+    final pos = _scrollPosition;
+    final threshold = PlatformGuard.visibilityObserverScrollDeltaThreshold;
+    if (pos != null &&
+        threshold > 0 &&
+        _lastEvaluatedPixels != null &&
+        pos.hasPixels &&
+        pos.isScrollingNotifier.value &&
+        (pos.pixels - _lastEvaluatedPixels!).abs() < threshold) {
+      return;
+    }
+    _scheduleCheck();
+  }
+
+  void _scheduleCheck({bool force = false}) {
     if (_checkScheduled || !mounted) return;
+    if (!force) {
+      final pos = _scrollPosition;
+      final threshold = PlatformGuard.visibilityObserverScrollDeltaThreshold;
+      if (pos != null &&
+          threshold > 0 &&
+          _lastEvaluatedPixels != null &&
+          pos.hasPixels &&
+          pos.isScrollingNotifier.value &&
+          (pos.pixels - _lastEvaluatedPixels!).abs() < threshold) {
+        return;
+      }
+    }
     _checkScheduled = true;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       _checkScheduled = false;
@@ -71,6 +99,10 @@ class _OnScreenVisibilityObserverState extends State<OnScreenVisibilityObserver>
   }
 
   void _evaluateVisibility() {
+    final pos = _scrollPosition;
+    if (pos != null && pos.hasPixels) {
+      _lastEvaluatedPixels = pos.pixels;
+    }
     final renderObj = context.findRenderObject();
     if (renderObj is! RenderBox || !renderObj.hasSize) {
       _emit(false);

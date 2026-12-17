@@ -1,5 +1,6 @@
-import React, { useEffect } from 'react';
+import React, { useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
+import { useDialogAccessibility } from '../../hooks/useDialogAccessibility';
 import { IconX } from '../MinimalistIcons';
 
 export interface AppDialogProps {
@@ -23,28 +24,27 @@ export const AppDialog: React.FC<AppDialogProps> = ({
   footer,
   children,
 }) => {
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const titleId = useId();
+  useDialogAccessibility({
+    isOpen: open,
+    onClose,
+    containerRef: dialogRef,
+  });
 
   if (!open) return null;
 
   return createPortal(
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="fixed inset-0 z-[100] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
       role="dialog"
       aria-modal="true"
+      aria-labelledby={titleId}
     >
       <div
         className={`glass-surface-overlay w-full ${maxWidthClass} max-h-[88vh] rounded-2xl border border-slate-200/80 dark:border-white/10 flex flex-col overflow-hidden`}
@@ -57,7 +57,7 @@ export const AppDialog: React.FC<AppDialogProps> = ({
               </div>
             )}
             <div className="min-w-0">
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white truncate">
+              <h3 id={titleId} className="text-sm font-bold text-slate-900 dark:text-white truncate">
                 {title}
               </h3>
               {subtitle && (

@@ -12,6 +12,7 @@ from app.config import settings
 from app.core.cache import cache_service
 from app.core.network import extract_client_ip
 from app.core.rate_limit import rate_limit_dependency
+from app.core.time_utils import ensure_utc, utc_now
 from app.db.database import async_session_factory, get_db, get_read_db
 from app.dependencies import get_current_user, get_current_user_optional, require_permission
 from app.models.admin import SystemSetting
@@ -57,6 +58,7 @@ from app.schemas.rating import AniTrackRatingResponse, AniTrackRatingSubmit
 from app.services.admin_service import AdminService
 from app.services.anime_service import AnimeService
 from app.services.sync.anilist_client import anilist_client
+from app.services.sync.http_pool import build_ssl_context
 from app.services.sync.imdb_client import imdb_client
 from app.services.sync.jikan_client import jikan_client
 from app.services.sync.kitsu_client import kitsu_client
@@ -136,6 +138,7 @@ def _set_public_cache_headers(response: Response, payload_key: str, content: Any
 
 @router.get("/discover-bundle", response_model=DiscoverBundleResponse)
 async def get_discover_bundle(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_read_db)],
     season: str = Query("FALL", description="SPRING, SUMMER, FALL, WINTER"),
@@ -347,6 +350,19 @@ async def get_discover_bundle(
             bundle_kwargs["upcoming_preview"] = []
 
         try:
+            new_ep_page = await AnimeService.get_new_episodes(
+                db=db,
+                page=1,
+                per_page=20,
+                window_hours=168,
+                new_badge_hours=72,
+                filter_18_plus=filter_18_plus,
+            )
+            bundle_kwargs["new_episodes"] = new_ep_page.items
+        except Exception:
+            bundle_kwargs["new_episodes"] = []
+
+        try:
             flags_resp = await AdminService.get_public_flags(db)
             bundle_kwargs["public_flags"] = flags_resp.flags
             bundle_kwargs["public_flags_updated_at"] = flags_resp.updated_at
@@ -358,7 +374,8 @@ async def get_discover_bundle(
         return bundle.model_dump(mode="json")
 
     data = await cache_service.get_or_set_singleflight(cache_key, ttl_seconds=300, factory=_build_bundle)
-    _set_public_cache_headers(response, cache_key, content=data)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
     return data
 
 
@@ -395,16 +412,18 @@ async def get_upcoming_bundle(
     else:
         data = await cache_service.get_or_set_singleflight(cache_key, ttl_seconds=1800, factory=_build)
 
-    _set_public_cache_headers(response, cache_key, content=data)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
     return data
 
 
 @router.get("", response_model=AnimePagination)
 async def list_anime(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_read_db)],
     page: int = Query(1, ge=1),
-    per_page: int = Query(20, ge=0, le=500, description="Items per page (0 = unlimited local DB only)"),
+    per_page: int = Query(20, ge=1, le=100, description="Items per page (1-100)"),
     status: Optional[str] = Query(None, description="RELEASING, FINISHED, NOT_YET_RELEASED"),
     format: Optional[str] = Query(None, description="TV, MOVIE, OVA, ONA, SPECIAL"),
     season: Optional[str] = Query(None, description="SPRING, SUMMER, FALL, WINTER"),
@@ -416,7 +435,7 @@ async def list_anime(
     local_only: bool = Query(False, description="Fetch strictly from local DB without calling AniList"),
 ):
     """Browse catalog of anime from local database with filters."""
-    is_unlimited = per_page == 0
+    is_unlimited = False
     is_test_env = getattr(settings, "APP_ENV", "").lower() == "test"
     effective_local_only = bool(
         local_only or (not is_test_env and upstream_request_manager.is_source_congested("anilist"))
@@ -437,16 +456,19 @@ async def list_anime(
         unlimited=is_unlimited,
         online_timeout=3.0,
     )
-    _set_public_cache_headers(
+    if cached_304 := check_etag_and_set_cache_headers(
         response,
         f"list:{page}:{per_page}:{status}:{format}:{season}:{season_year}:{genre}:{tags}:{sort}:{filter_18_plus}:{local_only}",
+        request=request,
         content=result,
-    )
+    ):
+        return cached_304
     return result
 
 
 @router.get("/trending", response_model=List[AnimeListItem])
 async def get_trending_anime(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_read_db)],
     page: int = Query(1, ge=1),
@@ -470,12 +492,14 @@ async def get_trending_anime(
             )
         ),
     )
-    _set_public_cache_headers(response, cache_key, content=data)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
     return data
 
 
 @router.get("/seasonal", response_model=List[AnimeListItem])
 async def get_seasonal_anime(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_read_db)],
     season: str = Query(..., description="SPRING, SUMMER, FALL, WINTER"),
@@ -503,12 +527,14 @@ async def get_seasonal_anime(
             )
         ),
     )
-    _set_public_cache_headers(response, cache_key, content=data)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
     return data
 
 
 @router.get("/featured", response_model=List[HeroSlideItem])
 async def get_featured_anime(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_read_db)],
     filter_18_plus: bool = Query(True, description="Filter out adult 18+ content"),
@@ -520,12 +546,44 @@ async def get_featured_anime(
         ttl_seconds=120,
         factory=lambda: _dump_list(AnimeService.get_featured(db=db, filter_18_plus=filter_18_plus)),
     )
-    _set_public_cache_headers(response, cache_key, content=data)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
+    return data
+
+
+@router.get("/new-episodes", response_model=AnimePagination)
+async def get_new_episodes(
+    request: Request,
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    page: int = Query(1, ge=1, le=100),
+    per_page: int = Query(20, ge=1, le=50),
+    window_hours: int = Query(168, ge=24, le=720, description="Lookback window in hours"),
+    filter_18_plus: bool = Query(True, description="Filter out explicit 18+ content"),
+):
+    """Return anime that recently dropped new episodes, newest drop first."""
+    cache_key = f"catalog:new_episodes:p{page}:n{per_page}:w{window_hours}:f18_{filter_18_plus}"
+
+    async def _fetch():
+        res = await AnimeService.get_new_episodes(
+            db=db,
+            page=page,
+            per_page=per_page,
+            window_hours=window_hours,
+            new_badge_hours=72,
+            filter_18_plus=filter_18_plus,
+        )
+        return res.model_dump(mode="json")
+
+    data = await cache_service.get_or_set_singleflight(cache_key, ttl_seconds=120, factory=_fetch)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
     return data
 
 
 @router.get("/schedule", response_model=List[AiringScheduleItem])
 async def get_airing_schedule(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_read_db)],
     current_user: Annotated[Optional[User], Depends(get_current_user_optional)] = None,
@@ -566,7 +624,8 @@ async def get_airing_schedule(
             )
         ),
     )
-    _set_public_cache_headers(response, cache_key, content=data)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
     return data
 
 
@@ -627,6 +686,7 @@ async def sync_catalog_tag_taxonomy(
 
 @router.get("/top-by-year", response_model=TopByYearGroup)
 async def get_top_by_year(
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_read_db)],
     year: str = Query("2026", description="Year e.g. '2026', '2025', '2024', or era '2010s', 'Classics'"),
@@ -638,7 +698,8 @@ async def get_top_by_year(
         ttl_seconds=300,
         factory=lambda: _dump_item(AnimeService.get_top_by_year(db=db, year_or_era=year)),
     )
-    _set_public_cache_headers(response, cache_key, content=data)
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
     return data
 
 
@@ -709,19 +770,22 @@ async def get_anime_images(
 async def _persist_discovered_metadata_bg(
     anime_id: int,
     updates: dict[str, Any],
+    *,
+    bump_catalog_sync: bool = False,
 ) -> None:
-    """Persist newly discovered IMDb/banner metadata outside the read request transaction."""
+    """Persist newly discovered IMDb/banner/continuation metadata outside the read request transaction."""
     if not updates:
         return
     try:
         async with async_session_factory() as session:
+            if not bump_catalog_sync:
+                session.info["_skip_sync_domains"] = {"catalog"}
             await session.execute(
                 update(Anime)
                 .where(Anime.id == anime_id)
                 .values(**updates)
             )
             await session.commit()
-            await SyncVersionService.bump_domains(session, ["catalog"])
     except Exception:
         pass
 
@@ -754,7 +818,9 @@ async def _persist_discovered_images_bg(
             existing_urls = set(existing_res.scalars().all())
 
         to_add = []
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as http_client:
+        async with httpx.AsyncClient(
+            timeout=15.0, follow_redirects=False, verify=build_ssl_context()
+        ) as http_client:
             for img in images:
                 raw_url = (img.get("image_url") or "").strip()
                 if not raw_url or raw_url in existing_urls:
@@ -812,9 +878,11 @@ async def _persist_themes_bg(
 async def _persist_relations_bg(
     anime_id: int,
     relations: List[dict],
+    *,
+    overwrite_legacy: bool = False,
 ) -> None:
     """Persist newly discovered franchise relations into anime.relations_json so external hits are never repeated."""
-    if not relations:
+    if not relations and not overwrite_legacy:
         return
     try:
         import json
@@ -822,8 +890,15 @@ async def _persist_relations_bg(
             stmt = select(Anime).where(Anime.id == anime_id)
             res = await session.execute(stmt)
             target_anime = res.scalar_one_or_none()
-            if target_anime and not target_anime.relations_json:
+            if not target_anime:
+                return
+            should_write = not target_anime.relations_json or (
+                overwrite_legacy and bool(relations)
+            )
+            if should_write:
                 target_anime.relations_json = json.dumps(relations)
+                if not relations:
+                    session.info["_skip_sync_domains"] = {"catalog"}
                 await session.commit()
                 from app.services.storage.manager import trigger_auto_cache
                 trigger_auto_cache(anime_id)
@@ -855,28 +930,24 @@ async def _format_anime_detail_response(
 
     is_test_env = getattr(settings, "APP_ENV", "").lower() == "test"
     has_stored_screenshots = len([img for img in persisted_images if getattr(img, 'image_type', None) in ('screenshot', 'still') or not getattr(img, 'image_type', None)]) >= 3
-    has_stored_relations = anime.relations_json is not None
+    has_legacy_relations = AnimeService._has_legacy_relations_or_missing_source(anime)
+    has_stored_relations = not has_legacy_relations
     has_stored_themes = anime.themes_json is not None or (not is_test_env and not jikan_client.is_enabled)
     has_stored_imdb = anime.imdb_rating is not None or bool(anime.imdb_id)
     has_stored_banner = bool(anime.banner_image) and "1535-4r8eWht4jL1j" not in anime.banner_image
 
     # Strict 7-day weekly database cache policy:
-    # If the anime was fetched within the last 7 days, skip ALL external API calls and serve 100% from DB
+    # If the anime was fetched within the last 7 days AND already has complete relations/source, skip external calls.
     is_weekly_fresh = (
         anime.fetched_at is not None
-        and (datetime.datetime.utcnow() - anime.fetched_at) < datetime.timedelta(days=7)
+        and (utc_now() - ensure_utc(anime.fetched_at)) < datetime.timedelta(days=7)
     )
 
     skip_all_external = (
         not bypass_ext_cache
         and (
             anime.is_custom
-            or is_weekly_fresh
-            or (
-                not is_test_env
-                and bool(anime.cover_image_large)
-                and "lawMgsuXDxIC" not in anime.cover_image_large
-            )
+            or (is_weekly_fresh and has_stored_relations)
             or (
                 has_stored_screenshots
                 and has_stored_relations
@@ -998,8 +1069,13 @@ async def _format_anime_detail_response(
     if not skip_all_external and not has_ext_data:
         await cache_service.delete(ext_cache_key)
 
-    # Persist newly discovered IMDb & fallback visual metadata outside this request
+    # Persist newly discovered IMDb, source & fallback visual metadata outside this request
     discovered_updates: dict[str, Any] = {}
+    bump_catalog_sync = False
+    if not getattr(anime, "original_source", None) and (al_extra or {}).get("source"):
+        discovered_updates["original_source"] = al_extra["source"]
+        anime.original_source = al_extra["source"]
+        bump_catalog_sync = True
     imdb_id = anime.imdb_id or imdb_info.get("imdb_id")
     imdb_rating = anime.imdb_rating if anime.imdb_rating is not None else imdb_info.get("imdb_rating")
     imdb_votes = anime.imdb_votes or imdb_info.get("imdb_votes")
@@ -1026,12 +1102,20 @@ async def _format_anime_detail_response(
             anime.cover_image_large = discovered_cover
 
     if not skip_all_external:
-        now_utc = datetime.datetime.utcnow()
+        now_utc = utc_now()
         discovered_updates["fetched_at"] = now_utc
         anime.fetched_at = now_utc
-        asyncio.create_task(_persist_discovered_metadata_bg(anime.id, discovered_updates))
+        asyncio.create_task(
+            _persist_discovered_metadata_bg(
+                anime.id, discovered_updates, bump_catalog_sync=bump_catalog_sync
+            )
+        )
     elif discovered_updates:
-        asyncio.create_task(_persist_discovered_metadata_bg(anime.id, discovered_updates))
+        asyncio.create_task(
+            _persist_discovered_metadata_bg(
+                anime.id, discovered_updates, bump_catalog_sync=bump_catalog_sync
+            )
+        )
 
     # Persisted & custom images from DB
     persisted_images = getattr(anime, "images", []) or []
@@ -1087,18 +1171,24 @@ async def _format_anime_detail_response(
         AnimeImageResponse.model_validate(img) for img in persisted_images
     ]
 
-    # Multi-source relations: Check Database cache first (Zero External Hits Guarantee)
+    # Multi-source relations: Check Database cache first, upgrade legacy records lacking media_type
     relations_list: List[AnimeRelationItem] = []
+    relations_are_legacy = False
     if getattr(anime, "relations_json", None):
         try:
             cached_rels = json.loads(anime.relations_json)
             if isinstance(cached_rels, list) and cached_rels:
                 relations_list = [AnimeRelationItem.model_validate(r) for r in cached_rels]
+                relations_are_legacy = not any(
+                    isinstance(r, dict) and r.get("media_type") for r in cached_rels
+                )
         except Exception as e:
             logger.debug(f"Error parsing cached relations_json for anime {anime.id}: {e}")
 
-    # Fallback to external enrichment only if not yet cached in DB
-    if not relations_list and not anime.is_custom:
+    # Fallback to external enrichment if not yet cached in DB or legacy cache lacked MANGA media_type
+    al_edges_available = bool(((al_extra or {}).get("relations") or {}).get("edges"))
+    if (not relations_list or (relations_are_legacy and al_edges_available)) and not anime.is_custom:
+        fresh_relations_list: List[AnimeRelationItem] = []
         seen_rel_keys = set()
         al_edges = ((al_extra or {}).get("relations") or {}).get("edges") or []
         for edge in al_edges:
@@ -1123,7 +1213,7 @@ async def _format_anime_detail_response(
             is_canon = any(k in upper_rel for k in ["PREQUEL", "SEQUEL", "PARENT", "MAIN"])
             al_path = "manga" if media_type == "MANGA" else "anime"
 
-            relations_list.append(
+            fresh_relations_list.append(
                 AnimeRelationItem(
                     relation=rel_type,
                     title=rel_title,
@@ -1146,12 +1236,12 @@ async def _format_anime_detail_response(
             rel_type = r.get("relation", "Related")
             for entry in r.get("entry", []):
                 mal_rel_id = entry.get("mal_id")
-                if any(rel.mal_id == mal_rel_id for rel in relations_list if mal_rel_id):
+                if any(rel.mal_id == mal_rel_id for rel in fresh_relations_list if mal_rel_id):
                     continue
                 upper_rel = rel_type.upper()
                 weight = -2 if "PREQUEL" in upper_rel else (-1 if "PARENT" in upper_rel else (2 if "SEQUEL" in upper_rel else (1 if "SIDE" in upper_rel or "SPIN" in upper_rel else (3 if "SUMMARY" in upper_rel or "COMPILATION" in upper_rel else 4))))
                 is_canon = any(k in upper_rel for k in ["PREQUEL", "SEQUEL", "PARENT", "MAIN"])
-                relations_list.append(
+                fresh_relations_list.append(
                     AnimeRelationItem(
                         relation=rel_type,
                         title=entry.get("name", "Unknown"),
@@ -1163,9 +1253,15 @@ async def _format_anime_detail_response(
                     )
                 )
 
-        # Immediately persist discovered relations in DB so subsequent hits are 100% cached
-        if relations_list:
-            asyncio.create_task(_persist_relations_bg(anime.id, [r.model_dump() for r in relations_list]))
+        if fresh_relations_list:
+            relations_list = fresh_relations_list
+            asyncio.create_task(
+                _persist_relations_bg(
+                    anime.id,
+                    [r.model_dump() for r in relations_list],
+                    overwrite_legacy=relations_are_legacy,
+                )
+            )
         elif not getattr(anime, "relations_json", None) and not anime.is_custom:
             asyncio.create_task(_persist_relations_bg(anime.id, []))
 
@@ -1232,14 +1328,31 @@ async def _format_anime_detail_response(
         except Exception as rel_map_err:
             logger.warning(f"Failed resolving relation DB IDs for anime {anime.id}: {rel_map_err}")
 
-    # Next airing episode countdown
+    # Next airing episode countdown (check fresh external payload, then stored DB JSON)
     next_airing_item = None
     raw_next = (al_extra or {}).get("nextAiringEpisode")
+    if not (isinstance(raw_next, dict) and raw_next.get("episode") and raw_next.get("airingAt")):
+        stored_next_json = getattr(anime, "next_airing_episode_json", None)
+        if stored_next_json:
+            try:
+                parsed_next = json.loads(stored_next_json)
+                if isinstance(parsed_next, dict):
+                    raw_next = parsed_next
+            except Exception:
+                raw_next = None
     if isinstance(raw_next, dict) and raw_next.get("episode") and raw_next.get("airingAt"):
+        airing_at_ts = int(raw_next["airingAt"])
+        now_ts = int(datetime.datetime.now(datetime.timezone.utc).timestamp())
+        raw_time_until = raw_next.get("timeUntilAiring")
+        computed_until = (
+            int(raw_time_until)
+            if raw_time_until is not None
+            else max(0, airing_at_ts - now_ts)
+        )
         next_airing_item = NextAiringEpisodeItem(
             episode=int(raw_next["episode"]),
-            airing_at=int(raw_next["airingAt"]),
-            time_until_airing=int(raw_next.get("timeUntilAiring") or 0),
+            airing_at=airing_at_ts,
+            time_until_airing=max(0, computed_until if raw_next is (al_extra or {}).get("nextAiringEpisode") else (airing_at_ts - now_ts)),
         )
 
     # OP / ED Themes: Check Database cache first (Zero External Hits Guarantee)
@@ -1318,6 +1431,23 @@ async def _format_anime_detail_response(
         if AnimeService.is_watch_streaming_link(link.site, link.url, getattr(link, "type", None))
     ]
 
+    if (
+        not is_test_env
+        and not anime.is_custom
+        and getattr(anime, "manga_verification_source", None) != "admin_verified"
+        and not getattr(anime, "manga_start_chapter", None)
+        and not getattr(anime, "manga_adapted_range", None)
+    ):
+        mu_updates = await AnimeService.enrich_continuation_from_mangaupdates(
+            anime, relations_override=relations_list
+        )
+        if mu_updates:
+            asyncio.create_task(
+                _persist_discovered_metadata_bg(
+                    anime.id, mu_updates, bump_catalog_sync=True
+                )
+            )
+
     manga_src = getattr(anime, "manga_source_type", None)
     manga_ch = getattr(anime, "manga_start_chapter", None)
     manga_vol = getattr(anime, "manga_start_volume", None)
@@ -1338,6 +1468,14 @@ async def _format_anime_detail_response(
                 and r.relation.upper() in {"SOURCE", "ADAPTATION"}
             ),
             None,
+        ) or next(
+            (
+                r
+                for r in relations_list
+                if r.media_type == "MANGA"
+                or (r.type or "").upper() in {"MANGA", "NOVEL", "LIGHT_NOVEL", "ONE_SHOT"}
+            ),
+            None,
         )
         if source_rel is not None:
             if not manga_src:
@@ -1351,7 +1489,13 @@ async def _format_anime_detail_response(
                 manga_verification = "anilist_relation"
 
     orig_src_upper = (getattr(anime, "original_source", None) or "").strip().upper()
-    if manga_ch or manga_vol:
+    if not manga_src and orig_src_upper in {"MANGA", "LIGHT_NOVEL", "NOVEL", "WEB_NOVEL", "ONE_SHOT"}:
+        manga_src = (
+            "Light Novel"
+            if orig_src_upper in {"LIGHT_NOVEL", "NOVEL", "WEB_NOVEL"}
+            else ("One-shot" if orig_src_upper == "ONE_SHOT" else "Manga")
+        )
+    if manga_ch or manga_vol or manga_adapted_range:
         continuation_status = "VERIFIED"
     elif orig_src_upper == "ORIGINAL":
         continuation_status = "ORIGINAL"
@@ -1403,21 +1547,14 @@ async def _format_anime_detail_response(
             if len(valid_dates) > 1 and anime.status == "FINISHED" and not end_dt:
                 end_dt = valid_dates[-1]
 
-    aired_str = None
-    if start_dt and end_dt:
-        start_fmt = start_dt.strftime("%b %Y")
-        end_fmt = end_dt.strftime("%b %Y")
-        aired_str = start_fmt if (start_fmt == end_fmt and anime.format == "MOVIE") else f"{start_fmt} – {end_fmt}"
-    elif start_dt:
-        start_fmt = start_dt.strftime("%b %Y")
-        if anime.status == "RELEASING":
-            aired_str = f"{start_fmt} – Present"
-        elif anime.format == "MOVIE":
-            aired_str = start_fmt
-        else:
-            aired_str = f"Since {start_fmt}"
-    elif anime.season and anime.season_year:
-        aired_str = f"{anime.season.capitalize()} {anime.season_year}"
+    aired_str = AnimeService.format_aired_string(
+        start_dt,
+        end_dt,
+        anime.status,
+        anime.format,
+        anime.season,
+        anime.season_year,
+    )
 
     fetched_src = getattr(anime, "_fetched_source", None)
     if bypass_ext_cache:
@@ -1469,6 +1606,8 @@ async def _format_anime_detail_response(
         is_custom=anime.is_custom,
         fetched_at=anime.fetched_at,
         trailer_url=trailer_url,
+        trailer_site=getattr(anime, "trailer_site", None),
+        trailer_thumbnail=getattr(anime, "trailer_thumbnail", None),
         imdb_id=imdb_id,
         imdb_rating=imdb_rating,
         imdb_votes=imdb_votes,
@@ -1615,7 +1754,10 @@ async def compare_anime(
     )
 
 
-@router.get("/resolve")
+@router.get(
+    "/resolve",
+    dependencies=[Depends(rate_limit_dependency("anime_resolve", limit=45, window_seconds=60))],
+)
 async def resolve_anime_target(
     db: Annotated[AsyncSession, Depends(get_db)],
     anilist_id: Optional[int] = Query(None, ge=1),
@@ -1671,6 +1813,7 @@ async def resolve_anime_target(
 @router.get("/by-anilist/{anilist_id}", response_model=AnimeDetailResponse)
 async def get_anime_by_anilist(
     anilist_id: int,
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     force_refresh: bool = Query(False, description="Bypass cache and trigger live re-sync from AniList, IMDb, and Kitsu"),
@@ -1690,13 +1833,15 @@ async def get_anime_by_anilist(
         pass
 
     detail_payload = await _format_anime_detail_response(anime, db, bypass_ext_cache=force_refresh)
-    _set_public_cache_headers(response, f"detail:al:{anilist_id}", content=detail_payload)
+    if cached_304 := check_etag_and_set_cache_headers(response, f"detail:al:{anilist_id}", request=request, content=detail_payload):
+        return cached_304
     return detail_payload
 
 
 @router.get("/{id}", response_model=AnimeDetailResponse)
 async def get_anime_detail(
     id: int,
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     force_refresh: bool = Query(False, description="Bypass cache and trigger live re-sync from AniList, IMDb, and Kitsu"),
@@ -1721,7 +1866,7 @@ async def get_anime_detail(
         pass
 
     fetched_src = getattr(anime, "_fetched_source", None)
-    is_stale = anime.fetched_at is None or (datetime.datetime.utcnow() - anime.fetched_at) >= datetime.timedelta(days=7)
+    is_stale = anime.fetched_at is None or (utc_now() - ensure_utc(anime.fetched_at)) >= datetime.timedelta(days=7)
     if force_refresh:
         response.headers["X-Cache"] = "MISS"
         response.headers["X-Data-Source"] = "upstream_multisource"
@@ -1742,13 +1887,55 @@ async def get_anime_detail(
     if getattr(anime, "_bg_sync_scheduled", False):
         response.headers["X-Bg-Sync"] = "1"
     detail_payload = await _format_anime_detail_response(anime, db, bypass_ext_cache=force_refresh)
-    _set_public_cache_headers(response, f"detail:{id}", content=detail_payload)
+    if cached_304 := check_etag_and_set_cache_headers(response, f"detail:{id}", request=request, content=detail_payload):
+        return cached_304
     return detail_payload
+
+
+@router.get("/{id}/recommendations", response_model=List[AnimeListItem])
+async def get_anime_detail_recommendations(
+    id: int,
+    request: Request,
+    response: Response,
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    current_user: Annotated[Optional[User], Depends(get_current_user_optional)] = None,
+    limit: int = Query(8, ge=1, le=16),
+    filter_18_plus: bool = Query(True),
+):
+    """Get hybrid recommendations based on the current anime and user's watchlist interests."""
+    if current_user is not None:
+        response.headers["Cache-Control"] = "private, no-store"
+        return await AnimeService.get_anime_recommendations(
+            db=db,
+            anime_id=id,
+            current_user=current_user,
+            limit=limit,
+            filter_18_plus=filter_18_plus,
+        )
+
+    cache_key = f"catalog:anime_recs:v2:{id}:{limit}:{filter_18_plus}"
+    data = await cache_service.get_or_set_singleflight(
+        cache_key,
+        ttl_seconds=600,
+        factory=lambda: _dump_list(
+            AnimeService.get_anime_recommendations(
+                db=db,
+                anime_id=id,
+                current_user=None,
+                limit=limit,
+                filter_18_plus=filter_18_plus,
+            )
+        ),
+    )
+    if cached_304 := check_etag_and_set_cache_headers(response, cache_key, request=request, content=data):
+        return cached_304
+    return data
 
 
 @router.get("/{id}/episodes", response_model=List[EpisodeResponse])
 async def get_anime_episodes(
     id: int,
+    request: Request,
     response: Response,
     db: Annotated[AsyncSession, Depends(get_db)],
     page: int = Query(1, ge=1),
@@ -1756,6 +1943,21 @@ async def get_anime_episodes(
     force_refresh: bool = Query(False, description="Force re-fetch of episode metadata from Kitsu and Jikan"),
 ):
     """Get episode list for an anime (includes title, air date, and filler flag)."""
+    if force_refresh and settings.RATE_LIMIT_ENABLED:
+        from app.core.cache import cache_service
+        from app.core.network import extract_client_ip
+
+        allowed, _, retry_after = await cache_service.check_rate_limit(
+            key=f"rl:anime_episodes_refresh:{extract_client_ip(request)}",
+            limit=12,
+            window_seconds=60,
+        )
+        if not allowed:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Rate limit exceeded for episode refresh. Please retry shortly.",
+                headers={"Retry-After": str(retry_after)},
+            )
     anime = await AnimeService.resolve_anime_ref(db=db, anime_id=id)
     if not anime and id > 0:
         anime = await AnimeService.get_anime_by_id(db=db, anime_id=id)
@@ -1773,7 +1975,10 @@ async def get_anime_episodes(
         force_refresh=force_refresh,
     )
     ep_payload = [EpisodeResponse.model_validate(ep) for ep in episodes]
-    _set_public_cache_headers(response, f"episodes:{anime.id}:{page}:{per_page}", content=ep_payload)
+    if cached_304 := check_etag_and_set_cache_headers(
+        response, f"episodes:{anime.id}:{page}:{per_page}", request=request, content=ep_payload
+    ):
+        return cached_304
     return ep_payload
 
 
@@ -1858,7 +2063,7 @@ async def upsert_episode_note(
         note.note_text = data.note_text or ""
         note.rating = data.rating
         note.is_spoiler = data.is_spoiler
-        note.updated_at = datetime.datetime.utcnow()
+        note.updated_at = utc_now()
     else:
         note = EpisodeNote(
             anime_id=id,
@@ -1902,7 +2107,7 @@ async def upsert_episode_rating(
 
     if note:
         note.rating = data.rating
-        note.updated_at = datetime.datetime.utcnow()
+        note.updated_at = utc_now()
     else:
         note = EpisodeNote(
             anime_id=id,
@@ -2034,7 +2239,7 @@ async def get_anime_calendar_ics(
     raw_title = anime.title_english or anime.title_romaji or f"Anime #{anime.id}"
     safe_summary_title = _clean_ics_text(raw_title)
     safe_status = _clean_ics_text(anime.status or "RELEASING")
-    now = datetime.datetime.utcnow()
+    now = utc_now()
     start_time: Optional[datetime.datetime] = None
     next_ep_num: Optional[int] = None
 
@@ -2044,7 +2249,7 @@ async def get_anime_calendar_ics(
             ep_data = json.loads(next_ep_json)
             ts = ep_data.get("airingAt") or ep_data.get("airing_at")
             if isinstance(ts, (int, float)) and ts > 0:
-                start_time = datetime.datetime.utcfromtimestamp(ts)
+                start_time = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
             if isinstance(ep_data.get("episode"), int):
                 next_ep_num = ep_data["episode"]
         except Exception:
@@ -2053,9 +2258,9 @@ async def get_anime_calendar_ics(
     if start_time is None:
         next_airing = getattr(anime, "next_airing_at", None)
         if isinstance(next_airing, datetime.datetime):
-            start_time = next_airing.replace(tzinfo=None)
+            start_time = ensure_utc(next_airing)
         elif isinstance(next_airing, (int, float)) and next_airing > 0:
-            start_time = datetime.datetime.utcfromtimestamp(next_airing)
+            start_time = datetime.datetime.fromtimestamp(next_airing, tz=datetime.timezone.utc)
 
     if start_time is None:
         raise HTTPException(
@@ -2145,7 +2350,7 @@ async def get_seiyuu_constellation(
                 select(Character)
                 .join(VoiceActor)
                 .where(
-                    VoiceActor.name_full.ilike(va.name_full),
+                    func.lower(VoiceActor.name_full) == va_name_clean,
                     Character.anime_id != anime.id,
                 )
                 .options(selectinload(Character.anime))
@@ -2222,7 +2427,9 @@ async def upsert_anime_audio_tracks(
         anime.id,
         [item.model_dump() for item in payload.tracks],
     )
-    await cache_service.delete_prefix(f"anime:detail:{anime.id}")
+    from app.services.admin_service import AdminService
+
+    await AdminService.invalidate_anime_caches(db, anime.id, anime.anilist_id)
     return [AnimeAudioTrackResponse.model_validate(r) for r in rows]
 
 
@@ -2242,7 +2449,9 @@ async def upsert_anime_streaming_links(
         anime.id,
         [item.model_dump() for item in payload.links],
     )
-    await cache_service.delete_prefix(f"anime:detail:{anime.id}")
+    from app.services.admin_service import AdminService
+
+    await AdminService.invalidate_anime_caches(db, anime.id, anime.anilist_id)
     return [StreamingLinkResponse.from_orm_link(r) for r in rows]
 
 
@@ -2276,7 +2485,9 @@ async def update_anime_continuation(
         anime.manga_source_anilist_id = payload.manga_source_anilist_id
     anime.manga_verification_source = payload.manga_verification_source
     await db.commit()
-    await cache_service.delete_prefix(f"anime:detail:{anime.id}")
+    from app.services.admin_service import AdminService
+
+    await AdminService.invalidate_anime_caches(db, anime.id, anime.anilist_id)
     loaded = await AnimeService.get_anime_by_id(db=db, anime_id=anime.id)
     return await _format_anime_detail_response(loaded or anime, db)
 

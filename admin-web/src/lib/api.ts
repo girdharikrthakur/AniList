@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { connectionStatus } from './connectionStatus';
 import { extractErrorMessage } from './errorUtils';
+import { resolveMediaUrlWithOrigin } from './mediaUrl';
 import type {
   AdminAnalyticsOverview,
   AdminAnimePagination,
@@ -18,6 +19,12 @@ import type {
   AdminUserCreatePayload,
   AdminUserItem,
   AdminUserPagination,
+  AdminUpcomingListResponse,
+  AdminWeeklyScheduleResponse,
+  AdminScheduleSlotUpsertPayload,
+  UpcomingSyncStatusResponse,
+  UpcomingSyncTriggerResponse,
+  WeeklyScheduleSlotItem,
   AnimeDetail,
   AnimeAudioTrackItem,
   AnimeAudioTrackUpsertItem,
@@ -42,8 +49,13 @@ import type {
   RetentionPurgeResponse,
   BulkDeleteResponse,
   BulkImportResponse,
+  CommunityModerationPolicy,
   CommunityPostCard,
   CommunityPostPagination,
+  AdminWatchPartyRoomItem,
+  AdminTierListItem,
+  AdminTierListUpdatePayload,
+  AdminCommentModItem,
   EditorialCurationItem,
   EditorialCurationUpdatePayload,
   EpisodeItem,
@@ -87,6 +99,11 @@ import type {
   AdminUserReportItem,
   AdminUserReportPagination,
   AnimeCacheAuditStatus,
+  CatalogIntegrityMode,
+  CatalogIntegrityStatusResponse,
+  CatalogIntegritySummaryResponse,
+  OnlineFetchAnimeRequest,
+  OnlineFetchResultResponse,
   TwoFactorStatus,
   TwoFactorSetupData,
   TwoFactorChallengeState,
@@ -94,6 +111,7 @@ import type {
   TrustedDeviceListResponse,
   ContentOpportunity,
   ContentResearchRecord,
+  CategorizedResearchResponse,
   ResearchFindingItem,
   GeneratedContentItem,
   ContentScheduleItem,
@@ -108,6 +126,7 @@ import type {
   DraftListResponse,
   ScheduleListResponse,
   PerformanceMetricsResponse,
+  RepurposedContentBundle,
   ContentPlatform,
   ContentStatus,
   OpportunityStatus,
@@ -120,35 +139,82 @@ import type {
   ThreatActorItem,
   ThreatActorPagination,
   ThreatIntelOverview,
+  GoblinAdminOverviewResponse,
+  GoblinListEntryItem,
+  GoblinListSectionItem,
+  GoblinListTabItem,
+  GoblinConspiracyCaseItem,
+  GoblinConspiracyStoryItem,
 } from '@/types/admin';
 
-const TOKEN_KEY = 'anitrack_admin_token';
-const REFRESH_TOKEN_KEY = 'anitrack_admin_refresh_token';
-const DEVICE_TOKEN_KEY = 'anitrack_trusted_device_token';
+const LEGACY_STORAGE_KEYS = [
+  'anitrack_admin_token',
+  'anitrack_admin_refresh_token',
+  'anitrack_trusted_device_token',
+] as const;
+export const SESSION_STATE_KEY = 'anitrack_admin_session_state';
+
+let csrfTokenMemory: string | null = null;
+let sessionAuthenticatedMemory = false;
+
+if (typeof window !== 'undefined') {
+  try {
+    for (const k of LEGACY_STORAGE_KEYS) {
+      window.localStorage?.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors in restricted frames
+  }
+}
+
+function readCsrfCookie(): string | null {
+  if (typeof document === 'undefined') return null;
+  const match = document.cookie.match(/(?:^|;\s*)anitrack_csrf_token=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : null;
+}
+
+export function getCsrfToken(): string | null {
+  return csrfTokenMemory || readCsrfCookie();
+}
+
+export function setCsrfToken(token: string | null): void {
+  csrfTokenMemory = token && token.trim() ? token.trim() : null;
+}
+
+export function markSessionState(active: boolean): void {
+  sessionAuthenticatedMemory = active;
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage?.setItem(SESSION_STATE_KEY, active ? 'active' : 'signed_out');
+    } catch {
+      // Ignore quota errors
+    }
+  }
+}
+
+export function isSessionActiveHint(): boolean {
+  if (sessionAuthenticatedMemory) return true;
+  if (typeof window !== 'undefined') {
+    try {
+      return window.localStorage?.getItem(SESSION_STATE_KEY) === 'active';
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
 
 export function getStoredDeviceToken(): string | null {
-  return localStorage.getItem(DEVICE_TOKEN_KEY);
+  return null;
 }
 
-export function setStoredDeviceToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(DEVICE_TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(DEVICE_TOKEN_KEY);
-  }
-}
+export function setStoredDeviceToken(_token: string | null): void {}
 
 export function getStoredRefreshToken(): string | null {
-  return localStorage.getItem(REFRESH_TOKEN_KEY);
+  return null;
 }
 
-export function setStoredRefreshToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(REFRESH_TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(REFRESH_TOKEN_KEY);
-  }
-}
+export function setStoredRefreshToken(_token: string | null): void {}
 
 export function getClientDeviceFingerprint(): string {
   try {
@@ -197,16 +263,10 @@ export const ADMIN_STAFF_ROLES = new Set([
 ]);
 
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  return null;
 }
 
-export function setStoredToken(token: string | null): void {
-  if (token) {
-    localStorage.setItem(TOKEN_KEY, token);
-  } else {
-    localStorage.removeItem(TOKEN_KEY);
-  }
-}
+export function setStoredToken(_token: string | null): void {}
 
 export type UnauthorizedHandler = (message: string) => void;
 let unauthorizedHandler: UnauthorizedHandler | null = null;
@@ -258,41 +318,26 @@ export function getApiOrigin(): string {
 }
 
 export function resolveMediaUrl(url?: string | null): string {
-  if (!url) return '';
-  const trimmed = url.trim();
-  if (!trimmed) return '';
-  const origin = getApiOrigin();
-  if (trimmed.startsWith('/media/') || trimmed.startsWith('media/')) {
-    const cleanPath = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
-    return origin ? `${origin}${cleanPath}` : cleanPath;
-  }
-  if (/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\/media\//i.test(trimmed)) {
-    try {
-      const parsed = new URL(trimmed);
-      return origin ? `${origin}${parsed.pathname}` : parsed.pathname;
-    } catch {
-      return trimmed;
-    }
-  }
-  return trimmed;
+  return resolveMediaUrlWithOrigin(url, getApiOrigin());
 }
 
 export const api = axios.create({
   baseURL: normalizedBaseUrl,
   timeout: 30000,
+  withCredentials: true,
 });
 
 api.interceptors.request.use((config) => {
-  const token = getStoredToken();
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  const deviceToken = getStoredDeviceToken();
-  if (deviceToken) {
-    config.headers['X-Device-Token'] = deviceToken;
-  }
+  config.headers['X-Auth-Transport'] = 'cookie';
   config.headers['X-Client-Platform'] = 'web-admin';
   config.headers['X-App-Version'] = '1.0.0';
+  const method = String(config.method || 'get').toUpperCase();
+  if (method !== 'GET' && method !== 'HEAD' && method !== 'OPTIONS') {
+    const csrf = getCsrfToken();
+    if (csrf) {
+      config.headers['X-CSRF-Token'] = csrf;
+    }
+  }
   if (!config.headers['X-Request-ID']) {
     config.headers['X-Request-ID'] = 'req_' + Math.random().toString(16).slice(2, 12);
   }
@@ -300,33 +345,39 @@ api.interceptors.request.use((config) => {
 });
 
 export async function logoutAdmin(): Promise<void> {
-  const refreshToken = getStoredRefreshToken();
-  if (refreshToken) {
-    try {
-      await axios.post(
-        `${normalizedBaseUrl}/auth/logout`,
-        { refresh_token: refreshToken },
-        {
-          headers: {
-            Authorization: `Bearer ${getStoredToken() || ''}`,
-          },
-        }
-      );
-    } catch {
-      // Ignore network errors during logout
-    }
+  try {
+    const csrf = getCsrfToken();
+    await axios.post(
+      `${normalizedBaseUrl}/auth/logout`,
+      {},
+      {
+        withCredentials: true,
+        timeout: 8000,
+        headers: {
+          'X-Auth-Transport': 'cookie',
+          ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+        },
+      }
+    );
+  } catch {
+    // Ignore network errors during logout
   }
-  setStoredToken(null);
-  setStoredRefreshToken(null);
+  setCsrfToken(null);
+  markSessionState(false);
 }
+
+export type RefreshSessionResult =
+  | { status: 'refreshed'; accessToken: string }
+  | { status: 'rejected'; message: string }
+  | { status: 'transient'; message: string };
 
 let isRefreshing = false;
 let failedQueue: Array<{
   resolve: (token: string) => void;
-  reject: (err: any) => void;
+  reject: (err: unknown) => void;
 }> = [];
 
-const processQueue = (error: any, token: string | null = null) => {
+const processQueue = (error: unknown, token: string | null = null) => {
   failedQueue.forEach((prom) => {
     if (error) {
       prom.reject(error);
@@ -337,46 +388,96 @@ const processQueue = (error: any, token: string | null = null) => {
   failedQueue = [];
 };
 
-let refreshInFlight: Promise<string | null> | null = null;
+let refreshInFlight: Promise<RefreshSessionResult> | null = null;
 
-export async function refreshAdminToken(): Promise<string | null> {
+async function withCrossTabRefreshLock<T>(work: () => Promise<T>): Promise<T> {
+  if (
+    typeof navigator !== 'undefined' &&
+    'locks' in navigator &&
+    typeof navigator.locks?.request === 'function'
+  ) {
+    try {
+      return await navigator.locks.request('anitrack_admin_auth_refresh', work);
+    } catch {
+      return work();
+    }
+  }
+  return work();
+}
+
+export async function refreshAdminSession(): Promise<RefreshSessionResult> {
   if (refreshInFlight) {
     return refreshInFlight;
   }
-  const refreshToken = getStoredRefreshToken();
-  if (!refreshToken) {
-    return null;
-  }
-  refreshInFlight = (async () => {
+
+  refreshInFlight = withCrossTabRefreshLock(async (): Promise<RefreshSessionResult> => {
     try {
+      const csrf = getCsrfToken();
       const response = await axios.post<{
-        access_token: string;
-        refresh_token?: string;
+        access_token?: string | null;
+        refresh_token?: string | null;
         token_type?: string;
-      }>(`${normalizedBaseUrl}/auth/refresh`, {
-        refresh_token: refreshToken,
-      });
-      if (response.data?.access_token) {
-        setStoredToken(response.data.access_token);
-        if (response.data.refresh_token) {
-          setStoredRefreshToken(response.data.refresh_token);
+      }>(
+        `${normalizedBaseUrl}/auth/refresh`,
+        {},
+        {
+          withCredentials: true,
+          timeout: 12000,
+          headers: {
+            'X-Auth-Transport': 'cookie',
+            ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+          },
         }
-        return response.data.access_token;
+      );
+      const headerCsrf = response.headers?.['x-csrf-token'];
+      if (typeof headerCsrf === 'string' && headerCsrf.trim()) {
+        setCsrfToken(headerCsrf);
       }
-      return null;
-    } catch {
-      setStoredToken(null);
-      setStoredRefreshToken(null);
-      return null;
-    } finally {
-      refreshInFlight = null;
+      if (response.status >= 200 && response.status < 300) {
+        markSessionState(true);
+        connectionStatus.setOffline(false);
+        return { status: 'refreshed', accessToken: response.data?.access_token || 'cookie' };
+      }
+      return { status: 'transient', message: 'Unexpected refresh response from server.' };
+    } catch (err) {
+      const statusCode = axios.isAxiosError(err) ? err.response?.status : undefined;
+      if (statusCode === 401 || statusCode === 403) {
+        setCsrfToken(null);
+        markSessionState(false);
+        return {
+          status: 'rejected',
+          message: extractErrorMessage(err, 'Your session has expired. Please sign in again.'),
+        };
+      }
+      if (!statusCode || statusCode === 502 || statusCode === 503 || statusCode === 504) {
+        connectionStatus.setOffline(
+          true,
+          "Can't reach the AniTrack server. Keeping your session active while reconnecting."
+        );
+      }
+      return {
+        status: 'transient',
+        message: extractErrorMessage(err, 'Temporary network/server issue refreshing session.'),
+      };
     }
-  })();
+  }).finally(() => {
+    refreshInFlight = null;
+  });
+
   return refreshInFlight;
+}
+
+export async function refreshAdminToken(): Promise<string | null> {
+  const result = await refreshAdminSession();
+  return result.status === 'refreshed' ? result.accessToken : null;
 }
 
 api.interceptors.response.use(
   (response) => {
+    const headerCsrf = response.headers?.['x-csrf-token'];
+    if (typeof headerCsrf === 'string' && headerCsrf.trim()) {
+      setCsrfToken(headerCsrf);
+    }
     connectionStatus.setOffline(false);
     return response;
   },
@@ -420,6 +521,13 @@ api.interceptors.response.use(
     }
 
     if (error.response.status === 401) {
+      const authScope = String(
+        (error.response.headers as Record<string, unknown> | undefined)?.['x-auth-scope'] || ''
+      ).toLowerCase();
+      if (authScope === 'external_oauth') {
+        return Promise.reject(error);
+      }
+
       const isAuthEndpoint =
         originalRequest?.url?.includes('/auth/login') ||
         originalRequest?.url?.includes('/auth/refresh') ||
@@ -427,43 +535,42 @@ api.interceptors.response.use(
         originalRequest?.url?.includes('/auth/register');
 
       if (!isAuthEndpoint && originalRequest && !originalRequest._retry) {
-        const refreshToken = getStoredRefreshToken();
-        if (refreshToken) {
-          if (isRefreshing) {
-            return new Promise<string>((resolve, reject) => {
-              failedQueue.push({ resolve, reject });
-            })
-              .then((newToken) => {
-                originalRequest.headers.Authorization = `Bearer ${newToken}`;
-                return api(originalRequest);
-              })
-              .catch((err) => Promise.reject(err));
-          }
-
-          originalRequest._retry = true;
-          isRefreshing = true;
-
-          try {
-            const newToken = await refreshAdminToken();
-            if (newToken) {
-              processQueue(null, newToken);
-              originalRequest.headers.Authorization = `Bearer ${newToken}`;
+        if (isRefreshing) {
+          return new Promise<string>((resolve, reject) => {
+            failedQueue.push({ resolve, reject });
+          })
+            .then(() => {
+              originalRequest._retry = true;
               return api(originalRequest);
-            } else {
-              processQueue(new Error('Session refresh failed'), null);
-            }
-          } catch (refreshErr) {
-            processQueue(refreshErr, null);
-          } finally {
-            isRefreshing = false;
-          }
+            })
+            .catch((err) => Promise.reject(err));
+        }
+
+        originalRequest._retry = true;
+        isRefreshing = true;
+
+        let refreshRes: RefreshSessionResult;
+        try {
+          refreshRes = await refreshAdminSession();
+        } finally {
+          isRefreshing = false;
+        }
+
+        if (refreshRes.status === 'refreshed') {
+          processQueue(null, refreshRes.accessToken);
+          return api(originalRequest);
+        }
+
+        processQueue(new Error(refreshRes.message), null);
+        if (refreshRes.status === 'transient') {
+          return Promise.reject(error);
         }
       }
 
-      // If we reach here, either it's an auth endpoint, refresh failed, or no refresh token exists
+      // Reach here only on definitive session rejection (401/403 on refresh, missing refresh token, or retried non-external 401)
       if (!isAuthEndpoint) {
-        setStoredToken(null);
-        setStoredRefreshToken(null);
+        setCsrfToken(null);
+        markSessionState(false);
         if (unauthorizedHandler) {
           unauthorizedHandler('Your session has expired. Please sign in again.');
         }
@@ -491,12 +598,10 @@ export type LoginAdminResult =
     };
 
 export async function loginAdmin(email: string, password: string): Promise<LoginAdminResult> {
-  const trusted_device_token = getStoredDeviceToken();
   const device_fingerprint = getClientDeviceFingerprint();
   const { data } = await api.post('/auth/login', {
     email,
     password,
-    trusted_device_token: trusted_device_token || undefined,
     device_fingerprint,
   });
   if (data.requires_2fa) {
@@ -509,21 +614,13 @@ export async function loginAdmin(email: string, password: string): Promise<Login
       masked_phone: data.masked_phone,
     };
   }
-  if (data.trusted_device_token) {
-    setStoredDeviceToken(data.trusted_device_token);
-  }
-  const token = data.access_token as string;
-  setStoredToken(token);
-  if (data.refresh_token) {
-    setStoredRefreshToken(data.refresh_token as string);
-  }
   const meRes = await api.get<UserProfile>('/auth/me');
   if (!ADMIN_STAFF_ROLES.has(meRes.data.role)) {
-    setStoredToken(null);
-    setStoredRefreshToken(null);
+    await logoutAdmin();
     throw new Error('This account does not have Administrator or Staff privileges.');
   }
-  return { requires_2fa: false, user: meRes.data, token };
+  markSessionState(true);
+  return { requires_2fa: false, user: meRes.data, token: '' };
 }
 
 export async function verifyTwoFactorLogin(
@@ -534,7 +631,7 @@ export async function verifyTwoFactorLogin(
 ): Promise<{ user: UserProfile; token: string }> {
   const device_name = getClientDeviceName();
   const device_fingerprint = getClientDeviceFingerprint();
-  const { data } = await api.post('/auth/2fa/verify', {
+  await api.post('/auth/2fa/verify', {
     mfa_token,
     factor,
     code,
@@ -542,21 +639,13 @@ export async function verifyTwoFactorLogin(
     device_name,
     device_fingerprint,
   });
-  if (data.trusted_device_token) {
-    setStoredDeviceToken(data.trusted_device_token);
-  }
-  const token = data.access_token as string;
-  setStoredToken(token);
-  if (data.refresh_token) {
-    setStoredRefreshToken(data.refresh_token as string);
-  }
   const meRes = await api.get<UserProfile>('/auth/me');
   if (!ADMIN_STAFF_ROLES.has(meRes.data.role)) {
-    setStoredToken(null);
-    setStoredRefreshToken(null);
+    await logoutAdmin();
     throw new Error('This account does not have Administrator or Staff privileges.');
   }
-  return { user: meRes.data, token };
+  markSessionState(true);
+  return { user: meRes.data, token: '' };
 }
 
 export async function sendTwoFactorOTP(
@@ -599,6 +688,62 @@ export async function regenerateRecoveryCodes(): Promise<{ message: string; reco
 
 export async function resetUserTwoFactor(userId: number): Promise<{ message: string; user_id: number }> {
   const { data } = await api.post<{ message: string; user_id: number }>(`/admin/users/${userId}/reset-2fa`);
+  return data;
+}
+
+export async function updateUserProStatus(userId: number, isPro: boolean): Promise<AdminUserItem> {
+  const { data } = await api.patch<AdminUserItem>(`/admin/users/${userId}/pro`, { is_pro: isPro });
+  return data;
+}
+
+export interface AdminActiveSessionItem {
+  id: number;
+  family_id: string | null;
+  device_name: string;
+  device_type: string;
+  ip_address: string | null;
+  last_ip_address: string | null;
+  created_at: string;
+  last_used_at: string | null;
+  expires_at: string;
+  is_current: boolean;
+}
+
+export interface AdminAuthSecurityEventItem {
+  id: number;
+  session_id: number | null;
+  family_id: string | null;
+  event_type: string;
+  severity: 'info' | 'warning' | 'critical';
+  ip_address: string | null;
+  device_name: string | null;
+  user_agent: string | null;
+  metadata: Record<string, unknown> | null;
+  created_at: string;
+}
+
+export interface AdminUserSessionsResponse {
+  user_id: number;
+  role: string;
+  sessions: AdminActiveSessionItem[];
+  total: number;
+  is_staff_capped: boolean;
+  max_concurrent_sessions: number | null;
+  security_events: AdminAuthSecurityEventItem[];
+}
+
+export async function getAdminUserSessions(userId: number): Promise<AdminUserSessionsResponse> {
+  const { data } = await api.get<AdminUserSessionsResponse>(`/admin/users/${userId}/sessions`);
+  return data;
+}
+
+export async function revokeAdminUserSession(userId: number, sessionId: number): Promise<{ revoked_count: number; message: string }> {
+  const { data } = await api.delete<{ revoked_count: number; message: string }>(`/admin/users/${userId}/sessions/${sessionId}`);
+  return data;
+}
+
+export async function revokeAllAdminUserSessions(userId: number): Promise<{ revoked_count: number; message: string }> {
+  const { data } = await api.delete<{ revoked_count: number; message: string }>(`/admin/users/${userId}/sessions`);
   return data;
 }
 
@@ -789,14 +934,37 @@ export const adminApi = {
       params: { limit },
     })).data,
 
-  startCatalogReverify: async (payload: { mode?: string; max_rpm?: number; target_ids?: number[] } = {}) =>
-    (await api.post<{ status: string; progress: any }>('/admin/catalog/reverify/start', payload)).data,
+  startCatalogReverify: async (payload: { mode?: string; max_rpm?: number; target_ids?: number[]; limit?: number } = {}) =>
+    (await api.post<{ status: string; progress: CatalogIntegrityStatusResponse }>('/admin/catalog/reverify/start', payload)).data,
 
   getCatalogReverifyStatus: async () =>
-    (await api.get<any>('/admin/catalog/reverify/status')).data,
+    (await api.get<CatalogIntegrityStatusResponse>('/admin/catalog/reverify/status')).data,
 
   stopCatalogReverify: async () =>
-    (await api.post<{ status: string; progress: any }>('/admin/catalog/reverify/stop')).data,
+    (await api.post<{ status: string; progress: CatalogIntegrityStatusResponse }>('/admin/catalog/reverify/stop')).data,
+
+  getCatalogIntegritySummary: async () =>
+    (await api.get<CatalogIntegritySummaryResponse>('/admin/catalog/integrity/summary')).data,
+
+  auditSingleAnimeIntegrity: async (animeId: number) =>
+    (await api.get<AnimeCacheAuditStatus>(`/admin/catalog/integrity/anime/${animeId}`)).data,
+
+  startCatalogIntegritySweep: async (payload: {
+    mode?: CatalogIntegrityMode;
+    max_rpm?: number;
+    target_ids?: number[];
+    limit?: number;
+  } = {}) =>
+    (await api.post<{ status: string; progress: CatalogIntegrityStatusResponse }>('/admin/catalog/integrity/start', payload)).data,
+
+  getCatalogIntegrityStatus: async () =>
+    (await api.get<CatalogIntegrityStatusResponse>('/admin/catalog/integrity/status')).data,
+
+  stopCatalogIntegritySweep: async () =>
+    (await api.post<{ status: string; progress: CatalogIntegrityStatusResponse }>('/admin/catalog/integrity/stop')).data,
+
+  fetchAnimeFromOnlineSources: async (animeId: number, payload: OnlineFetchAnimeRequest = {}) =>
+    (await api.post<OnlineFetchResultResponse>(`/admin/catalog/fetch/${animeId}`, payload)).data,
 
   getAnimeCacheStatus: async (animeId: number) =>
     (await api.get<AnimeCacheAuditStatus>(`/admin/anime/${animeId}/cache-status`)).data,
@@ -1063,14 +1231,51 @@ export const adminApi = {
       payload
     )).data,
 
-  triggerSync: async (job: 'all' | 'trending' | 'airing' | 'metadata') =>
+  triggerSync: async (job: 'all' | 'trending' | 'airing' | 'metadata' | 'upcoming_schedule') =>
     (await api.post<{ message: string; status: string }>('/admin/sync/trigger', { job })).data,
+
+  listUpcomingAnime: async (params: {
+    q?: string;
+    readiness?: string;
+    format?: string;
+    season?: string;
+    season_year?: number;
+    sort_by?: string;
+    page?: number;
+    per_page?: number;
+  }) =>
+    (await api.get<AdminUpcomingListResponse>('/admin/upcoming', { params })).data,
+
+  getWeeklySchedule: async (params: {
+    tz_offset_min?: number;
+    q?: string;
+    format?: string;
+    dubbed_only?: boolean;
+    source_filter?: string;
+  }) =>
+    (await api.get<AdminWeeklyScheduleResponse>('/admin/upcoming/weekly-schedule', { params })).data,
+
+  upsertScheduleSlot: async (animeId: number, payload: AdminScheduleSlotUpsertPayload) =>
+    (await api.put<WeeklyScheduleSlotItem>(`/admin/upcoming/weekly-schedule/${animeId}`, payload)).data,
+
+  deleteScheduleSlot: async (slotId: number) => {
+    await api.delete(`/admin/upcoming/weekly-schedule/slots/${slotId}`);
+  },
+
+  triggerUpcomingSync: async (force = false) =>
+    (await api.post<UpcomingSyncTriggerResponse>('/admin/upcoming/sync', { force })).data,
+
+  getUpcomingSyncStatus: async (limit = 10) =>
+    (await api.get<UpcomingSyncStatusResponse>('/admin/upcoming/sync-status', { params: { limit } })).data,
 
   listSettings: async () =>
     (await api.get<SystemSettingItem[]>('/admin/settings')).data,
 
   updateSetting: async (key: string, value: unknown) =>
     (await api.patch<SystemSettingItem>(`/admin/settings/${key}`, { value })).data,
+
+  bulkUpdateSettings: async (settings: Record<string, unknown>) =>
+    (await api.post<SystemSettingItem[]>('/admin/settings/bulk', { settings })).data,
 
   getStorageConfig: async () =>
     (await api.get<StorageConfig>('/admin/storage/config')).data,
@@ -1188,7 +1393,9 @@ export const adminApi = {
     (await api.get<BackupIntegrityResponse>('/admin/backups/integrity')).data,
 
   downloadNamedBackup: async (filename: string) => {
-    const res = await api.get(`/admin/backups/${filename}/download`, { responseType: 'blob' });
+    const res = await api.get(`/admin/backups/${encodeURIComponent(filename)}/download`, {
+      responseType: 'blob',
+    });
     const url = window.URL.createObjectURL(new Blob([res.data]));
     const a = document.createElement('a');
     a.href = url;
@@ -1223,6 +1430,55 @@ export const adminApi = {
 
   bulkDeleteCommunityPosts: async (ids: number[]) =>
     (await api.post<BulkDeleteResponse>('/admin/community/posts/bulk-delete', { ids })).data,
+
+  getModerationPolicy: async () =>
+    (await api.get<CommunityModerationPolicy>('/admin/community/moderation-policy')).data,
+
+  updateModerationPolicy: async (payload: CommunityModerationPolicy) =>
+    (await api.put<CommunityModerationPolicy>('/admin/community/moderation-policy', payload)).data,
+
+  listAdminWatchPartyRooms: async (includeClosed = false): Promise<AdminWatchPartyRoomItem[]> =>
+    (
+      await api.get<AdminWatchPartyRoomItem[]>('/admin/community/watch-party/rooms', {
+        params: { include_closed: includeClosed },
+      })
+    ).data,
+
+  kickAdminWatchPartyUser: async (roomId: string, username: string, ban = true): Promise<void> => {
+    await api.post(`/admin/community/watch-party/rooms/${roomId}/kick`, { username, ban });
+  },
+
+  closeAdminWatchPartyRoom: async (roomId: string): Promise<void> => {
+    await api.delete(`/admin/community/watch-party/rooms/${roomId}`);
+  },
+
+  listAdminTierLists: async (params?: { q?: string; include_hidden?: boolean }): Promise<AdminTierListItem[]> =>
+    (
+      await api.get<AdminTierListItem[]>('/admin/community/tier-lists', {
+        params: { q: params?.q || undefined, include_hidden: params?.include_hidden ?? true },
+      })
+    ).data,
+
+  moderateAdminTierList: async (
+    tierListId: string,
+    payload: AdminTierListUpdatePayload
+  ): Promise<AdminTierListItem> =>
+    (await api.patch<AdminTierListItem>(`/admin/community/tier-lists/${tierListId}`, payload)).data,
+
+  deleteAdminTierList: async (tierListId: string): Promise<void> => {
+    await api.delete(`/admin/community/tier-lists/${tierListId}`);
+  },
+
+  listAdminComments: async (q?: string): Promise<AdminCommentModItem[]> =>
+    (
+      await api.get<AdminCommentModItem[]>('/admin/community/comments', {
+        params: { q: q || undefined },
+      })
+    ).data,
+
+  deleteAdminComment: async (commentId: number): Promise<void> => {
+    await api.delete(`/admin/community/comments/${commentId}`);
+  },
 
   uploadPostImage: async (file: File) => {
     const fd = new FormData();
@@ -1308,8 +1564,13 @@ export const contentStudioApi = {
     sort?: string;
     limit?: number;
   }): Promise<ContentOpportunity[]> => {
+    const queryParams: Record<string, unknown> = {
+      limit: params?.limit ?? 100,
+    };
+    if (params?.status) queryParams.status = params.status;
+    if (params?.sort) queryParams.order_by = params.sort;
     const res = await api.get<OpportunityListResponse | ContentOpportunity[]>('/content-studio/opportunities', {
-      params,
+      params: queryParams,
     });
     if (Array.isArray(res.data)) return res.data;
     if (res.data && 'items' in res.data) return res.data.items;
@@ -1342,8 +1603,8 @@ export const contentStudioApi = {
     query: string;
     source_names?: string[];
     opportunity_id?: number;
-  }): Promise<ContentResearchRecord[]> => {
-    const res = await api.post<ResearchListResponse | ContentResearchRecord[] | Record<string, unknown>>(
+  }): Promise<CategorizedResearchResponse | ContentResearchRecord[]> => {
+    const res = await api.post<CategorizedResearchResponse | ResearchListResponse | ContentResearchRecord[]>(
       '/content-studio/research',
       payload
     );
@@ -1351,12 +1612,16 @@ export const contentStudioApi = {
     if (res.data && typeof res.data === 'object' && 'items' in res.data && Array.isArray((res.data as ResearchListResponse).items)) {
       return (res.data as ResearchListResponse).items;
     }
-    return [];
+    return res.data as CategorizedResearchResponse;
+  },
+
+  deleteResearchRecord: async (id: number): Promise<void> => {
+    await api.delete(`/content-studio/research/${id}`);
   },
 
   listResearchRecords: async (opportunityId?: number): Promise<ContentResearchRecord[]> => {
     const res = await api.get<ResearchListResponse | ContentResearchRecord[]>('/content-studio/research', {
-      params: opportunityId ? { opportunity_id: opportunityId } : undefined,
+      params: { limit: 200, ...(opportunityId ? { opportunity_id: opportunityId } : {}) },
     });
     if (Array.isArray(res.data)) return res.data;
     if (res.data && 'items' in res.data) return res.data.items;
@@ -1384,6 +1649,7 @@ export const contentStudioApi = {
     audience?: string;
     tone?: string;
     include_spoilers?: boolean;
+    duration_seconds?: number;
     research_context?: string;
   }): Promise<GeneratedContentItem> => {
     const res = await api.post<GeneratedContentItem>('/content-studio/generate', payload);
@@ -1392,11 +1658,17 @@ export const contentStudioApi = {
 
   repurposeContent: async (
     contentId: number,
-    targetPlatforms: ContentPlatform[]
-  ): Promise<GeneratedContentItem[]> => {
-    const res = await api.post<GeneratedContentItem[]>(
+    targetPlatforms: ContentPlatform[],
+    options?: { tone?: string; include_spoilers?: boolean }
+  ): Promise<RepurposedContentBundle> => {
+    const res = await api.post<RepurposedContentBundle>(
       `/content-studio/content/${contentId}/repurpose`,
-      { target_platforms: targetPlatforms }
+      {
+        target_platforms: targetPlatforms,
+        save_drafts: true,
+        ...(options?.tone ? { tone: options.tone } : {}),
+        ...(options?.include_spoilers !== undefined ? { include_spoilers: options.include_spoilers } : {}),
+      }
     );
     return res.data;
   },
@@ -1405,11 +1677,18 @@ export const contentStudioApi = {
     status?: string;
     platform?: string;
     q?: string;
-    page?: number;
-    per_page?: number;
+    limit?: number;
+    offset?: number;
   }): Promise<GeneratedContentItem[]> => {
+    const queryParams: Record<string, unknown> = {
+      limit: params?.limit ?? 100,
+    };
+    if (params?.status) queryParams.status = params.status;
+    if (params?.platform) queryParams.platform = params.platform;
+    if (params?.q) queryParams.search = params.q;
+    if (params?.offset !== undefined) queryParams.offset = params.offset;
     const res = await api.get<DraftListResponse | GeneratedContentItem[]>('/content-studio/drafts', {
-      params,
+      params: queryParams,
     });
     if (Array.isArray(res.data)) return res.data;
     if (res.data && 'items' in res.data) return res.data.items;
@@ -1443,13 +1722,21 @@ export const contentStudioApi = {
     return res.data;
   },
 
+  branchDraftVersion: async (
+    id: number,
+    payload?: Partial<GeneratedContentItem>
+  ): Promise<GeneratedContentItem> => {
+    const res = await api.post<GeneratedContentItem>(`/content-studio/drafts/${id}/version`, payload);
+    return res.data;
+  },
+
   listSchedule: async (params?: {
-    month?: string;
-    start_date?: string;
-    end_date?: string;
+    from_date?: string;
+    to_date?: string;
+    limit?: number;
   }): Promise<ContentScheduleItem[]> => {
     const res = await api.get<ScheduleListResponse | ContentScheduleItem[]>('/content-studio/schedule', {
-      params,
+      params: { limit: 200, ...(params || {}) },
     });
     if (Array.isArray(res.data)) return res.data;
     if (res.data && 'items' in res.data) return res.data.items;
@@ -1482,7 +1769,7 @@ export const contentStudioApi = {
     days?: number;
     platform?: string;
   }): Promise<PerformanceMetricsResponse> => {
-    const queryParams: Record<string, unknown> = {};
+    const queryParams: Record<string, unknown> = { limit: 200 };
     if (params?.platform) queryParams.platform = params.platform;
     if (params?.days && params.days > 0) {
       queryParams.from_date = new Date(Date.now() - params.days * 86_400_000).toISOString();
@@ -1495,21 +1782,30 @@ export const contentStudioApi = {
       return res.data;
     }
     const items = Array.isArray(res.data) ? res.data : [];
-    const totalViews = items.reduce((acc, m) => acc + (m.views || 0), 0);
+    const latestByItem = new Map<string, ContentPerformanceMetric>();
+    for (const m of items) {
+      const key = `${m.content_id}:${m.platform}`;
+      const prev = latestByItem.get(key);
+      if (!prev || m.id > prev.id) {
+        latestByItem.set(key, m);
+      }
+    }
+    const uniqueLatest = Array.from(latestByItem.values());
+    const totalViews = uniqueLatest.reduce((acc, m) => acc + (m.views || 0), 0);
     const avgRetention =
-      items.length > 0
-        ? Number((items.reduce((acc, m) => acc + (m.retention_rate || 0), 0) / items.length).toFixed(1))
+      uniqueLatest.length > 0
+        ? Number((uniqueLatest.reduce((acc, m) => acc + (m.retention_rate || 0), 0) / uniqueLatest.length).toFixed(1))
         : 0;
     const avgCtr =
-      items.length > 0
-        ? Number((items.reduce((acc, m) => acc + (m.ctr || 0), 0) / items.length).toFixed(1))
+      uniqueLatest.length > 0
+        ? Number((uniqueLatest.reduce((acc, m) => acc + (m.ctr || 0), 0) / uniqueLatest.length).toFixed(1))
         : 0;
     const avgEngagement =
-      items.length > 0
-        ? Number((items.reduce((acc, m) => acc + (m.engagement_rate || 0), 0) / items.length).toFixed(1))
+      uniqueLatest.length > 0
+        ? Number((uniqueLatest.reduce((acc, m) => acc + (m.engagement_rate || 0), 0) / uniqueLatest.length).toFixed(1))
         : 0;
     const platformBreakdown: Record<string, { views: number; engagement_rate: number; count: number }> = {};
-    for (const m of items) {
+    for (const m of uniqueLatest) {
       const p = m.platform || 'unknown';
       const cur = platformBreakdown[p] || { views: 0, engagement_rate: 0, count: 0 };
       const nextCount = cur.count + 1;
@@ -1541,6 +1837,10 @@ export const contentStudioApi = {
     return res.data;
   },
 
+  deletePerformanceMetric: async (id: number): Promise<void> => {
+    await api.delete(`/content-studio/performance/${id}`);
+  },
+
   getSettings: async (): Promise<ContentStudioSettings> => {
     const res = await api.get<ContentStudioSettings>('/content-studio/settings');
     return res.data;
@@ -1560,5 +1860,161 @@ export const contentStudioApi = {
     );
     return res.data;
   },
+};
+
+export interface GifProviderConfig {
+  provider: 'klipy' | 'giphy';
+  has_klipy_key: boolean;
+  klipy_key_masked: string | null;
+  klipy_source: 'admin' | 'env' | 'none';
+  has_giphy_key: boolean;
+  giphy_key_masked: string | null;
+  giphy_source: 'admin' | 'env' | 'none';
+  active_ready: boolean;
+  updated_at: string | null;
+  updated_by: string | null;
+}
+
+export interface GifProviderUpdatePayload {
+  provider?: 'klipy' | 'giphy';
+  klipy_api_key?: string;
+  giphy_api_key?: string;
+  clear_klipy_key?: boolean;
+  clear_giphy_key?: boolean;
+}
+
+export interface GifProviderTestResponse {
+  ok: boolean;
+  provider: 'klipy' | 'giphy';
+  sample_count: number;
+  message: string;
+}
+
+export const gifProviderApi = {
+  get: async (): Promise<GifProviderConfig> =>
+    (await api.get<GifProviderConfig>('/admin/settings/gif-provider')).data,
+
+  update: async (payload: GifProviderUpdatePayload): Promise<GifProviderConfig> =>
+    (await api.patch<GifProviderConfig>('/admin/settings/gif-provider', payload)).data,
+
+  test: async (payload: {
+    provider?: 'klipy' | 'giphy';
+    api_key?: string;
+  }): Promise<GifProviderTestResponse> =>
+    (await api.post<GifProviderTestResponse>('/admin/settings/gif-provider/test', payload)).data,
+};
+
+export const goblinApi = {
+  getOverview: async (): Promise<GoblinAdminOverviewResponse> =>
+    (await api.get<GoblinAdminOverviewResponse>('/admin/goblin/overview')).data,
+
+  createListEntry: async (payload: {
+    section_id?: number | null;
+    anime_id: number;
+    week_label: string;
+    category: string;
+    is_hero: boolean;
+    priority: number;
+    goblin_verdict: string;
+    chaos_score: number;
+    binge_minutes_estimate?: number | null;
+    custom_badge?: string | null;
+    is_active: boolean;
+  }): Promise<GoblinListEntryItem> =>
+    (await api.post<GoblinListEntryItem>('/admin/goblin/list', payload)).data,
+
+  updateListEntry: async (
+    id: number,
+    payload: Partial<GoblinListEntryItem>
+  ): Promise<GoblinListEntryItem> =>
+    (await api.patch<GoblinListEntryItem>(`/admin/goblin/list/${id}`, payload)).data,
+
+  deleteListEntry: async (id: number): Promise<void> => {
+    await api.delete(`/admin/goblin/list/${id}`);
+  },
+
+  reorderEntries: async (ids: number[]): Promise<void> => {
+    await api.post('/admin/goblin/list/entries/reorder', { ids });
+  },
+
+  autoCurateList: async (payload: { section_id?: number | null; week_label?: string; limit?: number }): Promise<GoblinListEntryItem[]> =>
+    (await api.post<GoblinListEntryItem[]>('/admin/goblin/list/auto-curate', payload)).data,
+
+  createTab: async (payload: {
+    slug: string;
+    title: string;
+    icon_key?: string;
+    sort_order?: number;
+    is_active?: boolean;
+    hero_enabled?: boolean;
+    hero_badge?: string | null;
+    hero_title?: string | null;
+    hero_subtitle?: string | null;
+    hero_anime_id?: number | null;
+    hero_banner_url?: string | null;
+    hero_cta_label?: string | null;
+  }): Promise<GoblinListTabItem> =>
+    (await api.post<GoblinListTabItem>('/admin/goblin/list/tabs', payload)).data,
+
+  updateTab: async (
+    id: number,
+    payload: Partial<GoblinListTabItem>
+  ): Promise<GoblinListTabItem> =>
+    (await api.patch<GoblinListTabItem>(`/admin/goblin/list/tabs/${id}`, payload)).data,
+
+  deleteTab: async (id: number): Promise<void> => {
+    await api.delete(`/admin/goblin/list/tabs/${id}`);
+  },
+
+  reorderTabs: async (ids: number[]): Promise<void> => {
+    await api.post('/admin/goblin/list/tabs/reorder', { ids });
+  },
+
+  createSection: async (payload: {
+    tab_id: number;
+    title: string;
+    subtitle?: string | null;
+    layout_style?: string;
+    sort_order?: number;
+    is_active?: boolean;
+  }): Promise<GoblinListSectionItem> =>
+    (await api.post<GoblinListSectionItem>('/admin/goblin/list/sections', payload)).data,
+
+  updateSection: async (
+    id: number,
+    payload: Partial<GoblinListSectionItem>
+  ): Promise<GoblinListSectionItem> =>
+    (await api.patch<GoblinListSectionItem>(`/admin/goblin/list/sections/${id}`, payload)).data,
+
+  deleteSection: async (id: number): Promise<void> => {
+    await api.delete(`/admin/goblin/list/sections/${id}`);
+  },
+
+  reorderSections: async (ids: number[]): Promise<void> => {
+    await api.post('/admin/goblin/list/sections/reorder', { ids });
+  },
+
+  createCase: async (payload: Record<string, unknown>): Promise<GoblinConspiracyCaseItem> =>
+    (await api.post<GoblinConspiracyCaseItem>('/admin/goblin/conspiracy/cases', payload)).data,
+
+  updateCase: async (id: number, payload: Record<string, unknown>): Promise<GoblinConspiracyCaseItem> =>
+    (await api.patch<GoblinConspiracyCaseItem>(`/admin/goblin/conspiracy/cases/${id}`, payload)).data,
+
+  deleteCase: async (id: number): Promise<void> => {
+    await api.delete(`/admin/goblin/conspiracy/cases/${id}`);
+  },
+
+  createStory: async (payload: Record<string, unknown>): Promise<GoblinConspiracyStoryItem> =>
+    (await api.post<GoblinConspiracyStoryItem>('/admin/goblin/conspiracy/stories', payload)).data,
+
+  updateStory: async (id: number, payload: Record<string, unknown>): Promise<GoblinConspiracyStoryItem> =>
+    (await api.patch<GoblinConspiracyStoryItem>(`/admin/goblin/conspiracy/stories/${id}`, payload)).data,
+
+  deleteStory: async (id: number): Promise<void> => {
+    await api.delete(`/admin/goblin/conspiracy/stories/${id}`);
+  },
+
+  seedDefaults: async (): Promise<{ cases_added: number; stories_added: number }> =>
+    (await api.post<{ cases_added: number; stories_added: number }>('/admin/goblin/conspiracy/seed-defaults')).data,
 };
 

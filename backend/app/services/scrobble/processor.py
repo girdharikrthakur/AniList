@@ -1,10 +1,11 @@
-from datetime import datetime
 import json
 from typing import List, Optional, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.time_utils import utc_now
 
 from app.models.anime import Anime
 from app.models.scrobble import ScrobbleEvent, ScrobbleProviderMapping
@@ -499,7 +500,7 @@ class ScrobbleProcessorService:
                         entry.status = event.previous_watchlist_status
                         if entry.status != "COMPLETED":
                             entry.completed_at = None
-                    entry.updated_at = datetime.utcnow()
+                    entry.updated_at = utc_now()
 
         event.status = "REVERTED"
         event.reason = "Reverted by user"
@@ -620,7 +621,7 @@ class ScrobbleProcessorService:
             existing.episode_offset = episode_offset
             existing.confidence = 1.0
             existing.verified_by_user = True
-            existing.updated_at = datetime.utcnow()
+            existing.updated_at = utc_now()
         else:
             db.add(
                 ScrobbleProviderMapping(

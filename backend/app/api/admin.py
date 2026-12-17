@@ -3,22 +3,31 @@ from datetime import datetime
 import json
 import logging
 import os
+from pathlib import Path
 import sqlite3
 import tempfile
 from typing import Annotated, Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from fastapi.responses import FileResponse
 from starlette.background import BackgroundTask
-from sqlalchemy import func, select
+from sqlalchemy import desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.permissions import PERMISSION_CATALOG, ROLE_DEFAULT_PERMISSIONS
 from app.config import BACKEND_DIR, settings
 from app.core.network import extract_client_ip
 from app.core.logging_config import get_recent_logs, get_log_stats, get_log_file_path
+from app.core.time_utils import format_utc_iso, utc_now
 from app.db.database import get_db, get_read_db
+from app.db.query_utils import escape_like
 from app.dependencies import require_admin, require_permission, require_roles
+from app.models.admin import AdminAuditLog
 from app.models.anime import Anime
+from app.models.community import (
+    CommunityTierList,
+    WatchPartyMessage,
+    WatchPartyRoom,
+)
 from app.models.report import UserReport
 from app.models.user import User
 from app.schemas.anime import GenreCountItem
@@ -38,6 +47,8 @@ from app.schemas.notifications import (
 from app.schemas.community import (
     AdminTournamentItem,
     AdminTournamentUpsertRequest,
+    CommunityModerationPolicyResponse,
+    CommunityModerationPolicyUpdate,
 )
 from app.schemas.admin import (
     AdminAnalyticsOverview,
@@ -59,6 +70,7 @@ from app.schemas.admin import (
     AdminUserItem,
     AdminUserPagination,
     AdminUserPermissionsUpdate,
+    AdminUserProUpdateRequest,
     AdminUserRoleUpdate,
     AdminUserStatusUpdate,
     AnimeImportRequest,
@@ -76,8 +88,11 @@ from app.schemas.admin import (
     ServerLogsResponse,
     SyncLogResponse,
     BulkSystemSettingUpdate,
+    CatalogIntegritySummaryResponse,
     CatalogReverifyStartRequest,
     CatalogReverifyStatusResponse,
+    OnlineFetchAnimeRequest,
+    OnlineFetchResultResponse,
     SystemSettingItem,
     SystemSettingUpdate,
     StorageBatchCacheRequest,
@@ -120,6 +135,13 @@ from app.schemas.admin import (
     ThreatActorPagination,
     ThreatIntelOverview,
     AutoQuarantineRulesPayload,
+    AdminUpcomingListResponse,
+    AdminWeeklyScheduleResponse,
+    AdminScheduleSlotUpsert,
+    WeeklyScheduleSlotItem,
+    UpcomingSyncTriggerRequest,
+    UpcomingSyncTriggerResponse,
+    UpcomingSyncStatusResponse,
 )
 from app.schemas.anime import (
     AnimeAudioTrackResponse,
@@ -129,6 +151,7 @@ from app.schemas.anime import (
     AnimeRelationItem,
     CanonBreakdownSummary,
     EpisodeResponse,
+    NextAiringEpisodeItem,
     StreamingLinkResponse,
     ThemeSongsItem,
 )
@@ -138,13 +161,25 @@ from app.schemas.analytics import (
     UserBehaviorInsightsResponse,
     UserTimelineResponse,
 )
-from app.schemas.community import PostDetailResponse, PostReviewRequest
-from app.services import community_service
+from app.schemas.community import (
+    AdminCommentModItem,
+    AdminTierListModUpdate,
+    CommunityTierListResponse,
+    PostDetailResponse,
+    PostReviewRequest,
+    WatchPartyKickRequest,
+    WatchPartyRoomResponse,
+)
+from app.services import community_service, community_v2_service
+from app.services.watch_party_ws_manager import watch_party_ws_manager
 from app.services.admin_service import AdminService
 from app.services.analytics_service import AnalyticsService
 from app.services.anime_service import AnimeService
 from app.services.security_monitor_service import SecurityMonitorService
-from app.services.sync.catalog_reverify_service import catalog_reverify_service
+from app.services.sync.catalog_integrity_service import catalog_integrity_service
+from app.services.sync.online_fetch_service import FetchScope, anime_online_fetch_service
+from app.services.sync.request_manager import RequestPriority
+from app.services.upcoming_schedule_service import UpcomingScheduleService
 
 router = APIRouter(prefix="/admin", tags=["Admin"])
 
@@ -203,11 +238,54 @@ def _to_anime_detail_response(anime: Anime) -> AnimeDetailResponse:
         clean = " ".join(clean.split())
         clean_short_desc = clean[:160].rsplit(" ", 1)[0] + "..." if len(clean) > 160 else clean
 
-    trailer_url = None
-    for link in getattr(anime, "streaming_links", []):
-        if "youtube.com" in link.url.lower() or "youtu.be" in link.url.lower():
-            trailer_url = link.url
-            break
+    trailer_url = getattr(anime, "trailer_url", None)
+    if not trailer_url:
+        for link in getattr(anime, "streaming_links", []):
+            if "youtube.com" in link.url.lower() or "youtu.be" in link.url.lower():
+                trailer_url = link.url
+                break
+
+    synonyms: List[str] = []
+    if getattr(anime, "synonyms_json", None):
+        try:
+            parsed_syns = json.loads(anime.synonyms_json)
+            if isinstance(parsed_syns, list):
+                synonyms = parsed_syns
+        except Exception:
+            synonyms = []
+
+    staff_list: List[Dict[str, Any]] = []
+    if getattr(anime, "staff_json", None):
+        try:
+            parsed_staff = json.loads(anime.staff_json)
+            if isinstance(parsed_staff, list):
+                staff_list = parsed_staff
+        except Exception:
+            staff_list = []
+
+    next_airing_item: Optional[NextAiringEpisodeItem] = None
+    if getattr(anime, "next_airing_episode_json", None):
+        try:
+            raw_next = json.loads(anime.next_airing_episode_json)
+            if isinstance(raw_next, dict) and raw_next.get("episode") and raw_next.get("airingAt"):
+                airing_at_ts = int(raw_next["airingAt"])
+                now_ts = int(utc_now().timestamp())
+                next_airing_item = NextAiringEpisodeItem(
+                    episode=int(raw_next["episode"]),
+                    airing_at=airing_at_ts,
+                    time_until_airing=max(0, airing_at_ts - now_ts),
+                )
+        except Exception:
+            next_airing_item = None
+
+    aired_str = AnimeService.format_aired_string(
+        anime.start_date,
+        anime.end_date,
+        anime.status,
+        anime.format,
+        anime.season,
+        anime.season_year,
+    )
 
     from app.services.audio_streaming_service import AudioStreamingService
 
@@ -272,11 +350,23 @@ def _to_anime_detail_response(anime: Anime) -> AnimeDetailResponse:
         status=anime.status,
         format=anime.format,
         episodes=anime.episodes,
+        available_episodes=AnimeService._compute_available_episodes(
+            anime,
+            next_airing_override=(
+                {
+                    "episode": next_airing_item.episode,
+                    "airingAt": next_airing_item.airing_at,
+                }
+                if next_airing_item is not None
+                else None
+            ),
+        ),
         duration=anime.duration,
         season=anime.season,
         season_year=anime.season_year,
         start_date=anime.start_date,
         end_date=anime.end_date,
+        aired_string=aired_str,
         avg_score=anime.avg_score,
         popularity=anime.popularity,
         trending=anime.trending,
@@ -284,9 +374,20 @@ def _to_anime_detail_response(anime: Anime) -> AnimeDetailResponse:
         is_custom=anime.is_custom,
         fetched_at=anime.fetched_at,
         trailer_url=trailer_url,
+        trailer_site=getattr(anime, "trailer_site", None),
+        trailer_thumbnail=getattr(anime, "trailer_thumbnail", None),
         imdb_id=anime.imdb_id,
         imdb_rating=anime.imdb_rating,
         imdb_votes=anime.imdb_votes,
+        age_rating=getattr(anime, "age_rating", None),
+        age_rating_guide=getattr(anime, "age_rating_guide", None),
+        country_of_origin=getattr(anime, "country_of_origin", None),
+        original_source=getattr(anime, "original_source", None),
+        synonyms=synonyms,
+        staff=staff_list,
+        broadcast_day=getattr(anime, "broadcast_day", None),
+        broadcast_time=getattr(anime, "broadcast_time", None),
+        next_airing_episode=next_airing_item,
         manga_source_type=anime.manga_source_type,
         manga_start_chapter=manga_ch,
         manga_start_volume=manga_vol,
@@ -512,11 +613,12 @@ async def start_catalog_reverify(
     data: CatalogReverifyStartRequest,
     current_user: Annotated[User, Depends(require_permission("sync:trigger"))],
 ):
-    """Start autonomous background catalog re-verification, storage integrity check and banner harvesting."""
-    return await catalog_reverify_service.start(
+    """Start autonomous background catalog re-verification, storage integrity check and healing."""
+    return await catalog_integrity_service.start(
         mode=data.mode,
         max_rpm=data.max_rpm,
         target_ids=data.target_ids,
+        limit=data.limit,
     )
 
 
@@ -525,7 +627,7 @@ async def get_catalog_reverify_status(
     _: Annotated[User, Depends(require_admin)],
 ):
     """Retrieve real-time telemetry and progress of the catalog re-verification crawler."""
-    return CatalogReverifyStatusResponse.model_validate(catalog_reverify_service.get_status())
+    return CatalogReverifyStatusResponse.model_validate(catalog_integrity_service.get_status())
 
 
 @router.post("/catalog/reverify/stop", response_model=Dict[str, Any])
@@ -533,7 +635,92 @@ async def stop_catalog_reverify(
     _: Annotated[User, Depends(require_permission("sync:trigger"))],
 ):
     """Signal the active catalog re-verification crawler to halt safely."""
-    return await catalog_reverify_service.stop()
+    return await catalog_integrity_service.stop()
+
+
+@router.get("/catalog/integrity/summary", response_model=CatalogIntegritySummaryResponse)
+async def get_catalog_integrity_summary(
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+):
+    """Return catalog-wide DB and storage verification summary plus live upstream rate-limit telemetry."""
+    return await catalog_integrity_service.get_catalog_summary(db)
+
+
+@router.get("/catalog/integrity/anime/{anime_id}", response_model=AnimeCacheAuditStatus)
+async def audit_single_anime_integrity(
+    anime_id: int,
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Run live 2-layer DB completeness and physical storage verification for one anime."""
+    return await catalog_integrity_service.audit_anime(db, anime_id, verify_storage=True, persist=True)
+
+
+@router.post("/catalog/integrity/start", response_model=Dict[str, Any])
+async def start_catalog_integrity_sweep(
+    request: Request,
+    data: CatalogReverifyStartRequest,
+    current_user: Annotated[User, Depends(require_permission("sync:trigger"))],
+):
+    """Start a rate-limited, checkpoint-resumable catalog verification/repair sweep."""
+    return await catalog_integrity_service.start(
+        mode=data.mode,
+        max_rpm=data.max_rpm,
+        target_ids=data.target_ids,
+        limit=data.limit,
+    )
+
+
+@router.get("/catalog/integrity/status", response_model=CatalogReverifyStatusResponse)
+async def get_catalog_integrity_status(
+    _: Annotated[User, Depends(require_admin)],
+):
+    """Return live progress telemetry for the catalog integrity service."""
+    return CatalogReverifyStatusResponse.model_validate(catalog_integrity_service.get_status())
+
+
+@router.post("/catalog/integrity/stop", response_model=Dict[str, Any])
+async def stop_catalog_integrity_sweep(
+    _: Annotated[User, Depends(require_permission("sync:trigger"))],
+):
+    """Gracefully stop the running catalog integrity verification/repair sweep."""
+    return await catalog_integrity_service.stop()
+
+
+@router.post("/catalog/fetch/{anime_id}", response_model=OnlineFetchResultResponse)
+async def fetch_anime_from_online_sources(
+    anime_id: int,
+    data: OnlineFetchAnimeRequest,
+    current_user: Annotated[User, Depends(require_permission("sync:trigger"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Invoke the unified online ingestion service for one anime at ADMIN priority."""
+    if data.scopes:
+        requested = {s.strip().lower() for s in data.scopes if s and s.strip()}
+        invalid = requested - FetchScope.ALL
+        if invalid:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Unsupported fetch scopes: {', '.join(sorted(invalid))}",
+            )
+        scopes = frozenset(requested)
+    else:
+        scopes = FetchScope.ALL
+
+    res = await anime_online_fetch_service.fetch_and_ingest_anime(
+        db,
+        anime_id=anime_id,
+        scopes=scopes,
+        cache_media=data.cache_media,
+        force_refresh=data.force_refresh,
+        priority=RequestPriority.ADMIN,
+        commit=True,
+    )
+    if res.status == "NOT_FOUND":
+        raise HTTPException(status_code=404, detail=f"Anime {anime_id} not found")
+    await catalog_integrity_service.audit_anime(db, anime_id, verify_storage=True, persist=True)
+    return res
 
 
 @router.get("/anime/{anime_id}/relations", response_model=List[AnimeRelationItem])
@@ -716,6 +903,118 @@ async def delete_anime_image(
         db, anime_id, image_id, actor=current_user, ip_address=_client_ip(request)
     )
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# ─── Upcoming Anime & Weekly Airing Schedule ──────────────────────────────────
+
+@router.get("/upcoming", response_model=AdminUpcomingListResponse)
+async def list_upcoming_anime_admin(
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    q: Optional[str] = Query(None),
+    readiness: str = Query("all", pattern="^(all|confirmed_date|season_locked|tba|custom)$"),
+    format: Optional[str] = Query(None),
+    season: Optional[str] = Query(None),
+    season_year: Optional[int] = Query(None, ge=1950, le=2035),
+    sort_by: str = Query("soonest", pattern="^(soonest|popularity_desc|updated_desc|title_asc)$"),
+    page: int = Query(1, ge=1),
+    per_page: int = Query(24, ge=1, le=100),
+):
+    """Paginated searchable upcoming anime catalog with readiness filters and KPIs."""
+    return await UpcomingScheduleService.list_upcoming_anime(
+        db,
+        q=q,
+        readiness=readiness,
+        format=format,
+        season=season,
+        season_year=season_year,
+        sort_by=sort_by,
+        page=page,
+        per_page=per_page,
+    )
+
+
+@router.get("/upcoming/weekly-schedule", response_model=AdminWeeklyScheduleResponse)
+async def get_admin_weekly_schedule(
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    tz_offset_min: int = Query(0, ge=-720, le=840),
+    q: Optional[str] = Query(None),
+    format: Optional[str] = Query(None),
+    dubbed_only: bool = Query(False),
+    source_filter: str = Query("all", pattern="^(all|anilist|custom)$"),
+):
+    """Return cached 7-day weekly airing schedule grouped by local weekday."""
+    return await UpcomingScheduleService.get_weekly_schedule(
+        db,
+        tz_offset_min=tz_offset_min,
+        q=q,
+        format=format,
+        dubbed_only=dubbed_only,
+        source_filter=source_filter,
+    )
+
+
+@router.put("/upcoming/weekly-schedule/{anime_id}", response_model=WeeklyScheduleSlotItem)
+async def upsert_admin_schedule_slot(
+    anime_id: int,
+    request: Request,
+    data: AdminScheduleSlotUpsert,
+    current_user: Annotated[User, Depends(require_permission("catalog:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Create or override a weekly airing schedule slot for an anime and refresh caches."""
+    return await UpcomingScheduleService.upsert_schedule_slot(
+        db,
+        anime_id=anime_id,
+        data=data,
+        actor=current_user,
+        ip_address=_client_ip(request),
+    )
+
+
+@router.delete("/upcoming/weekly-schedule/slots/{slot_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_admin_schedule_slot(
+    slot_id: int,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("catalog:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Delete a weekly airing schedule slot entry and invalidate caches."""
+    await UpcomingScheduleService.delete_schedule_slot(
+        db,
+        slot_id=slot_id,
+        actor=current_user,
+        ip_address=_client_ip(request),
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/upcoming/sync", response_model=UpcomingSyncTriggerResponse)
+async def trigger_upcoming_weekly_sync(
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("sync:trigger"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    body: Optional[UpcomingSyncTriggerRequest] = None,
+):
+    """Trigger the daily one-time upcoming + weekly schedule sync (use force=true to bypass daily guard)."""
+    force = bool(body.force) if body else False
+    return await UpcomingScheduleService.run_daily_sync(
+        db,
+        force=force,
+        actor=current_user,
+        ip_address=_client_ip(request),
+    )
+
+
+@router.get("/upcoming/sync-status", response_model=UpcomingSyncStatusResponse)
+async def get_upcoming_weekly_sync_status(
+    _: Annotated[User, Depends(require_admin)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    limit: int = Query(10, ge=1, le=50),
+):
+    """Return daily sync lock state, cache TTL metadata, and recent sync run history."""
+    return await UpcomingScheduleService.get_sync_status(db, limit=limit)
 
 
 # ─── Editorial Curations ──────────────────────────────────────────────────────
@@ -926,6 +1225,37 @@ async def update_user_status(
     return AdminService.serialize_user_item(user)
 
 
+@router.patch("/users/{user_id}/pro", response_model=AdminUserItem)
+async def update_user_pro_status(
+    user_id: int,
+    request: Request,
+    payload: AdminUserProUpdateRequest,
+    current_user: Annotated[User, Depends(require_permission("users:manage"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Toggle Pro membership flag on a user account (unlimited edits, golden slime, PRO badge)."""
+    from app.dependencies import invalidate_user_auth_cache
+    target = await db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    is_pro = payload.is_pro
+    target.is_pro = is_pro
+    await db.commit()
+    await db.refresh(target)
+    await invalidate_user_auth_cache(user_id)
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="user.pro_toggle",
+        target_type="user",
+        target_id=str(user_id),
+        summary=f"Set Pro status for '{target.username}' to {is_pro}",
+        changes={"is_pro": is_pro},
+        ip_address=_client_ip(request),
+    )
+    return AdminService.serialize_user_item(target)
+
+
 @router.post("/users/{user_id}/reset-2fa")
 async def admin_reset_user_two_factor(
     user_id: int,
@@ -938,6 +1268,119 @@ async def admin_reset_user_two_factor(
     return await AuthService.admin_reset_two_factor(
         db, target_user_id=user_id, admin_user=current_user, ip_address=_client_ip(request)
     )
+
+
+@router.get("/users/{user_id}/sessions")
+async def admin_list_user_sessions(
+    user_id: int,
+    _: Annotated[User, Depends(require_permission("users:manage"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Inspect active device sessions and recent auth security events for a user."""
+    from app.services.auth_service import AuthService
+    target = await db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    active = await AuthService.list_active_sessions(db, target, current_sid=None)
+    events = await AuthService.list_security_events(db, user_id=user_id, limit=30, offset=0)
+    return {
+        "user_id": user_id,
+        "role": target.role,
+        "sessions": active.model_dump(mode="json")["sessions"],
+        "total": active.total,
+        "is_staff_capped": active.is_staff_capped,
+        "max_concurrent_sessions": active.max_concurrent_sessions,
+        "security_events": events.model_dump(mode="json")["events"],
+    }
+
+
+@router.delete("/users/{user_id}/sessions/{session_id}")
+async def admin_revoke_user_session(
+    user_id: int,
+    session_id: int,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("users:manage"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Force sign-out a specific device session for a user account."""
+    from app.auth.session_meta import extract_session_metadata
+    from app.services.admin_service import ROLE_RANK
+    from app.services.auth_service import AuthService
+    target = await db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if (
+        current_user.id != target.id
+        and current_user.role != "super_admin"
+        and ROLE_RANK.get(target.role, 0) >= ROLE_RANK.get(current_user.role, 0)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient role hierarchy to revoke sessions for this account.",
+        )
+    revoked = await AuthService.revoke_session_by_id(
+        db,
+        user_id=user_id,
+        session_id=session_id,
+        reason="admin_revoked",
+        actor_info=extract_session_metadata(request),
+    )
+    if not revoked:
+        raise HTTPException(status_code=404, detail="Active session not found")
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="user.session_revoke",
+        target_type="user",
+        target_id=str(user_id),
+        summary=f"Revoked active session {session_id} for '{target.username}'",
+        changes={"session_id": session_id},
+        ip_address=_client_ip(request),
+    )
+    return {"revoked_count": 1, "message": "Session revoked."}
+
+
+@router.delete("/users/{user_id}/sessions")
+async def admin_revoke_all_user_sessions(
+    user_id: int,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("users:manage"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Force sign-out all active device sessions for a user account."""
+    from app.auth.session_meta import extract_session_metadata
+    from app.services.admin_service import ROLE_RANK
+    from app.services.auth_service import AuthService
+    target = await db.get(User, user_id)
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if (
+        current_user.id != target.id
+        and current_user.role != "super_admin"
+        and ROLE_RANK.get(target.role, 0) >= ROLE_RANK.get(current_user.role, 0)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Insufficient role hierarchy to revoke sessions for this account.",
+        )
+    count = await AuthService.revoke_other_sessions(
+        db,
+        user_id=user_id,
+        keep_sid=None,
+        reason="admin_revoked",
+        actor_info=extract_session_metadata(request),
+    )
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="user.sessions_revoke_all",
+        target_type="user",
+        target_id=str(user_id),
+        summary=f"Revoked {count} active session(s) for '{target.username}'",
+        changes={"revoked_count": count},
+        ip_address=_client_ip(request),
+    )
+    return {"revoked_count": count, "message": f"Revoked {count} active session(s)."}
 
 
 
@@ -1043,6 +1486,31 @@ async def delete_community_rating(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
+@router.get("/community/moderation-policy", response_model=CommunityModerationPolicyResponse)
+async def get_community_moderation_policy(
+    _: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Retrieve post review requirement toggle and blocked text terms."""
+    return await community_service.get_community_moderation_policy(db)
+
+
+@router.put("/community/moderation-policy", response_model=CommunityModerationPolicyResponse)
+async def update_community_moderation_policy(
+    payload: CommunityModerationPolicyUpdate,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Update post review toggle and blocked text filter rules."""
+    return await community_service.update_community_moderation_policy(
+        db=db,
+        payload=payload,
+        actor=current_user,
+        ip_address=_client_ip(request),
+    )
+
+
 @router.post("/community/posts/bulk-delete", response_model=BulkDeleteResponse)
 async def bulk_delete_community_posts(
     request: Request,
@@ -1071,6 +1539,212 @@ async def review_community_post(
         payload=payload,
         ip_address=_client_ip(request),
     )
+
+
+@router.get("/community/watch-party/rooms", response_model=List[WatchPartyRoomResponse])
+async def admin_list_watch_party_rooms(
+    _: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    include_closed: bool = Query(default=False),
+    limit: int = Query(default=100, ge=1, le=200),
+):
+    """List live (and optionally closed) watch party rooms for admin monitoring."""
+    from app.api.community import _live_room_response, _load_recent_watch_party_messages_by_room
+
+    stmt = select(WatchPartyRoom)
+    if not include_closed:
+        stmt = stmt.where(WatchPartyRoom.is_closed.is_(False))
+    rooms = list(
+        (await db.execute(stmt.order_by(WatchPartyRoom.created_at.desc()).limit(limit)))
+        .scalars()
+        .all()
+    )
+    if not rooms:
+        return []
+    room_ids = [r.id for r in rooms]
+    msgs_by_room, genres_map = await _load_recent_watch_party_messages_by_room(db, room_ids, per_room_limit=200)
+    return [_live_room_response(r, msgs_by_room.get(r.id, []), anime_genres_map=genres_map) for r in rooms]
+
+
+@router.post("/community/watch-party/rooms/{room_id}/kick", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_kick_watch_party_user(
+    room_id: str,
+    payload: WatchPartyKickRequest,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Kick and optionally ban a user from an active watch party room."""
+    from app.api.community import _parse_handle_list
+
+    room = (await db.execute(select(WatchPartyRoom).where(WatchPartyRoom.id == room_id))).scalar_one_or_none()
+    if room is None:
+        raise HTTPException(status_code=404, detail="Watch party room not found")
+    target = payload.username.strip()
+    if payload.ban:
+        banned = _parse_handle_list(getattr(room, "banned_handles_json", None))
+        if target.lower() not in {b.lower() for b in banned}:
+            banned.append(target)
+        room.banned_handles_json = json.dumps(banned)
+    cohosts = [
+        h for h in _parse_handle_list(getattr(room, "co_host_handles_json", None)) if h.lower() != target.lower()
+    ]
+    room.co_host_handles_json = json.dumps(cohosts)
+    db.add(
+        AdminAuditLog(
+            actor_id=current_user.id,
+            actor_username=current_user.username,
+            action="community.watch_party.kick",
+            target_type="watch_party_room",
+            target_id=room_id,
+            summary=f"Kicked '{target}' from watch party '{room.room_title[:100]}'",
+            changes_json=json.dumps({"username": target, "ban": payload.ban}),
+            ip_address=_client_ip(request),
+        )
+    )
+    await db.commit()
+    await watch_party_ws_manager.evict_user(room_id, target, reason="Removed by administrator")
+
+
+@router.delete("/community/watch-party/rooms/{room_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_close_watch_party(
+    room_id: str,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Force-close a watch party room and disconnect WebSocket participants."""
+    await community_v2_service.admin_close_watch_party_room(
+        db=db,
+        room_id=room_id,
+        actor=current_user,
+        ip_address=_client_ip(request),
+    )
+
+
+@router.get("/community/tier-lists", response_model=List[CommunityTierListResponse])
+async def admin_list_community_tier_lists(
+    _: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    q: Optional[str] = Query(default=None, max_length=120),
+    include_hidden: bool = Query(default=True),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    """List community tier lists for admin moderation, featuring, and hiding."""
+    from app.api.community import _hydrate_tier_lists
+
+    stmt = select(CommunityTierList)
+    if not include_hidden:
+        stmt = stmt.where(CommunityTierList.is_hidden.is_(False))
+    if q and q.strip():
+        like = f"%{escape_like(q.strip())}%"
+        stmt = stmt.where(
+            or_(
+                CommunityTierList.title.ilike(like, escape="\\"),
+                CommunityTierList.user_handle.ilike(like, escape="\\"),
+            )
+        )
+    rows = list(
+        (
+            await db.execute(
+                stmt.order_by(desc(CommunityTierList.is_featured), CommunityTierList.created_at.desc()).limit(limit)
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return await _hydrate_tier_lists(db, rows)
+
+
+@router.patch("/community/tier-lists/{tier_list_id}", response_model=CommunityTierListResponse)
+async def admin_moderate_tier_list(
+    tier_list_id: str,
+    payload: AdminTierListModUpdate,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Toggle featured or hidden flags on a community tier list."""
+    from app.api.community import _hydrate_tier_lists
+
+    await community_v2_service.admin_update_tier_list(
+        db=db,
+        tier_list_id=tier_list_id,
+        payload=payload,
+        actor=current_user,
+        ip_address=_client_ip(request),
+    )
+    tl = (await db.execute(select(CommunityTierList).where(CommunityTierList.id == tier_list_id))).scalar_one_or_none()
+    if tl is None:
+        raise HTTPException(status_code=404, detail="Tier list not found")
+    hydrated = await _hydrate_tier_lists(db, [tl])
+    if not hydrated:
+        raise HTTPException(status_code=500, detail="Failed to hydrate tier list")
+    return hydrated[0]
+
+
+@router.delete("/community/tier-lists/{tier_list_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_delete_tier_list(
+    tier_list_id: str,
+    request: Request,
+    current_user: Annotated[User, Depends(require_roles("admin", "super_admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Permanently remove a community tier list with audit trail."""
+    tl = (await db.execute(select(CommunityTierList).where(CommunityTierList.id == tier_list_id))).scalar_one_or_none()
+    if tl is None:
+        raise HTTPException(status_code=404, detail="Tier list not found")
+    title = tl.title
+    owner = tl.user_handle
+    await db.delete(tl)
+    db.add(
+        AdminAuditLog(
+            actor_id=current_user.id,
+            actor_username=current_user.username,
+            action="community.tier_list.delete",
+            target_type="community_tier_list",
+            target_id=tier_list_id,
+            summary=f"Deleted tier list '{title[:100]}' by {owner}",
+            changes_json=json.dumps({"deleted": True, "title": title, "owner": owner}),
+            ip_address=_client_ip(request),
+        )
+    )
+    await db.commit()
+
+
+@router.get("/community/comments", response_model=List[AdminCommentModItem])
+async def admin_list_community_comments(
+    _: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_read_db)],
+    q: Optional[str] = Query(default=None, max_length=120),
+    limit: int = Query(default=50, ge=1, le=200),
+):
+    """Search and audit recent community comments across all posts."""
+    return await community_v2_service.list_admin_comments(db, q=q, limit=limit)
+
+
+@router.delete("/community/comments/{comment_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def admin_delete_community_comment(
+    comment_id: int,
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("posts:moderate"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Soft-delete a community comment and record an audit log entry."""
+    await community_service.delete_comment(db, comment_id, current_user)
+    db.add(
+        AdminAuditLog(
+            actor_id=current_user.id,
+            actor_username=current_user.username,
+            action="community.comment.delete",
+            target_type="post_comment",
+            target_id=str(comment_id),
+            summary=f"Moderated (soft-deleted) comment #{comment_id}",
+            changes_json=json.dumps({"is_deleted": True}),
+            ip_address=_client_ip(request),
+        )
+    )
+    await db.commit()
 
 
 # ─── Sync, Audit Logs, Feature Flags & Backups ────────────────────────────────
@@ -1216,33 +1890,76 @@ async def quarantine_incident_source(
     incident_id: str,
     current_user: Annotated[User, Depends(require_roles("admin", "super_admin"))],
     request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Immediately quarantine the threat origin IP address identified in a security incident."""
     incident = SecurityMonitorService.get_incident_by_id(incident_id)
     if not incident:
         raise HTTPException(status_code=404, detail="Security incident not found")
-    return SecurityMonitorService.quarantine_ip(
+    res = await SecurityMonitorService.quarantine_ip_async(
         ip=incident.source_ip,
         reason=f"Quarantined by admin {current_user.username} via incident {incident_id}",
+        quarantined_by=current_user.username,
     )
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="security.quarantine_incident",
+        target_type="ip",
+        target_id=incident.source_ip,
+        summary=f"Quarantined incident {incident_id} IP {incident.source_ip}",
+        changes={"incident_id": incident_id, "ip": incident.source_ip},
+        ip_address=_client_ip(request),
+    )
+    return res
 
 
 @router.post("/security/quarantine", response_model=QuarantineIpResponse)
 async def quarantine_ip_address(
     payload: QuarantineIpRequest,
+    request: Request,
     current_user: Annotated[User, Depends(require_roles("admin", "super_admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Add an IP address to the active defensive quarantine jail."""
-    return SecurityMonitorService.quarantine_ip(ip=payload.ip, reason=payload.reason or "Admin manual quarantine")
+    res = await SecurityMonitorService.quarantine_ip_async(
+        ip=payload.ip,
+        reason=payload.reason or "Admin manual quarantine",
+        quarantined_by=current_user.username,
+    )
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="security.quarantine_ip",
+        target_type="ip",
+        target_id=payload.ip,
+        summary=f"Manually quarantined IP {payload.ip}",
+        changes={"reason": payload.reason},
+        ip_address=_client_ip(request),
+    )
+    return res
 
 
 @router.delete("/security/quarantine/{ip}", response_model=QuarantineIpResponse)
 async def unquarantine_ip_address(
     ip: str,
-    _: Annotated[User, Depends(require_roles("admin", "super_admin"))],
+    request: Request,
+    current_user: Annotated[User, Depends(require_roles("admin", "super_admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Remove an IP address from the active quarantine jail."""
-    return SecurityMonitorService.unquarantine_ip(ip)
+    res = await SecurityMonitorService.unquarantine_ip_async(ip, actor_name=current_user.username)
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="security.unquarantine_ip",
+        target_type="ip",
+        target_id=ip,
+        summary=f"Removed IP {ip} from quarantine jail",
+        changes={},
+        ip_address=_client_ip(request),
+    )
+    return res
 
 
 # ---------------------------------------------------------------------------
@@ -1293,13 +2010,26 @@ async def get_threat_actor_detail(
 @router.post("/security/threat-intel/auto-quarantine-rules")
 async def update_auto_quarantine_rules(
     payload: AutoQuarantineRulesPayload,
-    _: Annotated[User, Depends(require_roles("admin", "super_admin"))],
+    request: Request,
+    current_user: Annotated[User, Depends(require_roles("admin", "super_admin"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Configure automated quarantine rules based on behavioral threat risk thresholds."""
-    return SecurityMonitorService.set_auto_quarantine_rules(
+    res = SecurityMonitorService.set_auto_quarantine_rules(
         enabled=payload.enabled,
         threshold=payload.threshold,
     )
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="security.auto_quarantine_rules",
+        target_type="security_policy",
+        target_id="auto_quarantine",
+        summary=f"Updated auto-quarantine rules (enabled={payload.enabled}, threshold={payload.threshold})",
+        changes={"enabled": payload.enabled, "threshold": payload.threshold},
+        ip_address=_client_ip(request),
+    )
+    return res
 
 
 @router.get("/audit-logs", response_model=AdminAuditLogPagination)
@@ -1349,7 +2079,7 @@ async def download_server_log_file(
         )
     return FileResponse(
         path=str(path),
-        filename=f"anitrack_{log_type}_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}.log",
+        filename=f"anitrack_{log_type}_{utc_now().strftime('%Y%m%d_%H%M%S')}.log",
         media_type="text/plain",
     )
 
@@ -1618,7 +2348,18 @@ async def test_redis_connectivity(
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Run real-time 4-phase non-destructive diagnostic probe against Redis."""
-    return await AdminService.test_redis_connection(db, data)
+    res = await AdminService.test_redis_connection(db, data)
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="redis.test",
+        target_type="system_setting",
+        target_id="redis_config",
+        summary=f"Redis connection diagnostic {'passed' if res.success else 'failed'}",
+        changes={"success": res.success, "latency_ms": res.latency_ms},
+        ip_address=_client_ip(request),
+    )
+    return res
 
 
 @router.get("/redis/stats", response_model=RedisStatsResponse)
@@ -1637,52 +2378,37 @@ async def download_database_backup(
     current_user: Annotated[User, Depends(require_permission("backups:create"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Download SQLite database snapshot (or report status for PostgreSQL)."""
+    """Create and stream an online SQLite snapshot or PostgreSQL pg_dump backup."""
+    from app.services.backup_service import BackupService
+
     url = settings.resolved_database_url
-    if not url.startswith("sqlite"):
+    is_pg = BackupService._is_postgres_url(url)
+    try:
+        if is_pg:
+            snapshot = await BackupService.create_postgres_dump(db_url=url)
+        else:
+            snapshot = await asyncio.to_thread(BackupService.create_sqlite_snapshot, url)
+    except Exception as exc:
+        logger.error("Failed to create database snapshot: %s", exc, exc_info=True)
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Direct snapshot download is supported for SQLite backends; use pg_dump for PostgreSQL.",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Failed to create database snapshot. Please check server logs.",
         )
-    db_path = url.replace("sqlite+aiosqlite:///", "")
-    if not os.path.exists(db_path):
-        db_path = str((BACKEND_DIR / "anitrack.db").resolve())
-    if not os.path.exists(db_path):
-        raise HTTPException(status_code=404, detail="Database file not found")
 
     await AdminService.record_audit_log(
         db,
         actor=current_user,
         action="backup.download",
         target_type="system",
-        target_id="anitrack.db",
-        summary="Downloaded SQLite database backup snapshot",
+        target_id=snapshot["filename"],
+        summary=f"Downloaded {snapshot['engine']} backup {snapshot['filename']}",
         ip_address=_client_ip(request),
     )
 
-    fd, snapshot_path = tempfile.mkstemp(prefix="anitrack_backup_", suffix=".db")
-    os.close(fd)
-    def _snapshot_sync() -> None:
-        with sqlite3.connect(db_path) as src_conn, sqlite3.connect(snapshot_path) as dst_conn:
-            src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            src_conn.backup(dst_conn)
-
-    try:
-        await asyncio.to_thread(_snapshot_sync)
-    except Exception as exc:
-        logger.error(f"Failed to create database snapshot: {exc}", exc_info=True)
-        if os.path.exists(snapshot_path):
-            os.unlink(snapshot_path)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Failed to create database snapshot. Please check server logs.",
-        )
-
     return FileResponse(
-        path=snapshot_path,
-        filename="anitrack_backup.db",
+        path=snapshot["path"],
+        filename=snapshot["filename"],
         media_type="application/octet-stream",
-        background=BackgroundTask(os.unlink, snapshot_path),
     )
 
 
@@ -1690,7 +2416,7 @@ async def download_database_backup(
 async def list_database_backups(
     current_user: Annotated[User, Depends(require_permission("backups:create"))],
 ):
-    """List available managed database snapshots and disk usage."""
+    """List available managed database snapshots (.db and .dump) and disk usage."""
     return {"backups": AdminService.list_backups()}
 
 
@@ -1700,24 +2426,80 @@ async def create_managed_database_backup(
     current_user: Annotated[User, Depends(require_permission("backups:create"))],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Create a new managed database snapshot, enforce 7-day retention rotation, and verify PRAGMA integrity."""
-    url = settings.resolved_database_url
-    if not url.startswith("sqlite"):
+    """Create a managed SQLite/PostgreSQL backup, prune old copies, verify restore, and upload offsite if configured."""
+    from app.services.backup_service import BackupService
+
+    try:
+        snapshot = await BackupService.create_managed_backup_async(upload_offsite=True)
+    except Exception as exc:
+        logger.error("Managed database backup failed: %s", exc, exc_info=True)
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Managed file snapshot creation is supported for SQLite backends; use pg_dump or Railway automated backups for PostgreSQL.",
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Managed database backup failed. Please check server logs.",
         )
-    snapshot = await asyncio.to_thread(AdminService.create_managed_snapshot)
     await AdminService.record_audit_log(
         db,
         actor=current_user,
         action="backup.create",
         target_type="system",
         target_id=snapshot["filename"],
-        summary=f"Created managed snapshot {snapshot['filename']} ({snapshot['size_mb']} MB, integrity: {snapshot['integrity']})",
+        summary=(
+            f"Created managed {snapshot.get('engine')} snapshot {snapshot['filename']} "
+            f"({snapshot['size_mb']} MB, integrity: {snapshot['integrity']})"
+        ),
         ip_address=_client_ip(request),
     )
     return snapshot
+
+
+@router.post("/backups/verify-restore")
+async def verify_backup_restore_drill(
+    request: Request,
+    current_user: Annotated[User, Depends(require_permission("backups:create"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    filename: Optional[str] = Query(None, description="Optional existing backup filename; defaults to latest backup or a fresh snapshot."),
+):
+    """Execute a non-destructive backup restore drill into an isolated temporary database."""
+    from app.services.backup_service import BACKUP_FILENAME_RE, BackupService
+
+    backups_dir = BackupService.backup_dir()
+    target_path: Optional[Path] = None
+    if filename:
+        if not BACKUP_FILENAME_RE.match(filename):
+            raise HTTPException(status_code=400, detail="Invalid backup filename format")
+        candidate = (backups_dir / filename).resolve()
+        if not candidate.is_relative_to(backups_dir) or not candidate.exists():
+            raise HTTPException(status_code=404, detail="Backup file not found")
+        target_path = candidate
+    else:
+        existing = BackupService.list_backups()
+        if existing:
+            target_path = (backups_dir / existing[0]["filename"]).resolve()
+        else:
+            created = await BackupService.create_managed_backup_async(
+                upload_offsite=False, verify_restore=False
+            )
+            target_path = (backups_dir / created["filename"]).resolve()
+
+    try:
+        result = await BackupService.verify_backup_restore_async(target_path)
+    except Exception as exc:
+        logger.error("Backup restore verification failed for %s: %s", target_path.name, exc, exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Backup restore verification failed. Check server logs.",
+        )
+
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="backup.verify_restore",
+        target_type="system",
+        target_id=target_path.name,
+        summary=f"Verified restore integrity of {target_path.name} ({result.get('integrity')})",
+        ip_address=_client_ip(request),
+    )
+    return result
 
 
 @router.get("/backups/integrity")
@@ -1735,7 +2517,7 @@ async def check_database_integrity(
             "engine": "postgresql",
             "anime_count": int(anime_count or 0),
             "user_count": int(user_count or 0),
-            "verified_at": datetime.utcnow().isoformat(),
+            "verified_at": format_utc_iso(utc_now()),
         }
     return await asyncio.to_thread(AdminService.verify_database_integrity)
 
@@ -1743,15 +2525,28 @@ async def check_database_integrity(
 @router.get("/backups/{filename}/download")
 async def download_named_backup(
     filename: str,
+    request: Request,
     current_user: Annotated[User, Depends(require_permission("backups:create"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Download a specific stored database snapshot by filename."""
-    import re
-    if not re.match(r"^anitrack_backup_\d{8}_\d{6}\.db$", filename):
+    """Download a specific stored database snapshot (.db or .dump) by filename."""
+    from app.services.backup_service import BACKUP_FILENAME_RE, BackupService
+
+    if not BACKUP_FILENAME_RE.match(filename):
         raise HTTPException(status_code=400, detail="Invalid backup filename format")
-    backup_file = (BACKEND_DIR / "backups" / filename).resolve()
-    if not backup_file.exists():
+    backups_dir = BackupService.backup_dir()
+    backup_file = (backups_dir / filename).resolve()
+    if not backup_file.is_relative_to(backups_dir) or not backup_file.exists():
         raise HTTPException(status_code=404, detail="Backup file not found")
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="backup.download",
+        target_type="system",
+        target_id=filename,
+        summary=f"Downloaded managed snapshot {filename}",
+        ip_address=_client_ip(request),
+    )
     return FileResponse(
         path=str(backup_file),
         filename=filename,
@@ -2135,3 +2930,58 @@ async def admin_delete_tournament(
         changes={},
         ip_address=_client_ip(request),
     )
+
+
+@router.get("/settings/gif-provider")
+async def admin_get_gif_provider_settings(
+    _: Annotated[User, Depends(require_permission("settings:read"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Return masked write-only GIF provider configuration (never returns plaintext keys)."""
+    from app.services.gif_service import GifService
+
+    return await GifService.get_admin_config(db)
+
+
+@router.patch("/settings/gif-provider")
+async def admin_update_gif_provider_settings(
+    request: Request,
+    payload: dict,
+    current_user: Annotated[User, Depends(require_permission("settings:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Persist encrypted GIF provider API keys (KLIPY / GIPHY) and active provider."""
+    from app.services.gif_service import GifProviderConfigUpdate, GifService
+
+    validated = GifProviderConfigUpdate.model_validate(payload)
+    updated = await GifService.update_admin_config(db, validated, current_user.username)
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="settings.gif_provider.update",
+        target_type="setting",
+        target_id="gif_provider_config",
+        summary=f"Updated GIF provider settings (active={updated.provider})",
+        changes={
+            "provider": updated.provider,
+            "klipy_key_updated": bool(validated.klipy_api_key and validated.klipy_api_key.strip()),
+            "klipy_key_cleared": validated.clear_klipy_key,
+            "giphy_key_updated": bool(validated.giphy_api_key and validated.giphy_api_key.strip()),
+            "giphy_key_cleared": validated.clear_giphy_key,
+        },
+        ip_address=_client_ip(request),
+    )
+    return updated
+
+
+@router.post("/settings/gif-provider/test")
+async def admin_test_gif_provider_settings(
+    payload: dict,
+    _: Annotated[User, Depends(require_permission("settings:write"))],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Run a safe live connectivity probe against the configured or candidate GIF API key."""
+    from app.services.gif_service import GifProviderTestRequest, GifService
+
+    validated = GifProviderTestRequest.model_validate(payload)
+    return await GifService.test_connection(db, validated)

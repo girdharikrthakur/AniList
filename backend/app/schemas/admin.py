@@ -1,18 +1,18 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import ConfigDict, Field, StrictBool, field_validator
 
-
-def _format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
-    """Serialize datetime as standard UTC ISO-8601 string with trailing 'Z'."""
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.isoformat().replace("+00:00", "Z")
+from app.schemas.base import UtcBaseModel as BaseModel
 from app.auth.permissions import normalize_permissions
-from app.schemas.anime import AnimeListItem, AnimeRelationItem, normalize_media_url
+from app.schemas.anime import (
+    AnimeAudioTrackUpsertItem,
+    AnimeListItem,
+    AnimeRelationItem,
+    StreamingLinkUpsertItem,
+    ThemeSongsItem,
+    normalize_media_url,
+)
 from app.schemas.user import AppEmailStr, _validate_password_strength, _validate_username
 
 
@@ -28,6 +28,10 @@ def _validate_safe_url(value: Optional[str], *, allow_media: bool = True) -> Opt
     if parsed.scheme.lower() not in {"http", "https"} or not parsed.netloc:
         raise ValueError("URL must use http:// or https://")
     return cleaned
+
+
+class AdminUserProUpdateRequest(BaseModel):
+    is_pro: StrictBool
 
 
 class AdminDashboardStats(BaseModel):
@@ -96,10 +100,10 @@ class CustomAnimeCreate(BaseModel):
     title_english: Optional[str] = Field(None, max_length=500)
     title_native: Optional[str] = Field(None, max_length=500)
     description: Optional[str] = None
-    format: str = Field("TV", pattern="^(TV|MOVIE|OVA|ONA|SPECIAL)$")
+    format: str = Field("TV", pattern="^(TV|TV_SHORT|MOVIE|OVA|ONA|SPECIAL)$")
     status: str = Field("FINISHED", pattern="^(RELEASING|FINISHED|NOT_YET_RELEASED|CANCELLED|HIATUS)$")
-    episodes: Optional[int] = Field(None, ge=1)
-    duration: Optional[int] = Field(None, ge=1)
+    episodes: Optional[int] = Field(None, ge=0)
+    duration: Optional[int] = Field(None, ge=0)
     season: Optional[str] = Field(None, pattern="^(SPRING|SUMMER|FALL|WINTER)$")
     season_year: Optional[int] = Field(None, ge=1950, le=2035)
     start_date: Optional[date] = None
@@ -108,8 +112,26 @@ class CustomAnimeCreate(BaseModel):
     cover_image_medium: Optional[str] = None
     banner_image: Optional[str] = None
     avg_score: Optional[float] = Field(None, ge=0.0, le=10.0)
+    popularity: Optional[int] = Field(None, ge=0)
+    trending: Optional[int] = Field(None, ge=0)
     imdb_id: Optional[str] = None
     imdb_rating: Optional[float] = Field(None, ge=0.0, le=10.0)
+    imdb_votes: Optional[str] = Field(None, max_length=50)
+    age_rating: Optional[str] = Field(None, max_length=50)
+    age_rating_guide: Optional[str] = Field(None, max_length=255)
+    country_of_origin: Optional[str] = Field(None, max_length=16)
+    original_source: Optional[str] = Field(None, max_length=60)
+    broadcast_day: Optional[str] = Field(None, max_length=20)
+    broadcast_time: Optional[str] = Field(None, max_length=20)
+    next_airing_episode: Optional[int] = Field(None, ge=1)
+    next_airing_at: Optional[int] = Field(None, ge=0)
+    clear_next_airing: Optional[bool] = False
+    trailer_url: Optional[str] = Field(None, max_length=500)
+    trailer_site: Optional[str] = Field(None, max_length=50)
+    trailer_thumbnail: Optional[str] = Field(None, max_length=500)
+    synonyms: List[str] = []
+    staff: List[Dict[str, Any]] = []
+    themes: Optional[ThemeSongsItem] = None
     manga_source_type: Optional[str] = Field(None, max_length=50)
     manga_start_chapter: Optional[str] = Field(None, max_length=50)
     manga_start_volume: Optional[str] = Field(None, max_length=50)
@@ -123,13 +145,16 @@ class CustomAnimeCreate(BaseModel):
     tags: List[str] = []
     studios: List[str] = []
     relations: List[AnimeRelationUpsert] = []
+    audio_tracks: List[AnimeAudioTrackUpsertItem] = []
+    streaming_links: List[StreamingLinkUpsertItem] = []
+    screenshots: List[str] = []
 
-    @field_validator("cover_image_large", "cover_image_medium", "banner_image")
+    @field_validator("cover_image_large", "cover_image_medium", "banner_image", "trailer_thumbnail")
     @classmethod
-    def check_image_urls(cls, v: Optional[str]) -> Optional[str]:
+    def check_create_image_urls(cls, v: Optional[str]) -> Optional[str]:
         return _validate_safe_url(v, allow_media=True)
 
-    @field_validator("manga_read_url")
+    @field_validator("manga_read_url", "trailer_url")
     @classmethod
     def check_manga_read_url(cls, v: Optional[str]) -> Optional[str]:
         return _validate_safe_url(v, allow_media=False)
@@ -140,7 +165,7 @@ class CustomAnimeUpdate(BaseModel):
     title_english: Optional[str] = Field(None, max_length=500)
     title_native: Optional[str] = Field(None, max_length=500)
     description: Optional[str] = None
-    format: Optional[str] = Field(None, pattern="^(TV|MOVIE|OVA|ONA|SPECIAL)$")
+    format: Optional[str] = Field(None, pattern="^(TV|TV_SHORT|MOVIE|OVA|ONA|SPECIAL)$")
     status: Optional[str] = Field(None, pattern="^(RELEASING|FINISHED|NOT_YET_RELEASED|CANCELLED|HIATUS)$")
     episodes: Optional[int] = Field(None, ge=0)
     duration: Optional[int] = Field(None, ge=0)
@@ -153,8 +178,25 @@ class CustomAnimeUpdate(BaseModel):
     banner_image: Optional[str] = None
     avg_score: Optional[float] = Field(None, ge=0.0, le=10.0)
     popularity: Optional[int] = Field(None, ge=0)
+    trending: Optional[int] = Field(None, ge=0)
     imdb_id: Optional[str] = None
     imdb_rating: Optional[float] = Field(None, ge=0.0, le=10.0)
+    imdb_votes: Optional[str] = Field(None, max_length=50)
+    age_rating: Optional[str] = Field(None, max_length=50)
+    age_rating_guide: Optional[str] = Field(None, max_length=255)
+    country_of_origin: Optional[str] = Field(None, max_length=16)
+    original_source: Optional[str] = Field(None, max_length=60)
+    broadcast_day: Optional[str] = Field(None, max_length=20)
+    broadcast_time: Optional[str] = Field(None, max_length=20)
+    next_airing_episode: Optional[int] = Field(None, ge=1)
+    next_airing_at: Optional[int] = Field(None, ge=0)
+    clear_next_airing: Optional[bool] = False
+    trailer_url: Optional[str] = Field(None, max_length=500)
+    trailer_site: Optional[str] = Field(None, max_length=50)
+    trailer_thumbnail: Optional[str] = Field(None, max_length=500)
+    synonyms: Optional[List[str]] = None
+    staff: Optional[List[Dict[str, Any]]] = None
+    themes: Optional[ThemeSongsItem] = None
     manga_source_type: Optional[str] = Field(None, max_length=50)
     manga_start_chapter: Optional[str] = Field(None, max_length=50)
     manga_start_volume: Optional[str] = Field(None, max_length=50)
@@ -169,12 +211,12 @@ class CustomAnimeUpdate(BaseModel):
     studios: Optional[List[str]] = None
     relations: Optional[List[AnimeRelationUpsert]] = None
 
-    @field_validator("cover_image_large", "cover_image_medium", "banner_image")
+    @field_validator("cover_image_large", "cover_image_medium", "banner_image", "trailer_thumbnail")
     @classmethod
     def check_image_urls(cls, v: Optional[str]) -> Optional[str]:
         return _validate_safe_url(v, allow_media=True)
 
-    @field_validator("manga_read_url")
+    @field_validator("manga_read_url", "trailer_url")
     @classmethod
     def check_update_manga_read_url(cls, v: Optional[str]) -> Optional[str]:
         return _validate_safe_url(v, allow_media=False)
@@ -282,6 +324,7 @@ class AdminUserItem(BaseModel):
     email: str
     username: str
     role: str
+    is_pro: bool = False
     is_active: bool
     is_verified: bool
     permissions: List[str] = Field(default_factory=list)
@@ -395,10 +438,6 @@ class AdminRatingItem(BaseModel):
     rating: int
     created_at: datetime
 
-    @field_serializer("created_at", check_fields=False)
-    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
 
 class AdminRatingPagination(BaseModel):
     items: List[AdminRatingItem]
@@ -466,10 +505,6 @@ class AdminAuditLogItem(BaseModel):
     ip_address: Optional[str] = None
     created_at: datetime
 
-    @field_serializer("created_at", check_fields=False)
-    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -505,7 +540,7 @@ class PublicFeatureFlagsResponse(BaseModel):
 
 
 class AdminSyncTriggerRequest(BaseModel):
-    job: str = Field("all", pattern="^(all|trending|airing|metadata)$")
+    job: str = Field("all", pattern="^(all|trending|airing|metadata|upcoming_schedule)$")
 
 
 class SyncLogResponse(BaseModel):
@@ -868,6 +903,16 @@ class AnimeCacheAuditStatus(BaseModel):
     streaming: AnimeCategoryCacheCount
     dynamic_metrics: AnimeDynamicMetrics
     is_fully_cached: bool = False
+    integrity_status: str = "PENDING"
+    completeness_score: float = 0.0
+    db_verified: bool = False
+    storage_verified: bool = False
+    continuation_ok: bool = True
+    storage_enabled: bool = False
+    uncached_assets_count: int = 0
+    missing_fields: List[str] = Field(default_factory=list)
+    broken_assets: List[Dict[str, Any]] = Field(default_factory=list)
+    last_audited_at: Optional[datetime] = None
 
 
 class RedisConfigPayload(BaseModel):
@@ -887,18 +932,25 @@ class RedisConfigResponse(BaseModel):
 
 
 class CatalogReverifyStartRequest(BaseModel):
-    mode: str = Field(default="full", description="full, banners_only, or integrity_only")
-    max_rpm: int = Field(default=60, ge=15, le=120, description="Paced requests per minute")
-    target_ids: Optional[List[int]] = Field(default=None, description="Optional targeted list of anime IDs to heal")
+    mode: str = Field(
+        default="full",
+        description="verify_only, repair_storage, heal_missing, full, banners_only, or integrity_only",
+    )
+    max_rpm: int = Field(default=45, ge=15, le=120, description="Paced requests per minute")
+    target_ids: Optional[List[int]] = Field(default=None, description="Optional targeted list of anime IDs to verify/heal")
+    limit: Optional[int] = Field(default=None, ge=1, le=5000, description="Optional max candidates for bounded sweeps")
 
 
 class CatalogReverifyStatusResponse(BaseModel):
     is_running: bool = False
+    stop_requested: bool = False
     mode: str = "full"
-    rpm: int = 60
+    rpm: int = 45
     total_candidates: int = 0
     scanned_count: int = 0
     healed_count: int = 0
+    healthy_count: int = 0
+    failed_count: int = 0
     banners_recovered: int = 0
     episodes_healed: int = 0
     stills_healed: int = 0
@@ -911,6 +963,39 @@ class CatalogReverifyStatusResponse(BaseModel):
     elapsed_seconds: float = 0.0
     percent_complete: float = 0.0
     last_error: Optional[str] = None
+
+
+class CatalogIntegritySummaryResponse(BaseModel):
+    total_active_anime: int = 0
+    audited_count: int = 0
+    unaudited_count: int = 0
+    healthy_count: int = 0
+    partial_count: int = 0
+    needs_repair_count: int = 0
+    failed_count: int = 0
+    storage_verified_count: int = 0
+    average_completeness_score: float = 0.0
+    job_status: CatalogReverifyStatusResponse
+    rate_limits: Dict[str, Any] = Field(default_factory=dict)
+
+
+class OnlineFetchAnimeRequest(BaseModel):
+    scopes: Optional[List[str]] = Field(
+        default=None,
+        description="Optional scopes: metadata, artwork, episodes, stills, relations, themes_and_ratings, continuation, media_cache",
+    )
+    cache_media: bool = True
+    force_refresh: bool = False
+
+
+class OnlineFetchResultResponse(BaseModel):
+    anime_id: Optional[int] = None
+    status: str
+    sources_used: List[str] = Field(default_factory=list)
+    scopes_applied: List[str] = Field(default_factory=list)
+    media_cached_count: int = 0
+    errors: List[str] = Field(default_factory=list)
+    duration_ms: float = 0.0
 
 
 class RedisTestRequest(BaseModel):
@@ -953,10 +1038,6 @@ class SourceLogItem(BaseModel):
     request_meta: Optional[str] = None
     created_at: datetime
 
-    @field_serializer("created_at", check_fields=False)
-    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
     model_config = ConfigDict(from_attributes=True)
 
 
@@ -984,10 +1065,6 @@ class SourceHealthItem(BaseModel):
     last_request_at: Optional[datetime] = None
     last_error_message: Optional[str] = None
 
-    @field_serializer("last_request_at", check_fields=False)
-    def serialize_last_req(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
 
 class CacheShieldingStats(BaseModel):
     total_cached_titles: int = 0
@@ -1000,10 +1077,6 @@ class SourceHealthResponse(BaseModel):
     sources: List[SourceHealthItem]
     timestamp: datetime
     cache_shielding: Optional[CacheShieldingStats] = None
-
-    @field_serializer("timestamp", check_fields=False)
-    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
 
 
 # ---------------------------------------------------------------------------
@@ -1028,10 +1101,6 @@ class ApiEndpointMetric(BaseModel):
     status_5xx_count: int = 0
     last_called_at: Optional[datetime] = None
 
-    @field_serializer("last_called_at", check_fields=False)
-    def serialize_last_called(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
 
 class ApiEndpointCatalogResponse(BaseModel):
     endpoints: List[ApiEndpointMetric]
@@ -1040,10 +1109,6 @@ class ApiEndpointCatalogResponse(BaseModel):
     avg_system_latency_ms: float
     total_queries_24h: int
     timestamp: datetime
-
-    @field_serializer("timestamp", check_fields=False)
-    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
 
 
 class ApiQueryLogItem(BaseModel):
@@ -1073,10 +1138,6 @@ class ApiQueryLogItem(BaseModel):
     app_version: Optional[str] = None
     device_id: Optional[str] = None
 
-    @field_serializer("timestamp", check_fields=False)
-    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
 
 class ApiQueryLogPagination(BaseModel):
     items: List[ApiQueryLogItem]
@@ -1094,10 +1155,6 @@ class AttackFlowStage(BaseModel):
     detail: str
     timestamp: datetime
     evidence: Optional[Dict[str, Any]] = None
-
-    @field_serializer("timestamp", check_fields=False)
-    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
 
 
 class SecurityIncidentItem(BaseModel):
@@ -1119,10 +1176,6 @@ class SecurityIncidentItem(BaseModel):
     country_code: str = "US"
     is_spoofed_browser: bool = False
     is_quarantined: bool = False
-
-    @field_serializer("detected_at", check_fields=False)
-    def serialize_detected_at(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
 
 
 class SecurityIncidentPagination(BaseModel):
@@ -1167,10 +1220,6 @@ class ThreatActorItem(BaseModel):
     is_quarantined: bool = False
     is_spoofed_browser: bool = False
 
-    @field_serializer("first_seen_at", "last_seen_at", check_fields=False)
-    def serialize_dates(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
 
 class ThreatActorPagination(BaseModel):
     actors: List[ThreatActorItem]
@@ -1192,14 +1241,164 @@ class ThreatIntelOverview(BaseModel):
     auto_quarantine_threshold: int = 80
     timestamp: datetime
 
-    @field_serializer("timestamp", check_fields=False)
-    def serialize_timestamp(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
 
 class AutoQuarantineRulesPayload(BaseModel):
     enabled: bool
     threshold: int = 80
+
+
+# ---------------------------------------------------------------------------
+# Upcoming Anime & Weekly Airing Schedule Schemas
+# ---------------------------------------------------------------------------
+
+class UpcomingAnimeItem(BaseModel):
+    id: int
+    anilist_id: Optional[int] = None
+    mal_id: Optional[int] = None
+    title_romaji: str
+    title_english: Optional[str] = None
+    title_native: Optional[str] = None
+    description: Optional[str] = None
+    cover_image_large: Optional[str] = None
+    cover_image_medium: Optional[str] = None
+    banner_image: Optional[str] = None
+    status: Optional[str] = None
+    format: Optional[str] = None
+    episodes: Optional[int] = None
+    duration: Optional[int] = None
+    season: Optional[str] = None
+    season_year: Optional[int] = None
+    start_date: Optional[date] = None
+    end_date: Optional[date] = None
+    avg_score: Optional[float] = None
+    popularity: Optional[int] = None
+    broadcast_day: Optional[str] = None
+    broadcast_time: Optional[str] = None
+    next_airing_episode: Optional[int] = None
+    next_airing_at: Optional[int] = None
+    release_tag: Optional[str] = None
+    release_status: Optional[str] = None
+    trailer_url: Optional[str] = None
+    source: str = "anilist"
+    is_custom: bool = False
+    genres: List[str] = []
+    studios: List[str] = []
+    updated_at: Optional[datetime] = None
+
+    @field_validator("cover_image_large", "cover_image_medium", "banner_image", mode="before")
+    @classmethod
+    def normalize_upcoming_images(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_media_url(v)
+
+
+class UpcomingKpiSummary(BaseModel):
+    total_upcoming: int = 0
+    confirmed_date: int = 0
+    season_locked: int = 0
+    tba_or_production: int = 0
+    custom_count: int = 0
+    weekly_schedule_count: int = 0
+
+
+class AdminUpcomingListResponse(BaseModel):
+    items: List[UpcomingAnimeItem]
+    total: int
+    page: int
+    per_page: int
+    total_pages: int
+    kpis: UpcomingKpiSummary
+
+
+class WeeklyScheduleSlotItem(BaseModel):
+    id: int
+    anime_id: int
+    anilist_id: Optional[int] = None
+    anilist_schedule_id: Optional[int] = None
+    title_romaji: str
+    title_english: Optional[str] = None
+    cover_image_large: Optional[str] = None
+    banner_image: Optional[str] = None
+    format: Optional[str] = None
+    status: Optional[str] = None
+    episodes: Optional[int] = None
+    episode: int
+    airing_at: int
+    time_until_airing: int = 0
+    broadcast_day: Optional[str] = None
+    broadcast_time: Optional[str] = None
+    avg_score: Optional[float] = None
+    popularity: Optional[int] = None
+    genres: List[str] = []
+    studios: List[str] = []
+    available_languages: List[str] = []
+    is_dubbed: bool = False
+    is_custom_override: bool = False
+    is_custom_anime: bool = False
+    source: str = "anilist"
+    synced_at: Optional[datetime] = None
+
+    @field_validator("cover_image_large", "banner_image", mode="before")
+    @classmethod
+    def normalize_slot_images(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_media_url(v)
+
+
+class WeeklyScheduleDayBucket(BaseModel):
+    day_index: int
+    date_iso: str
+    weekday: str
+    is_today: bool = False
+    count: int = 0
+    items: List[WeeklyScheduleSlotItem] = []
+
+
+class WeeklyScheduleCacheMeta(BaseModel):
+    cache_source: str = "db"  # "redis_or_memory", "db_rebuilt", "live_sync"
+    cached_at: Optional[str] = None
+    expires_at: Optional[str] = None
+    ttl_seconds: int = 86400
+    last_daily_sync_at: Optional[str] = None
+    last_daily_sync_date: Optional[str] = None
+    last_daily_sync_status: str = "NEVER"
+    synced_today: bool = False
+    next_scheduled_sync_at: Optional[str] = None
+    sync_hour_utc: int = 3
+    upcoming_synced_count: int = 0
+    schedule_synced_count: int = 0
+
+
+class AdminWeeklyScheduleResponse(BaseModel):
+    days: List[WeeklyScheduleDayBucket] = []
+    total_slots: int = 0
+    tz_offset_min: int = 0
+    cache_meta: WeeklyScheduleCacheMeta
+
+
+class AdminScheduleSlotUpsert(BaseModel):
+    episode: int = Field(..., ge=1, le=5000)
+    airing_at: int = Field(..., ge=0)
+    broadcast_day: Optional[str] = Field(None, max_length=20)
+    broadcast_time: Optional[str] = Field(None, max_length=20)
+    is_custom_override: bool = True
+
+
+class UpcomingSyncTriggerRequest(BaseModel):
+    force: bool = False
+
+
+class UpcomingSyncTriggerResponse(BaseModel):
+    status: str  # "SUCCESS", "SKIPPED", "FAILED"
+    skipped: bool = False
+    reason: Optional[str] = None
+    synced_at: Optional[str] = None
+    upcoming_synced: int = 0
+    schedule_synced: int = 0
+    cache_meta: WeeklyScheduleCacheMeta
+
+
+class UpcomingSyncStatusResponse(BaseModel):
+    cache_meta: WeeklyScheduleCacheMeta
+    recent_logs: List[SyncLogResponse] = []
 
 
 

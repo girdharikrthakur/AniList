@@ -1,25 +1,59 @@
 import collections
+from datetime import datetime, timezone
+import json
 import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 from typing import Any, Dict, List, Optional
 import uuid
 
 from app.config import settings
+from app.core.observability import (
+    get_current_trace_id,
+    redact_inline_secrets,
+    request_id_ctx,
+)
 
 LOG_DIR = Path(settings.LOG_DIR)
 APP_LOG_PATH = LOG_DIR / "app.log"
 ERROR_LOG_PATH = LOG_DIR / "error.log"
 
-# Circular in-memory buffer for ultra-fast dashboard queries
 MAX_BUFFER_RECORDS = 1000
 _log_buffer: collections.deque = collections.deque(maxlen=MAX_BUFFER_RECORDS)
 _buffer_lock = threading.Lock()
 _initialized = False
+
+
+class UTCJsonFormatter(logging.Formatter):
+    """Structured single-line UTC JSON log formatter with request_id and secret redaction."""
+
+    converter = time.gmtime
+
+    def format(self, record: logging.LogRecord) -> str:
+        dt = datetime.fromtimestamp(record.created, tz=timezone.utc)
+        payload: Dict[str, Any] = {
+            "timestamp": dt.strftime("%Y-%m-%dT%H:%M:%S.") + f"{int(dt.microsecond / 1000):03d}Z",
+            "level": record.levelname,
+            "logger": record.name,
+            "request_id": request_id_ctx.get(),
+            "pid": os.getpid(),
+            "message": redact_inline_secrets(record.getMessage()),
+        }
+        trace_id = get_current_trace_id()
+        if trace_id:
+            payload["trace_id"] = trace_id
+        if record.exc_info:
+            payload["traceback"] = self.formatException(record.exc_info)
+        return json.dumps(payload, default=str)
+
+
+class UTCStdoutStreamHandler(logging.StreamHandler):
+    """Distinct stdout handler class to avoid colliding with test harness capture streams."""
 
 
 class RingBufferHandler(logging.Handler):
@@ -30,16 +64,17 @@ class RingBufferHandler(logging.Handler):
             tb = None
             if record.exc_info:
                 import traceback
+
                 tb = "".join(traceback.format_exception(*record.exc_info))
 
+            dt = datetime.fromtimestamp(record.created, tz=timezone.utc)
             entry: Dict[str, Any] = {
                 "id": uuid.uuid4().hex[:10],
-                "timestamp": self.formatter.formatTime(record, "%Y-%m-%d %H:%M:%S")
-                if self.formatter
-                else time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(record.created)),
+                "timestamp": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
                 "level": record.levelname,
                 "logger": record.name,
-                "message": record.getMessage(),
+                "request_id": request_id_ctx.get(),
+                "message": redact_inline_secrets(record.getMessage()),
                 "traceback": tb,
             }
             with _buffer_lock:
@@ -49,63 +84,74 @@ class RingBufferHandler(logging.Handler):
 
 
 def setup_logging() -> None:
-    """Initialize persistent rotating file handlers and ring buffer for AniTrack."""
+    """Initialize structured UTC JSON stdout logging, optional file logs, and Admin ring buffer."""
     global _initialized
     if _initialized:
         return
 
-    # Ensure log directory exists
-    LOG_DIR.mkdir(parents=True, exist_ok=True)
+    log_level = getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO)
+    use_json = str(getattr(settings, "LOG_FORMAT", "json")).lower() != "text"
 
-    log_format = "%(asctime)s [%(levelname)s] [%(name)s] %(message)s"
-    date_format = "%Y-%m-%d %H:%M:%S"
-    formatter = logging.Formatter(fmt=log_format, datefmt=date_format)
+    if use_json:
+        stdout_formatter: logging.Formatter = UTCJsonFormatter()
+    else:
+        stdout_formatter = logging.Formatter(
+            fmt="%(asctime)s [%(levelname)s] [%(name)s] %(message)s",
+            datefmt="%Y-%m-%dT%H:%M:%SZ",
+        )
+        stdout_formatter.converter = time.gmtime
 
-    # 1. Main rotating app log (INFO and higher)
-    app_handler = RotatingFileHandler(
-        filename=str(APP_LOG_PATH),
-        maxBytes=settings.LOG_MAX_BYTES,
-        backupCount=settings.LOG_BACKUP_COUNT,
-        encoding="utf-8",
-    )
-    app_handler.setLevel(getattr(logging, settings.LOG_LEVEL.upper(), logging.INFO))
-    app_handler.setFormatter(formatter)
-
-    # 2. Dedicated error & crash log (ERROR and CRITICAL only)
-    error_handler = RotatingFileHandler(
-        filename=str(ERROR_LOG_PATH),
-        maxBytes=settings.LOG_MAX_BYTES,
-        backupCount=settings.LOG_BACKUP_COUNT,
-        encoding="utf-8",
-    )
-    error_handler.setLevel(logging.ERROR)
-    error_handler.setFormatter(formatter)
-
-    # 3. In-memory buffer handler for admin dashboard
-    buffer_handler = RingBufferHandler()
-    buffer_handler.setLevel(logging.INFO)
-    buffer_handler.setFormatter(formatter)
-
-    # Attach handlers to root logger
     root_logger = logging.getLogger()
-    root_logger.setLevel(logging.INFO)
+    root_logger.setLevel(log_level)
 
-    # Prevent duplicate handlers on re-entry
     existing_handler_types = {type(h) for h in root_logger.handlers}
-    if RotatingFileHandler not in existing_handler_types:
+
+    if UTCStdoutStreamHandler not in existing_handler_types:
+        stdout_handler = UTCStdoutStreamHandler(stream=sys.stdout)
+        stdout_handler.setLevel(log_level)
+        stdout_handler.setFormatter(stdout_formatter)
+        root_logger.addHandler(stdout_handler)
+
+    if settings.LOG_TO_FILE and RotatingFileHandler not in existing_handler_types:
+        LOG_DIR.mkdir(parents=True, exist_ok=True)
+        app_handler = RotatingFileHandler(
+            filename=str(APP_LOG_PATH),
+            maxBytes=settings.LOG_MAX_BYTES,
+            backupCount=settings.LOG_BACKUP_COUNT,
+            encoding="utf-8",
+            delay=True,
+        )
+        app_handler.setLevel(log_level)
+        app_handler.setFormatter(stdout_formatter)
+
+        error_handler = RotatingFileHandler(
+            filename=str(ERROR_LOG_PATH),
+            maxBytes=settings.LOG_MAX_BYTES,
+            backupCount=settings.LOG_BACKUP_COUNT,
+            encoding="utf-8",
+            delay=True,
+        )
+        error_handler.setLevel(logging.ERROR)
+        error_handler.setFormatter(stdout_formatter)
+
         root_logger.addHandler(app_handler)
         root_logger.addHandler(error_handler)
+
     if RingBufferHandler not in existing_handler_types:
+        buffer_handler = RingBufferHandler()
+        buffer_handler.setLevel(logging.INFO)
+        buffer_handler.setFormatter(stdout_formatter)
         root_logger.addHandler(buffer_handler)
 
-    # Ensure AniTrack child loggers inherit or log appropriately
     for name in ["anitrack.backend", "anitrack.http", "anitrack.worker", "uvicorn.error"]:
         lg = logging.getLogger(name)
-        lg.setLevel(logging.INFO)
+        lg.setLevel(log_level)
 
     _initialized = True
     logging.getLogger("anitrack.backend").info(
-        f"Server logging initialized: app_log={APP_LOG_PATH.name}, error_log={ERROR_LOG_PATH.name}"
+        "Server logging initialized: format=%s log_to_file=%s",
+        "json" if use_json else "text",
+        settings.LOG_TO_FILE,
     )
 
 
@@ -120,20 +166,16 @@ def get_recent_logs(
     target_level = level.upper() if level and level.upper() != "ALL" else None
     search_term = search.lower().strip() if search else None
 
-    # If error logs requested, we can read directly from error.log or filter memory buffer
     if log_type == "error" and ERROR_LOG_PATH.exists():
         return _read_logs_from_file(ERROR_LOG_PATH, target_level, search_term, limit)
 
-    # Default: read from high-performance in-memory ring buffer
     with _buffer_lock:
         records = list(_log_buffer)
 
-    # If buffer is empty or user requested more records than buffer holds, read from file
     if len(records) < 5 and APP_LOG_PATH.exists():
         return _read_logs_from_file(APP_LOG_PATH, target_level, search_term, limit)
 
     filtered = []
-    # Reverse so newest logs appear first
     for rec in reversed(records):
         if target_level and rec["level"] != target_level:
             continue
@@ -156,33 +198,33 @@ def _read_logs_from_file(
     search_term: Optional[str],
     limit: int,
 ) -> List[Dict[str, Any]]:
-    """Tail-read logs from disk file with multi-line traceback awareness."""
+    """Tail-read structured JSON or legacy plain-text logs from disk safely."""
     if not file_path.exists():
         return []
 
     lines: List[str] = []
     try:
         with open(file_path, "r", encoding="utf-8", errors="replace") as f:
-            # Read last ~2000 lines for efficiency
             f.seek(0, os.SEEK_END)
             size = f.tell()
-            read_size = min(size, 250_000)  # max ~250KB tail
+            read_size = min(size, 250_000)
             f.seek(size - read_size, os.SEEK_SET)
             content = f.read()
             lines = content.splitlines()
     except Exception as exc:
-        return [{
-            "id": "err",
-            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "level": "ERROR",
-            "logger": "anitrack.logging",
-            "message": f"Failed to read log file {file_path.name}: {exc}",
-            "traceback": None,
-        }]
+        return [
+            {
+                "id": "err",
+                "timestamp": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "level": "ERROR",
+                "logger": "anitrack.logging",
+                "message": f"Failed to read log file {file_path.name}: {exc}",
+                "traceback": None,
+            }
+        ]
 
-    # Regex for standard log header: 2026-11-14 21:40:00 [LEVEL] [logger] Message
     log_line_regex = re.compile(
-        r"^(\d{4}-\d{2}-\d{2}\s\d{2}:\d{2}:\d{2})\s+\[([A-Z]+)\]\s+\[(.*?)\]\s+(.*)$"
+        r"^(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}:\d{2}Z?)\s+\[([A-Z]+)\]\s+\[(.*?)\]\s+(.*)$"
     )
 
     entries: List[Dict[str, Any]] = []
@@ -190,6 +232,32 @@ def _read_logs_from_file(
     tb_buffer: List[str] = []
 
     for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("{"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, dict) and "message" in parsed:
+                    if current_entry:
+                        if tb_buffer:
+                            current_entry["traceback"] = "\n".join(tb_buffer)
+                        entries.append(current_entry)
+                        tb_buffer = []
+                        current_entry = None
+                    entries.append(
+                        {
+                            "id": uuid.uuid4().hex[:10],
+                            "timestamp": str(parsed.get("timestamp", "")),
+                            "level": str(parsed.get("level", "INFO")).upper(),
+                            "logger": str(parsed.get("logger", "anitrack")),
+                            "request_id": parsed.get("request_id"),
+                            "message": str(parsed.get("message", "")),
+                            "traceback": parsed.get("traceback"),
+                        }
+                    )
+                    continue
+            except Exception:
+                pass
+
         match = log_line_regex.match(line)
         if match:
             if current_entry:
@@ -197,7 +265,6 @@ def _read_logs_from_file(
                     current_entry["traceback"] = "\n".join(tb_buffer)
                 entries.append(current_entry)
                 tb_buffer = []
-
             ts, lvl, lgr, msg = match.groups()
             current_entry = {
                 "id": uuid.uuid4().hex[:10],
@@ -216,7 +283,6 @@ def _read_logs_from_file(
             current_entry["traceback"] = "\n".join(tb_buffer)
         entries.append(current_entry)
 
-    # Filter and reverse (newest first)
     filtered = []
     for entry in reversed(entries):
         if target_level and entry["level"] != target_level:
@@ -235,18 +301,20 @@ def _read_logs_from_file(
 
 
 def get_log_stats() -> Dict[str, Any]:
-    """Return disk sizes, line counts, and metadata for server log files."""
+    """Return disk sizes and metadata for server log files."""
+
     def _file_info(p: Path) -> Dict[str, Any]:
         if not p.exists():
             return {"exists": False, "size_bytes": 0, "size_human": "0 KB", "last_modified": None}
         st = p.stat()
         size_kb = st.st_size / 1024
         size_str = f"{size_kb:.1f} KB" if size_kb < 1024 else f"{(size_kb / 1024):.2f} MB"
+        dt = datetime.fromtimestamp(st.st_mtime, tz=timezone.utc)
         return {
             "exists": True,
             "size_bytes": st.st_size,
             "size_human": size_str,
-            "last_modified": time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(st.st_mtime)),
+            "last_modified": dt.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
 
     return {

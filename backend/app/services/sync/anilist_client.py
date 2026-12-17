@@ -187,6 +187,7 @@ query ($id: Int) {
 MEDIA_RELATIONS_AIRING_QUERY = """
 query ($id: Int) {
   Media(id: $id, type: ANIME) {
+    source
     nextAiringEpisode {
       episode
       airingAt
@@ -437,7 +438,7 @@ class AniListClient:
 
         t0 = time.monotonic()
         breaker = http_pool.breaker("anilist")
-        if breaker.is_open:
+        if breaker.should_block(is_interactive=(priority == RequestPriority.INTERACTIVE)):
             SourceLogger.fire_and_forget(
                 "anilist",
                 action,
@@ -641,6 +642,7 @@ class AniListClient:
         min_score: Optional[float] = None,
         sort: Optional[List[str]] = None,
         priority: int = RequestPriority.INTERACTIVE,
+        raise_on_error: bool = False,
     ) -> Tuple[List[Dict[str, Any]], bool]:
         """Fetch catalog page alongside AniList's Page.pageInfo.hasNextPage flag."""
         variables: Dict[str, Any] = {
@@ -695,6 +697,8 @@ class AniListClient:
             return media, has_next
         except Exception as e:
             logger.warning(f"Failed to fetch AniList catalog (page={page}, genre={genre}, sort={sort}): {e}")
+            if raise_on_error:
+                raise
             return [], False
 
     async def get_catalog(
@@ -733,7 +737,12 @@ class AniListClient:
         )
         return media
 
-    async def get_trending(self, page: int = 1, per_page: int = 20) -> List[Dict[str, Any]]:
+    async def get_trending(
+        self,
+        page: int = 1,
+        per_page: int = 20,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> List[Dict[str, Any]]:
         """Fetch trending anime with error resilience."""
         try:
             data = await self._post(
@@ -741,13 +750,21 @@ class AniListClient:
                 {"page": page, "perPage": per_page},
                 action="get_trending",
                 item_identifier=f"trending:page_{page}",
+                priority=priority,
             )
             return data.get("Page", {}).get("media", [])
         except Exception as e:
             logger.warning(f"Failed to fetch trending anime from AniList (page={page}): {e}")
             return []
 
-    async def get_seasonal(self, season: str, year: int, page: int = 1, per_page: int = 20) -> List[Dict[str, Any]]:
+    async def get_seasonal(
+        self,
+        season: str,
+        year: int,
+        page: int = 1,
+        per_page: int = 20,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> List[Dict[str, Any]]:
         """Fetch anime for a specific season (e.g. FALL, 2024) with error resilience."""
         try:
             data = await self._post(
@@ -760,13 +777,20 @@ class AniListClient:
                 },
                 action="get_seasonal",
                 item_identifier=f"seasonal:{season}_{year}",
+                priority=priority,
             )
             return data.get("Page", {}).get("media", [])
         except Exception as e:
             logger.warning(f"Failed to fetch seasonal anime ({season} {year}) from AniList: {e}")
             return []
 
-    async def search(self, query: str, page: int = 1, per_page: int = 20) -> List[Dict[str, Any]]:
+    async def search(
+        self,
+        query: str,
+        page: int = 1,
+        per_page: int = 20,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> List[Dict[str, Any]]:
         """Search anime by title keyword with error resilience."""
         try:
             data = await self._post(
@@ -778,13 +802,21 @@ class AniListClient:
                 },
                 action="search",
                 item_identifier=f"search:{query}",
+                priority=priority,
             )
             return data.get("Page", {}).get("media", [])
         except Exception as e:
             logger.warning(f"Failed to query AniList search for '{query}': {e}")
             return []
 
-    async def get_airing_schedule(self, start_timestamp: int, end_timestamp: int, page: int = 1, per_page: int = 50) -> List[Dict[str, Any]]:
+    async def get_airing_schedule(
+        self,
+        start_timestamp: int,
+        end_timestamp: int,
+        page: int = 1,
+        per_page: int = 50,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> List[Dict[str, Any]]:
         """Fetch weekly airing schedule from AniList."""
         try:
             data = await self._post(
@@ -797,6 +829,7 @@ class AniListClient:
                 },
                 action="get_airing_schedule",
                 item_identifier=f"airing_schedule:{start_timestamp}_{end_timestamp}",
+                priority=priority,
             )
             return data.get("Page", {}).get("airingSchedules", [])
         except Exception as e:

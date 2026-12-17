@@ -1,16 +1,8 @@
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, field_serializer, field_validator
+from pydantic import Field, field_validator
 from app.schemas.anime import AnimeListItem
-
-
-def _format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
-    """Serialize datetime as standard UTC ISO-8601 string with trailing 'Z'."""
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.isoformat().replace("+00:00", "Z")
+from app.schemas.base import UtcBaseModel as BaseModel
 
 
 ALLOWED_CATEGORIES = {
@@ -105,10 +97,6 @@ class UserBehaviorInsightsResponse(BaseModel):
     days_active: int = 0
     last_event_at: Optional[datetime] = None
 
-    @field_serializer("last_event_at", check_fields=False)
-    def serialize_last_event_at(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
 
 class UserTimelineEventItem(BaseModel):
     id: int
@@ -123,10 +111,6 @@ class UserTimelineEventItem(BaseModel):
     platform: Optional[str] = None
     properties_json: Optional[str] = None
     created_at: datetime
-
-    @field_serializer("created_at", check_fields=False)
-    def serialize_created_at(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
 
 
 class UserTimelineResponse(BaseModel):
@@ -336,10 +320,6 @@ class RawBehaviorEventItem(BaseModel):
     properties_json: Optional[str] = None
     client_timestamp: Optional[datetime] = None
     created_at: datetime
-
-    @field_serializer("client_timestamp", "created_at", check_fields=False)
-    def serialize_raw_ts(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
 
 
 class RawBehaviorEventsResponse(BaseModel):

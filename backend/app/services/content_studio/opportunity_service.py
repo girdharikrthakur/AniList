@@ -10,13 +10,16 @@ from __future__ import annotations
 import json
 import logging
 import math
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from sqlalchemy import and_, case, desc, func, or_, select
+
+from app.core.time_utils import utc_now
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import joinedload, selectinload
 
+from app.db.query_utils import escape_like
 from app.models.admin import SearchTelemetry
 from app.models.analytics import BehaviorEvent
 from app.models.anime import Anime
@@ -87,7 +90,7 @@ def _calculate_freshness_score(anime: Anime) -> float:
         base = 45.0
 
     # Year recency bonus
-    curr_year = datetime.utcnow().year
+    curr_year = utc_now().year
     anime_year = anime.season_year or (anime.start_date.year if anime.start_date else None)
     if anime_year:
         if anime_year >= curr_year:
@@ -99,7 +102,7 @@ def _calculate_freshness_score(anime: Anime) -> float:
 
     # Start date recency within last 90 days
     if anime.start_date:
-        days_since_start = (datetime.utcnow().date() - anime.start_date).days
+        days_since_start = (utc_now().date() - anime.start_date).days
         if 0 <= days_since_start <= 90:
             base += 10.0
 
@@ -219,7 +222,7 @@ def _build_explainability_rationale(
     # Freshness
     if (anime.status or "").upper() == "RELEASING":
         why_selected.append(f"Currently broadcasting ({anime.season or ''} {anime.season_year or ''}).")
-    elif anime.season_year and anime.season_year >= datetime.utcnow().year:
+    elif anime.season_year and anime.season_year >= utc_now().year:
         why_selected.append(f"Recent seasonal release ({anime.season_year}).")
 
     # Platform Fit
@@ -409,7 +412,7 @@ async def _fetch_candidate_anime(db: AsyncSession, active_anime_ids: Set[int]) -
     if active_anime_ids:
         conditions.append(Anime.id.in_(active_anime_ids))
     conditions.append(Anime.status == "RELEASING")
-    conditions.append(Anime.season_year == datetime.utcnow().year)
+    conditions.append(Anime.season_year == utc_now().year)
 
     stmt = (
         select(Anime)
@@ -527,7 +530,7 @@ async def discover_opportunities(
     w_gap = _norm_w((weights or {}).get("content_gap"), WEIGHT_GAP)
     w_freshness = _norm_w((weights or {}).get("freshness"), WEIGHT_FRESHNESS)
 
-    now = datetime.utcnow()
+    now = utc_now()
     cutoff_30d = now - timedelta(days=30)
     w1_start = now - timedelta(days=4)
     w2_start = now - timedelta(days=8)
@@ -542,7 +545,7 @@ async def discover_opportunities(
                 joinedload(ContentOpportunity.character),
             )
             .where(ContentOpportunity.status == "discovered")
-            .where(ContentOpportunity.created_at >= recent_cutoff)
+            .where(ContentOpportunity.updated_at >= recent_cutoff)
             .where(ContentOpportunity.score >= min_score)
             .order_by(desc(ContentOpportunity.score))
             .limit(limit)
@@ -795,7 +798,9 @@ async def discover_opportunities(
     await db.commit()
 
     # Re-fetch with relationships loaded
-    persisted_ids = [opp.id for opp in persisted_opportunities]
+    persisted_ids = [opp.id for opp in persisted_opportunities if opp.id is not None]
+    if not persisted_ids:
+        return []
     stmt_final = (
         select(ContentOpportunity)
         .options(
@@ -838,7 +843,7 @@ async def update_opportunity_status(
     if not opp:
         return None
     opp.status = status
-    opp.updated_at = datetime.utcnow()
+    opp.updated_at = utc_now()
     await db.commit()
     await db.refresh(opp)
     return opp
@@ -863,12 +868,12 @@ async def list_opportunities(
         stmt = stmt.where(ContentOpportunity.character_id == params.character_id)
     if params.min_score is not None:
         stmt = stmt.where(ContentOpportunity.score >= params.min_score)
-    if params.search:
-        search_term = f"%{params.search.strip()}%"
-        stmt = stmt.where(ContentOpportunity.topic.ilike(search_term))
-    if params.platform:
-        platform_term = f"%{params.platform.strip()}%"
-        stmt = stmt.where(ContentOpportunity.target_platforms_json.ilike(platform_term))
+    if params.search and params.search.strip():
+        search_term = f"%{escape_like(params.search.strip())}%"
+        stmt = stmt.where(ContentOpportunity.topic.ilike(search_term, escape="\\"))
+    if params.platform and params.platform.strip():
+        platform_term = f"%{escape_like(params.platform.strip())}%"
+        stmt = stmt.where(ContentOpportunity.target_platforms_json.ilike(platform_term, escape="\\"))
 
     # Total count query
     count_stmt = select(func.count()).select_from(stmt.subquery())
@@ -892,7 +897,7 @@ async def create_opportunity(
     create_data: ContentOpportunityCreate,
 ) -> ContentOpportunity:
     """Manually create or inject a content opportunity."""
-    now = datetime.utcnow()
+    now = utc_now()
     rationale_str = (
         json.dumps(create_data.rationale)
         if create_data.rationale
@@ -947,7 +952,7 @@ async def update_opportunity(
     for field, val in update_dict.items():
         setattr(opp, field, val)
 
-    opp.updated_at = datetime.utcnow()
+    opp.updated_at = utc_now()
     await db.commit()
     await db.refresh(opp)
     return opp

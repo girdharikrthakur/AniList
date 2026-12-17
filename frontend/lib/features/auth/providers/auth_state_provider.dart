@@ -1,9 +1,11 @@
+import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/storage_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
+import 'package:anitrack/core/services/offline_mutation_queue.dart';
 import 'package:anitrack/core/utils/device_fingerprint_util.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
 
@@ -180,11 +182,17 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
   final Dio _dio;
   final TokenStorage _tokenStorage;
   final DataCacheService _cache;
+  final OfflineMutationQueue _offlineQueue;
 
   static const _cachedUserKey = 'cached_current_user';
 
-  AuthStateNotifier(this._dio, this._tokenStorage, this._cache)
-      : super(const AuthInitial()) {
+  AuthStateNotifier(
+    this._dio,
+    this._tokenStorage,
+    this._cache, {
+    OfflineMutationQueue? offlineQueue,
+  })  : _offlineQueue = offlineQueue ?? OfflineMutationQueue(),
+        super(const AuthInitial()) {
     checkAuthStatus();
   }
 
@@ -198,14 +206,25 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     }
   }
 
-  Future<void> _clearUserCaches() async {
+  Future<void> _clearUserCaches({
+    bool clearOfflineQueue = false,
+    int? userId,
+  }) async {
     await _cache.clearDomain(CacheDomain.user);
     await _cache.clearDomain(CacheDomain.community);
+    EtagCacheInterceptor.instance.clear();
+    if (clearOfflineQueue) {
+      if (userId != null) {
+        await _offlineQueue.clearForUser(userId);
+      } else {
+        await _offlineQueue.clearAll();
+      }
+    }
   }
 
   Future<void> handleSessionExpired() async {
     await _tokenStorage.clearTokens();
-    await _clearUserCaches();
+    await _clearUserCaches(clearOfflineQueue: false);
     if (mounted) {
       state = const Unauthenticated(error: 'Your session has expired. Please sign in again.');
     }
@@ -237,6 +256,25 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     );
   }
 
+  Map<String, dynamic> _normalizeFetchedUserMap(
+    Map<String, dynamic> raw, {
+    UserModel? previous,
+  }) {
+    final normalized = Map<String, dynamic>.from(raw);
+    final rawCompleted = normalized['profile_completed'] as bool? ?? false;
+    final hasRegion =
+        (normalized['country_code'] as String?)?.trim().isNotEmpty ?? false;
+    final hasUsernameTimestamp = normalized['username_updated_at'] != null;
+    final wasCompletedSameUser = previous != null &&
+        previous.id == normalized['id'] &&
+        previous.profileCompleted &&
+        hasRegion;
+    if (!rawCompleted && ((hasRegion && hasUsernameTimestamp) || wasCompletedSameUser)) {
+      normalized['profile_completed'] = true;
+    }
+    return normalized;
+  }
+
   Future<void> checkAuthStatus() async {
     final token = await _tokenStorage.getAccessToken();
     if (token == null || token.isEmpty) {
@@ -257,7 +295,10 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     try {
       final res = await _dio.get('/auth/me');
       if (res.statusCode == 200) {
-        final raw = res.data as Map<String, dynamic>;
+        final raw = _normalizeFetchedUserMap(
+          Map<String, dynamic>.from(res.data as Map),
+          previous: cachedUser,
+        );
         final user = UserModel.fromJson(raw);
         await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, raw);
         state = Authenticated(user: user, accessToken: token);
@@ -267,12 +308,16 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
         state = const Unauthenticated();
       }
     } on DioException catch (e) {
-      if (e.response?.statusCode == 401) {
+      final status = e.response?.statusCode;
+      final refreshTransient = e.requestOptions.extra['_refresh_transient_error'] == true;
+      final isExternalOauth =
+          e.response?.headers.value('x-auth-scope')?.toLowerCase().trim() == 'external_oauth';
+      if (status == 401 && !refreshTransient && !isExternalOauth) {
         await _tokenStorage.clearTokens();
         await _clearUserCaches();
         state = const Unauthenticated();
       } else if (cachedUser != null) {
-        // Offline resilience: retain cached authenticated user
+        // Offline / transient resilience: retain cached authenticated user and tokens
         state = Authenticated(user: cachedUser, accessToken: token);
       } else {
         state = const Unauthenticated(error: 'Offline mode: server unreachable');
@@ -293,7 +338,10 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     try {
       final res = await _dio.get('/auth/me');
       if (res.statusCode == 200) {
-        final raw = res.data as Map<String, dynamic>;
+        final raw = _normalizeFetchedUserMap(
+          Map<String, dynamic>.from(res.data as Map),
+          previous: current.user,
+        );
         final user = UserModel.fromJson(raw);
         await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, raw);
         if (mounted) {
@@ -328,6 +376,8 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     }
 
     final user = UserModel.fromJson(rawUser);
+    EtagCacheInterceptor.instance.clear();
+    await _offlineQueue.clearForOtherUsers(user.id);
     await _cache.clearDomain(CacheDomain.community);
     await _cache.syncAfterLocalMutation(_dio);
     await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
@@ -997,6 +1047,8 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
   Future<({bool ok, String? error})> updateProfile({
     String? username,
     String? avatarUrl,
+    String? countryCode,
+    bool? profileCompleted,
   }) async {
     if (state is! Authenticated) {
       return (ok: false, error: 'Please sign in first.');
@@ -1005,6 +1057,12 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     final payload = <String, dynamic>{};
     if (username != null) payload['username'] = username.trim();
     if (avatarUrl != null) payload['avatar_url'] = avatarUrl.trim();
+    if (countryCode != null && countryCode.trim().isNotEmpty) {
+      payload['country_code'] = countryCode.trim().toUpperCase();
+    }
+    if (profileCompleted != null) {
+      payload['profile_completed'] = profileCompleted;
+    }
     try {
       final res = await _dio.patch('/auth/me', data: payload);
       final rawUser = Map<String, dynamic>.from(res.data as Map);
@@ -1022,6 +1080,164 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
         ok: false,
         error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'profile update'),
       );
+    }
+  }
+
+  Future<({bool ok, UserModel? user, String? error})> uploadAvatar({
+    required Uint8List bytes,
+    required String filename,
+  }) async {
+    if (state is! Authenticated) {
+      return (ok: false, user: null, error: 'Please sign in first.');
+    }
+    final current = state as Authenticated;
+    try {
+      final formData = FormData.fromMap({
+        'file': MultipartFile.fromBytes(bytes, filename: filename),
+      });
+      final res = await _dio.post('/auth/me/avatar', data: formData);
+      final rawUser = Map<String, dynamic>.from(res.data as Map);
+      final updatedUser = UserModel.fromJson(rawUser);
+      await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
+      if (mounted) {
+        state = Authenticated(user: updatedUser, accessToken: current.accessToken);
+      }
+      return (ok: true, user: updatedUser, error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, user: null, error: detail ?? 'Failed to upload profile image.');
+    } catch (e) {
+      return (
+        ok: false,
+        user: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'avatar upload'),
+      );
+    }
+  }
+
+  Future<({bool ok, UserModel? user, String? error})> deleteSavedAvatar(
+    String avatarUrl,
+  ) async {
+    if (state is! Authenticated) {
+      return (ok: false, user: null, error: 'Please sign in first.');
+    }
+    final current = state as Authenticated;
+    try {
+      final res = await _dio.delete(
+        '/auth/me/avatars',
+        queryParameters: {'url': avatarUrl},
+      );
+      final rawUser = Map<String, dynamic>.from(res.data as Map);
+      final updatedUser = UserModel.fromJson(rawUser);
+      await _cache.writeEnvelope(CacheDomain.user, _cachedUserKey, rawUser);
+      if (mounted) {
+        state = Authenticated(user: updatedUser, accessToken: current.accessToken);
+      }
+      return (ok: true, user: updatedUser, error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, user: null, error: detail ?? 'Failed to remove saved avatar.');
+    } catch (e) {
+      return (
+        ok: false,
+        user: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'avatar removal'),
+      );
+    }
+  }
+
+  Future<
+      ({
+        bool ok,
+        String? error,
+        int? cooldownSeconds,
+        String? deliveryStatus,
+        String? deliveryProvider,
+        String? message,
+      })> sendPhoneLoginOtp(String phoneNumber) async {
+    try {
+      final res = await _dio.post(
+        '/auth/phone-login/send-otp',
+        data: {'phone_number': phoneNumber.trim()},
+      );
+      final data = res.data is Map ? Map<String, dynamic>.from(res.data as Map) : null;
+      return (
+        ok: true,
+        error: null,
+        cooldownSeconds: (data?['cooldown_seconds'] as num?)?.toInt() ?? 60,
+        deliveryStatus: data?['delivery_status']?.toString() ?? 'sent',
+        deliveryProvider: data?['delivery_provider']?.toString(),
+        message: data?['message']?.toString(),
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      final retryAfter = int.tryParse(e.response?.headers.value('retry-after') ?? '');
+      return (
+        ok: false,
+        error: detail ?? 'Unable to send SMS login code.',
+        cooldownSeconds: retryAfter,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'SMS verification'),
+        cooldownSeconds: null,
+        deliveryStatus: 'failed',
+        deliveryProvider: null,
+        message: null,
+      );
+    }
+  }
+
+  Future<LoginAttemptResult> verifyPhoneLoginOtp({
+    required String phoneNumber,
+    required String code,
+  }) async {
+    state = const AuthLoading();
+    try {
+      final trustedToken = await _tokenStorage.getTrustedDeviceToken();
+      final fingerprint = await DeviceFingerprintUtil.getOrComputeFingerprint();
+      final res = await _dio.post(
+        '/auth/phone-login/verify-otp',
+        data: {
+          'phone_number': phoneNumber.trim(),
+          'code': code.trim(),
+          if (trustedToken != null && trustedToken.isNotEmpty)
+            'trusted_device_token': trustedToken,
+          'device_fingerprint': fingerprint,
+        },
+      );
+      final rawData = res.data;
+      if (rawData is! Map) {
+        const msg = 'Unexpected SMS sign-in response.';
+        state = const Unauthenticated(error: msg);
+        return const LoginAttemptResult(ok: false, error: msg);
+      }
+      final data = Map<String, dynamic>.from(rawData);
+      final challenge = _parseTwoFactorChallenge(data);
+      if (challenge != null) {
+        state = const Unauthenticated();
+        return LoginAttemptResult(ok: false, challenge: challenge);
+      }
+
+      await _completeAuthSession(data);
+      return const LoginAttemptResult(
+        ok: true,
+        deliveryStatus: 'verified',
+        deliveryChannel: 'sms',
+      );
+    } on DioException catch (e) {
+      final msg = AppErrorFormatter.extractDetailMessage(e.response?.data) ??
+          'Invalid SMS verification code.';
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg, deliveryStatus: 'failed');
+    } catch (e) {
+      final msg = AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'SMS sign-in');
+      state = Unauthenticated(error: msg);
+      return LoginAttemptResult(ok: false, error: msg, deliveryStatus: 'failed');
     }
   }
 
@@ -1222,6 +1438,122 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
     }
   }
 
+  Future<({
+    bool ok,
+    List<Map<String, dynamic>> sessions,
+    bool isStaffCapped,
+    int? maxSessions,
+    String? error,
+  })> listActiveSessions() async {
+    if (state is! Authenticated) {
+      return (
+        ok: false,
+        sessions: const <Map<String, dynamic>>[],
+        isStaffCapped: false,
+        maxSessions: null,
+        error: 'Please sign in first.',
+      );
+    }
+    try {
+      final res = await _dio.get('/auth/sessions');
+      final data = Map<String, dynamic>.from(res.data as Map);
+      final rawList = data['sessions'] as List<dynamic>? ?? const [];
+      return (
+        ok: true,
+        sessions: rawList.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(),
+        isStaffCapped: data['is_staff_capped'] as bool? ?? false,
+        maxSessions: (data['max_concurrent_sessions'] as num?)?.toInt(),
+        error: null,
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (
+        ok: false,
+        sessions: const <Map<String, dynamic>>[],
+        isStaffCapped: false,
+        maxSessions: null,
+        error: detail ?? 'Failed to load active sessions.',
+      );
+    } catch (e) {
+      return (
+        ok: false,
+        sessions: const <Map<String, dynamic>>[],
+        isStaffCapped: false,
+        maxSessions: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'active sessions'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? error})> revokeActiveSession(int sessionId) async {
+    if (state is! Authenticated) {
+      return (ok: false, error: 'Please sign in first.');
+    }
+    try {
+      await _dio.delete('/auth/sessions/$sessionId');
+      return (ok: true, error: null);
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, error: detail ?? 'Failed to revoke session.');
+    } catch (e) {
+      return (
+        ok: false,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'revoke session'),
+      );
+    }
+  }
+
+  Future<({bool ok, String? message, String? error})> revokeOtherSessions() async {
+    if (state is! Authenticated) {
+      return (ok: false, message: null, error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.delete('/auth/sessions');
+      final data = res.data is Map ? Map<String, dynamic>.from(res.data as Map) : const <String, dynamic>{};
+      return (
+        ok: true,
+        message: data['message']?.toString() ?? 'Signed out other devices.',
+        error: null,
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, message: null, error: detail ?? 'Failed to sign out other devices.');
+    } catch (e) {
+      return (
+        ok: false,
+        message: null,
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'sign out devices'),
+      );
+    }
+  }
+
+  Future<({bool ok, List<Map<String, dynamic>> events, String? error})> listSecurityEvents({
+    int limit = 40,
+  }) async {
+    if (state is! Authenticated) {
+      return (ok: false, events: const <Map<String, dynamic>>[], error: 'Please sign in first.');
+    }
+    try {
+      final res = await _dio.get('/auth/security-events', queryParameters: {'limit': limit});
+      final data = Map<String, dynamic>.from(res.data as Map);
+      final rawList = data['events'] as List<dynamic>? ?? const [];
+      return (
+        ok: true,
+        events: rawList.whereType<Map>().map((e) => Map<String, dynamic>.from(e)).toList(),
+        error: null,
+      );
+    } on DioException catch (e) {
+      final detail = AppErrorFormatter.extractDetailMessage(e.response?.data);
+      return (ok: false, events: const <Map<String, dynamic>>[], error: detail ?? 'Failed to load security log.');
+    } catch (e) {
+      return (
+        ok: false,
+        events: const <Map<String, dynamic>>[],
+        error: AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'security log'),
+      );
+    }
+  }
+
   Future<({bool available, String message})> checkUsernameAvailability(
     String username, {
     CancelToken? cancelToken,
@@ -1295,6 +1627,8 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
   }
 
   Future<void> logout() async {
+    final activeUserId =
+        state is Authenticated ? (state as Authenticated).user.id : null;
     final refreshToken = await _tokenStorage.getRefreshToken();
     if (refreshToken != null) {
       try {
@@ -1302,8 +1636,22 @@ class AuthStateNotifier extends StateNotifier<AuthState> {
       } catch (_) {}
     }
     await _tokenStorage.clearTokens();
-    await _clearUserCaches();
+    await _clearUserCaches(clearOfflineQueue: true, userId: activeUserId);
     state = const Unauthenticated();
+  }
+
+  /// Clears all local session credentials, trusted device token, user caches,
+  /// ETag cache, and pending offline mutations after `DELETE /auth/me` without
+  /// issuing a failing post-delete `/auth/logout` request.
+  Future<void> clearLocalAfterAccountDeletion({int? deletedUserId}) async {
+    final effectiveUserId = deletedUserId ??
+        (state is Authenticated ? (state as Authenticated).user.id : null);
+    await _tokenStorage.clearTokens();
+    await _tokenStorage.clearTrustedDeviceToken();
+    await _clearUserCaches(clearOfflineQueue: true, userId: effectiveUserId);
+    if (mounted) {
+      state = const Unauthenticated();
+    }
   }
 
   /// Extracts `(code, state)` from either an OAuth callback URI (`anitrack://oauth/anilist/callback?code=...&state=...`)
@@ -1473,6 +1821,7 @@ final authStateProvider = StateNotifierProvider<AuthStateNotifier, AuthState>((r
     ref.watch(dioProvider),
     ref.watch(tokenStorageProvider),
     ref.watch(dataCacheServiceProvider),
+    offlineQueue: ref.watch(offlineMutationQueueProvider),
   );
   ref.listen<int>(sessionExpiredSignalProvider, (prev, next) {
     if (prev != null && next > prev) {

@@ -1,11 +1,11 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
-import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/features/reports/widgets/report_issue_dialog.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 /// Custom styled fallback view used for section/page errors without exposing
 /// raw technical exception strings.
@@ -105,7 +105,7 @@ class ErrorStateWidget extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 16),
               decoration: BoxDecoration(
                 color: colorScheme.surfaceContainerHighest.withValues(alpha: isDark ? 0.35 : 0.65),
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                 border: Border.all(
                   color: colorScheme.outlineVariant.withValues(alpha: 0.35),
                 ),
@@ -116,7 +116,7 @@ class ErrorStateWidget extends StatelessWidget {
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: colorScheme.error.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                     ),
                     child: Icon(displayIcon, size: 22, color: colorScheme.error),
                   ),
@@ -164,19 +164,20 @@ class ErrorStateWidget extends StatelessWidget {
         ? colorScheme.surfaceContainer.withValues(alpha: glassEnabled ? 0.78 : 1.0)
         : colorScheme.surface.withValues(alpha: glassEnabled ? 0.88 : 1.0);
 
+    final cardBorderRadius = AniSurfaceStyle.cardBorderRadiusOf(context);
     final innerCard = Container(
       padding: const EdgeInsets.fromLTRB(28, 32, 28, 28),
       decoration: BoxDecoration(
         color: surfaceColor,
-        borderRadius: BorderRadius.circular(20),
-        boxShadow: [
-          BoxShadow(
-            color: Colors.black.withValues(alpha: isDark ? 0.40 : 0.065),
-            blurRadius: 30,
-            spreadRadius: -4,
-            offset: const Offset(0, 12),
-          ),
-        ],
+        borderRadius: cardBorderRadius,
+        boxShadow: AppShadows.customGlow(
+          context,
+          color: Colors.black,
+          alpha: isDark ? 0.40 : 0.065,
+          blurRadius: 30,
+          spreadRadius: -4,
+          offset: const Offset(0, 12),
+        ),
       ),
       child: Column(
                   mainAxisSize: MainAxisSize.min,
@@ -227,7 +228,7 @@ class ErrorStateWidget extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                         decoration: BoxDecoration(
                           color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
                         ),
                         child: Text(
                           displayHint,
@@ -287,17 +288,27 @@ class ErrorStateWidget extends StatelessWidget {
                 ),
     );
 
+    final hasBlur = glassEnabled && PlatformGuard.allowModalBackdropBlur;
     return Center(
       child: SingleChildScrollView(
         padding: const EdgeInsets.all(24),
         child: ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 460),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(20),
-            child: glassEnabled
-                ? BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-                    child: innerCard,
+            borderRadius: cardBorderRadius,
+            clipBehavior: PlatformGuard.resolvedBlurClipBehavior(
+              hasBackdropBlur: hasBlur,
+            ),
+            child: hasBlur
+                ? RepaintBoundary(
+                    child: AppSurfaces.buildBackdropFilter(
+                      context,
+                      sigma: PlatformGuard.resolvedBlurSigma(
+                        AppSurfaces.overlayBlurSigma,
+                        isOverlayOrChrome: true,
+                      ),
+                      child: innerCard,
+                    ),
                   )
                 : innerCard,
           ),

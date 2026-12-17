@@ -202,7 +202,6 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
                     constraints: const BoxConstraints(maxWidth: AppDimensions.authCardMaxWidth),
                     child: GlassContainer(
                       padding: const EdgeInsets.all(AppSpacing.xl),
-                      borderRadius: AppRadius.cardRadius,
                       child: AniContentSwitcher(
                         duration: AppMotion.tabDuration,
                         child: _codeSent
@@ -479,7 +478,7 @@ class _ForgotPasswordScreenState extends ConsumerState<ForgotPasswordScreen> {
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
         color: colorScheme.errorContainer.withValues(alpha: 0.3),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
         border: Border.all(color: colorScheme.error.withValues(alpha: 0.4)),
       ),
       child: Row(

@@ -4,434 +4,792 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/constants/app_constants.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/router/guarded_navigation.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/services/media_cache_manager.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
+import 'package:anitrack/features/community/widgets/community_report_sheet.dart';
+import 'package:anitrack/features/community/widgets/og_link_preview_card.dart';
+import 'package:anitrack/features/community/widgets/poll_block_widget.dart';
+import 'package:anitrack/features/community/widgets/post_media_carousel.dart';
+import 'package:anitrack/features/community/widgets/post_video_player.dart';
 import 'package:anitrack/features/community/widgets/rich_block_renderer.dart';
-import 'package:anitrack/features/community/widgets/social_media_grid.dart';
+import 'package:anitrack/features/community/widgets/rich_community_text.dart';
+import 'package:anitrack/features/community/widgets/shared_anime_embed_card.dart';
+import 'package:anitrack/features/community/widgets/spoiler_media_shield.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
-import 'package:anitrack/shared/widgets/glass_container.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 
 class FeedPostCard extends ConsumerWidget {
   final FeedPostCardModel post;
   final bool showFollowButton;
+  final bool showPinToProfileAction;
+  final bool isPinnedToProfile;
+  final VoidCallback? onPinToProfile;
 
   const FeedPostCard({
     super.key,
     required this.post,
     this.showFollowButton = false,
+    this.showPinToProfileAction = false,
+    this.isPinnedToProfile = false,
+    this.onPinToProfile,
   });
 
   String _formatDate(String iso) {
-    final dt = DateTime.tryParse(iso)?.toLocal();
+    final dt = parseServerUtc(iso)?.toLocal();
     if (dt == null) return '';
     final diff = DateTime.now().difference(dt);
-    if (diff.inMinutes < 1) return 'just now';
-    if (diff.inHours < 1) return '${diff.inMinutes}m ago';
-    if (diff.inDays < 1) return '${diff.inHours}h ago';
-    if (diff.inDays < 7) return '${diff.inDays}d ago';
-    return '${dt.year}-${dt.month.toString().padLeft(2, '0')}-${dt.day.toString().padLeft(2, '0')}';
+    if (diff.inMinutes < 1) return 'now';
+    if (diff.inHours < 1) return '${diff.inMinutes}m';
+    if (diff.inDays < 1) return '${diff.inHours}h';
+    if (diff.inDays < 7) return '${diff.inDays}d';
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'May',
+      'Jun',
+      'Jul',
+      'Aug',
+      'Sep',
+      'Oct',
+      'Nov',
+      'Dec',
+    ];
+    return '${dt.day} ${months[dt.month - 1]}';
+  }
+
+  String _formatCount(int count) {
+    if (count <= 0) return '';
+    if (count >= 1000000) return '${(count / 1000000).toStringAsFixed(1)}M';
+    if (count >= 1000) return '${(count / 1000).toStringAsFixed(1)}K';
+    return '$count';
   }
 
   ContentBlockModel? _firstMediaBlock() {
     for (final b in post.contentBlocks) {
-      if (b.type == 'youtube' || b.type == 'image') return b;
+      if (b.type == 'youtube' || b.type == 'image' || b.type == 'video' || b.type == 'gallery') {
+        return b;
+      }
     }
     return null;
   }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final patched = ref.watch(patchedPostsProvider.select((m) => m[post.id]));
+    return _buildCard(context, ref, patched ?? post);
+  }
+
+  Widget _buildCard(BuildContext context, WidgetRef ref, FeedPostCardModel post) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final authState = ref.watch(authStateProvider);
-    final currentUser = authState is Authenticated ? authState.user : null;
-    final canEdit =
-        currentUser != null && (currentUser.id == post.author.id || currentUser.canModerate);
+    final viewerAuth = ref.watch(
+      authStateProvider.select(
+        (s) => s is Authenticated
+            ? (
+                id: s.user.id,
+                canModerate: s.user.canModerate,
+                hasUnlimitedEdit: s.user.hasUnlimitedEdit,
+              )
+            : null,
+      ),
+    );
+    final flags = ref.watch(featureFlagsProvider);
+    final createdUtc = parseServerUtc(post.createdAt);
+    final withinFreeEditWindow = createdUtc == null ||
+        DateTime.now().toUtc().difference(createdUtc).inSeconds <= 60;
+    final canEdit = viewerAuth != null &&
+        (viewerAuth.canModerate ||
+            (viewerAuth.id == post.author.id &&
+                (viewerAuth.hasUnlimitedEdit ||
+                    post.status != 'published' ||
+                    withinFreeEditWindow)));
+    void openPost() =>
+        GuardedNavigation.openPostDetail(context, ref, postId: post.id);
+    final isSelf = viewerAuth != null && viewerAuth.id == post.author.id;
     final accent = resolvePostAccentColor(post.style.accent, cs);
     final resolvedCover = resolveCommunityMediaUrl(post.coverImageUrl);
     final resolvedAvatar = resolveCommunityMediaUrl(post.author.avatarUrl);
-    final socialImages = post.postType == 'social'
-        ? post.contentBlocks
-            .where((b) => b.type == 'image' && resolveCommunityMediaUrl(b.url) != null)
-            .map((b) => b.url!)
-            .take(4)
+    final mediaSlides = post.postType == 'social' && resolvedCover == null
+        ? extractMediaSlidesFromBlocks(post.contentBlocks)
+            .where((s) => flags.isCommunityVideoPostsEnabled || s.kind != 'video')
+            .take(10)
             .toList()
-        : const <String>[];
+        : const <PostMediaSlide>[];
+    final ogEmbeds = flags.isCommunityLinkPreviewsEnabled
+        ? extractOgEmbedsFromBlocks(post.contentBlocks)
+        : const <OgLinkPreviewModel>[];
     final mediaBlock = resolvedCover == null ? _firstMediaBlock() : null;
 
     Future<void> handleInteract(String kind, [String reaction = 'heart']) async {
-      if (currentUser == null) {
-        AniToast.info(context, 'Please sign in to interact with posts.');
+      if (viewerAuth == null) {
+        InAppNotification.info(context, 'Please sign in to interact with posts.');
         return;
       }
-      await ref
-          .read(communityActionsProvider.notifier)
-          .toggleInteraction(post.id, kind: kind, reactionType: reaction);
+      if (post.status != 'published') {
+        InAppNotification.info(context, 'Publish this post first before reacting or saving.');
+        return;
+      }
+      final notifier = ref.read(communityActionsProvider.notifier);
+      final res = await notifier.toggleInteraction(post.id, kind: kind, reactionType: reaction);
+      if (res == null && context.mounted) {
+        InAppNotification.error(
+          context,
+          notifier.lastErrorMessage ?? 'Could not update interaction. Please try again.',
+        );
+      }
     }
 
-    return GlassContainer(
-      borderRadius: BorderRadius.circular(AppRadius.card),
-      gradient: AppSurfaces.cardGradient(
-        context,
-        accentColor: post.isPinned ? accent : null,
-      ),
-      child: InkWell(
-        onTap: () => GuardedNavigation.openPostDetail(context, ref, postId: post.id),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            // Subtle accent bar on top for Showcase / Pinned posts
-            if (post.style.layout == 'showcase' || post.isPinned)
-              Container(height: 3.5, color: accent),
-
-            // Cover banner OR non-social single media preview at top
-            if (resolvedCover != null)
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: CachedNetworkImage(
-                  imageUrl: resolvedCover,
-                  memCacheWidth: 960,
-                  memCacheHeight: 540,
-                  fit: BoxFit.cover,
-                  errorWidget: (_, _, _) => const SizedBox.shrink(),
-                ),
-              )
-            else if (post.postType != 'social' &&
-                mediaBlock != null &&
-                mediaBlock.type == 'image' &&
-                resolveCommunityMediaUrl(mediaBlock.url) != null)
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: CachedNetworkImage(
-                  imageUrl: resolveCommunityMediaUrl(mediaBlock.url)!,
-                  memCacheWidth: 960,
-                  memCacheHeight: 540,
-                  fit: BoxFit.cover,
-                  errorWidget: (_, _, _) => const SizedBox.shrink(),
-                ),
-              )
-            else if (post.postType != 'social' &&
-                mediaBlock != null &&
-                mediaBlock.type == 'youtube' &&
-                mediaBlock.videoId != null)
-              AspectRatio(
-                aspectRatio: 16 / 9,
-                child: Stack(
-                  fit: StackFit.expand,
-                  children: [
-                    CachedNetworkImage(
-                      imageUrl: 'https://img.youtube.com/vi/${mediaBlock.videoId}/hqdefault.jpg',
-                      memCacheWidth: 640,
-                      memCacheHeight: 360,
-                      fit: BoxFit.cover,
-                      errorWidget: (_, _, _) => Container(color: cs.surfaceContainerHighest),
-                    ),
-                    Container(color: Colors.black.withValues(alpha: 0.25)),
-                    Center(
-                      child: Container(
-                        width: 48,
-                        height: 34,
-                        decoration: BoxDecoration(
-                          color: const Color(0xFFFF0000),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: const Icon(Symbols.play_arrow, color: Colors.white, fill: 1),
-                      ),
-                    ),
-                  ],
-                ),
+    Widget? mediaAttachment;
+    if (post.postType == 'social' && resolvedCover == null && mediaSlides.isNotEmpty) {
+      mediaAttachment = PostMediaCarousel(
+        slides: mediaSlides,
+        accentColor: accent,
+        spoilerShield: post.style.spoilerShield,
+        spoilerLabel: post.style.spoilerLabel,
+        compactCardPreview: true,
+        onTapOverride: openPost,
+      );
+    } else if (resolvedCover != null) {
+      mediaAttachment = _MediaFrame(
+        child: SpoilerMediaShield(
+          enabled: post.style.spoilerShield,
+          label: post.style.spoilerLabel,
+          accentColor: accent,
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: AniNetworkImage(
+              imageUrl: resolvedCover,
+              semanticLabel: '${(post.title != null && post.title!.isNotEmpty) ? post.title! : post.author.username} post image',
+              memCacheWidth: 960,
+              fit: BoxFit.cover,
+              showRetryOnError: false,
+              errorWidget: const SizedBox.shrink(),
+            ),
+          ),
+        ),
+      );
+    } else if (mediaBlock != null &&
+        mediaBlock.type == 'gallery') {
+      final gallerySlides = extractMediaSlidesFromBlocks([mediaBlock])
+          .where((s) => flags.isCommunityVideoPostsEnabled || s.kind != 'video')
+          .take(10)
+          .toList();
+      if (gallerySlides.isNotEmpty) {
+        mediaAttachment = PostMediaCarousel(
+          slides: gallerySlides,
+          accentColor: accent,
+          spoilerShield: post.style.spoilerShield,
+          spoilerLabel: post.style.spoilerLabel,
+          compactCardPreview: true,
+          onTapOverride: openPost,
+        );
+      }
+    } else if (mediaBlock != null &&
+        mediaBlock.type == 'video' &&
+        flags.isCommunityVideoPostsEnabled &&
+        resolveCommunityMediaUrl(mediaBlock.url) != null) {
+      mediaAttachment = _MediaFrame(
+        child: SpoilerMediaShield(
+          enabled: post.style.spoilerShield,
+          label: post.style.spoilerLabel,
+          accentColor: accent,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: openPost,
+            child: AbsorbPointer(
+              child: PostVideoPlayer(
+                videoUrl: resolveCommunityMediaUrl(mediaBlock.url)!,
+                posterUrl: resolveCommunityMediaUrl(mediaBlock.attributes?['poster']?.toString()),
+                caption: mediaBlock.caption,
+                compactCardPreview: true,
               ),
+            ),
+          ),
+        ),
+      );
+    } else if (mediaBlock != null &&
+        mediaBlock.type == 'image' &&
+        resolveCommunityMediaUrl(mediaBlock.url) != null) {
+      mediaAttachment = PostMediaCarousel(
+        slides: [
+          PostMediaSlide(
+            id: mediaBlock.id,
+            kind: PostMediaSlide.inferMediaKind(mediaBlock.url!),
+            url: resolveCommunityMediaUrl(mediaBlock.url)!,
+            caption: mediaBlock.caption,
+          ),
+        ],
+        accentColor: accent,
+        spoilerShield: post.style.spoilerShield,
+        spoilerLabel: post.style.spoilerLabel,
+        compactCardPreview: true,
+        onTapOverride: openPost,
+      );
+    } else if (mediaBlock != null &&
+        mediaBlock.type == 'youtube' &&
+        mediaBlock.videoId != null) {
+      mediaAttachment = _MediaFrame(
+        child: SpoilerMediaShield(
+          enabled: post.style.spoilerShield,
+          label: post.style.spoilerLabel,
+          accentColor: accent,
+          child: AspectRatio(
+            aspectRatio: 16 / 9,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                AniNetworkImage(
+                  imageUrl: 'https://img.youtube.com/vi/${mediaBlock.videoId}/hqdefault.jpg',
+                  semanticLabel: '${(post.title != null && post.title!.isNotEmpty) ? post.title! : post.author.username} video thumbnail',
+                  memCacheWidth: 640,
+                  fit: BoxFit.cover,
+                  showRetryOnError: false,
+                  errorWidget: Container(color: cs.surfaceContainerHighest),
+                ),
+                Container(color: Colors.black.withValues(alpha: 0.22)),
+                Center(
+                  child: Container(
+                    width: 50,
+                    height: 35,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF0000),
+                      borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(context, compact: true),
+                    ),
+                    child: const Icon(Symbols.play_arrow, color: Colors.white, fill: 1),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
-            Padding(
-              padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  // Author / Source Header
-                  Row(
+    final displayName = post.sourceName?.isNotEmpty == true
+        ? post.sourceName!
+        : post.author.username;
+
+    return Material(
+      color: cs.surfaceContainerLow,
+      shape: RoundedRectangleBorder(
+        borderRadius: AniSurfaceStyle.cardBorderRadiusOf(context),
+        side: BorderSide(
+          color: cs.outlineVariant.withValues(alpha: 0.34),
+          width: 1,
+        ),
+      ),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: openPost,
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (post.isPinned)
+                Padding(
+                  padding: const EdgeInsets.only(left: 28, bottom: 5),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      CircleAvatar(
-                        radius: 15,
-                        backgroundColor: accent.withValues(alpha: 0.18),
-                        backgroundImage: resolvedAvatar != null
-                            ? CachedNetworkImageProvider(resolvedAvatar)
-                            : null,
-                        child: resolvedAvatar != null
-                            ? null
-                            : Text(
-                                post.author.username.isNotEmpty
-                                    ? post.author.username[0].toUpperCase()
-                                    : '?',
-                                style: TextStyle(
-                                  color: accent,
-                                  fontWeight: FontWeight.bold,
-                                  fontSize: 13,
-                                ),
-                              ),
-                      ),
-                      const SizedBox(width: 9),
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                Flexible(
-                                  child: Text(
-                                    post.sourceName?.isNotEmpty == true
-                                        ? post.sourceName!
-                                        : post.author.username,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelLarge
-                                        ?.copyWith(fontWeight: FontWeight.w700),
-                                  ),
-                                ),
-                                if (post.author.isStaff) ...[
-                                  const SizedBox(width: 5),
-                                  Icon(Symbols.verified, size: 14, color: accent, fill: 1),
-                                ],
-                              ],
-                            ),
-                            Text(
-                              '${_formatDate(post.createdAt)}${post.editedAt != null ? ' · Edited' : ''}',
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: cs.onSurfaceVariant,
-                              ),
-                            ),
-                          ],
+                      Icon(Symbols.push_pin, size: 13, color: cs.onSurfaceVariant, fill: 1),
+                      const SizedBox(width: 6),
+                      Text(
+                        'Pinned',
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: cs.onSurfaceVariant,
+                          fontWeight: FontWeight.w700,
                         ),
                       ),
-                      if (showFollowButton &&
-                          currentUser != null &&
-                          currentUser.id != post.author.id)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: OutlinedButton(
-                            style: OutlinedButton.styleFrom(
-                              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
-                              minimumSize: const Size(0, 28),
-                              visualDensity: VisualDensity.compact,
-                            ),
-                            onPressed: () => ref
-                                .read(communityActionsProvider.notifier)
-                                .toggleFollow(post.author.id, post.id),
-                            child: Text(
-                              post.viewerFollowingAuthor ? 'Following' : 'Follow',
-                              style: const TextStyle(fontSize: 11),
-                            ),
-                          ),
-                        ),
-                      Flexible(
-                        fit: FlexFit.loose,
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                          decoration: BoxDecoration(
-                            color: accent.withValues(alpha: 0.12),
-                            borderRadius: BorderRadius.circular(20),
-                          ),
-                          child: Text(
-                            post.categoryTag,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(
-                              color: accent,
-                              fontSize: 10.5,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ),
-                      if (canEdit)
-                        IconButton(
-                          tooltip: 'Edit Post',
-                          visualDensity: VisualDensity.compact,
-                          icon: const Icon(Symbols.edit, size: 17),
-                          onPressed: () => context.push(AppRoutes.postEditRoute(post.id)),
-                        ),
                     ],
                   ),
-
-                  if (post.title != null && post.title!.trim().isNotEmpty) ...[
-                    const SizedBox(height: 10),
-                    Text(
-                      post.title!,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: applyPostFontStyle(
-                        theme.textTheme.titleMedium?.copyWith(
-                          fontWeight: FontWeight.w800,
-                          fontSize: 16,
-                        ),
-                        post.style.fontStyle,
-                      ),
+                ),
+              Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  // Left X-style avatar column
+                  InkWell(
+                    borderRadius: BorderRadius.circular(22),
+                    onTap: () => GuardedNavigation.openUserProfile(
+                      context,
+                      ref,
+                      identifier: post.author.username,
                     ),
-                  ],
-
-                  if (post.excerpt.isNotEmpty) ...[
-                    const SizedBox(height: 6),
-                    Text(
-                      post.excerpt,
-                      maxLines: 3,
-                      overflow: TextOverflow.ellipsis,
-                      style: applyPostFontStyle(
-                        theme.textTheme.bodyMedium?.copyWith(height: 1.45),
-                        post.style.fontStyle,
-                      ),
-                    ),
-                  ],
-
-                  // X / Twitter-style inline social media attachment below text
-                  if (post.postType == 'social' && resolvedCover == null) ...[
-                    if (socialImages.isNotEmpty) ...[
-                      const SizedBox(height: 10),
-                      SocialMediaGrid(imageUrls: socialImages, borderRadius: 12),
-                    ] else if (mediaBlock != null &&
-                        mediaBlock.type == 'youtube' &&
-                        mediaBlock.videoId != null) ...[
-                      const SizedBox(height: 10),
-                      ClipRRect(
-                        borderRadius: BorderRadius.circular(12),
-                        child: AspectRatio(
-                          aspectRatio: 16 / 9,
-                          child: Stack(
-                            fit: StackFit.expand,
-                            children: [
-                              CachedNetworkImage(
-                                imageUrl: 'https://img.youtube.com/vi/${mediaBlock.videoId}/hqdefault.jpg',
-                                fit: BoxFit.cover,
-                                errorWidget: (_, _, _) => Container(color: cs.surfaceContainerHighest),
+                    child: CircleAvatar(
+                      radius: 20,
+                      backgroundColor: accent.withValues(alpha: 0.18),
+                      backgroundImage: resolvedAvatar != null
+                          ? CachedNetworkImageProvider(
+                              resolvedAvatar,
+                              cacheManager: AniMediaCacheManager.instance.cacheManager,
+                            )
+                          : null,
+                      child: resolvedAvatar != null
+                          ? null
+                          : Text(
+                              post.author.username.isNotEmpty
+                                  ? post.author.username[0].toUpperCase()
+                                  : '?',
+                              style: TextStyle(
+                                color: accent,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 15,
                               ),
-                              Container(color: Colors.black.withValues(alpha: 0.25)),
-                              Center(
-                                child: Container(
-                                  width: 48,
-                                  height: 34,
-                                  decoration: BoxDecoration(
-                                    color: const Color(0xFFFF0000),
-                                    borderRadius: BorderRadius.circular(10),
+                            ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+
+                  // Right content timeline column
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        // Author + Handle + Time + Edit / More menu
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            Expanded(
+                              child: InkWell(
+                                borderRadius: BorderRadius.circular(6),
+                                onTap: () => GuardedNavigation.openUserProfile(
+                                  context,
+                                  ref,
+                                  identifier: post.author.username,
+                                ),
+                                child: Row(
+                                  children: [
+                                    Flexible(
+                                      child: Text(
+                                        displayName,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodyMedium?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 14.5,
+                                        ),
+                                      ),
+                                    ),
+                                    if (post.author.isStaff) ...[
+                                      const SizedBox(width: 4),
+                                      Icon(Symbols.verified, size: 15, color: accent, fill: 1),
+                                    ],
+                                    const SizedBox(width: 5),
+                                    Flexible(
+                                      child: Text(
+                                        '@${post.author.username} · ${_formatDate(post.createdAt)}',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.bodySmall?.copyWith(
+                                          color: cs.onSurfaceVariant,
+                                          fontSize: 13,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (canEdit) ...[
+                              const SizedBox(width: 4),
+                              Tooltip(
+                                message: 'Edit Post',
+                                child: InkWell(
+                                  borderRadius: BorderRadius.circular(14),
+                                  onTap: () => context.push(AppRoutes.postEditRoute(post.id)),
+                                  child: Padding(
+                                    padding: const EdgeInsets.all(4),
+                                    child: Icon(Symbols.edit, size: 16, color: cs.onSurfaceVariant),
                                   ),
-                                  child: const Icon(Symbols.play_arrow, color: Colors.white, fill: 1),
                                 ),
                               ),
                             ],
-                          ),
-                        ),
-                      ),
-                    ],
-                  ],
-
-                  if (post.linkedAnime != null) ...[
-                    const SizedBox(height: 10),
-                    InkWell(
-                      borderRadius: BorderRadius.circular(10),
-                      onTap: () => GuardedNavigation.openAnimeDetail(
-                        context,
-                        ref,
-                        animeId: post.linkedAnime!.id,
-                      ),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                        decoration: BoxDecoration(
-                          color: cs.surfaceContainerHighest.withValues(alpha: 0.55),
-                          borderRadius: BorderRadius.circular(10),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(Symbols.movie, size: 14, color: accent),
-                            const SizedBox(width: 6),
-                            Flexible(
-                              child: Text(
-                                post.linkedAnime!.displayTitle,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.labelSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
-                                ),
+                            if (viewerAuth != null &&
+                                (flags.isCommunityReportingEnabled ||
+                                    (!isSelf && flags.isCommunityUserBlockingEnabled) ||
+                                    (isSelf && showPinToProfileAction && onPinToProfile != null)))
+                              PopupMenuButton<String>(
+                                tooltip: 'More Options',
+                                icon: Icon(Symbols.more_vert, size: 17, color: cs.onSurfaceVariant),
+                                padding: EdgeInsets.zero,
+                                constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+                                onSelected: (choice) async {
+                                  if (choice == 'pin_profile') {
+                                    onPinToProfile?.call();
+                                  } else if (choice == 'report') {
+                                    await showCommunityReportSheet(
+                                      context,
+                                      ref,
+                                      targetType: 'post',
+                                      targetId: '${post.id}',
+                                      targetTitle: post.title ?? post.excerpt,
+                                      activeRoute: AppRoutes.postDetailRoute(post.id),
+                                    );
+                                  } else if (choice == 'block') {
+                                    final blocked = await ref
+                                        .read(communityActionsProvider.notifier)
+                                        .toggleBlockUser(post.author.id);
+                                    if (blocked != null && context.mounted) {
+                                      InAppNotification.info(
+                                        context,
+                                        blocked
+                                            ? 'Muted @${post.author.username}. Posts hidden.'
+                                            : 'Unblocked @${post.author.username}.',
+                                      );
+                                    }
+                                  }
+                                },
+                                itemBuilder: (_) => [
+                                  if (isSelf && showPinToProfileAction && onPinToProfile != null)
+                                    PopupMenuItem(
+                                      value: 'pin_profile',
+                                      child: ListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        leading: Icon(
+                                          Symbols.push_pin,
+                                          size: 18,
+                                          fill: isPinnedToProfile ? 1 : 0,
+                                        ),
+                                        title: Text(
+                                          isPinnedToProfile
+                                              ? 'Unpin from profile'
+                                              : 'Pin to profile',
+                                        ),
+                                      ),
+                                    ),
+                                  if (flags.isCommunityReportingEnabled)
+                                    const PopupMenuItem(
+                                      value: 'report',
+                                      child: ListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        leading: Icon(Symbols.flag, size: 18),
+                                        title: Text('Report Post'),
+                                      ),
+                                    ),
+                                  if (!isSelf && flags.isCommunityUserBlockingEnabled)
+                                    PopupMenuItem(
+                                      value: 'block',
+                                      child: ListTile(
+                                        dense: true,
+                                        contentPadding: EdgeInsets.zero,
+                                        leading: const Icon(Symbols.block, size: 18),
+                                        title: Text('Mute @${post.author.username}'),
+                                      ),
+                                    ),
+                                ],
                               ),
-                            ),
                           ],
                         ),
-                      ),
+
+                        if (post.categoryTag.isNotEmpty ||
+                            (showFollowButton && viewerAuth != null && !isSelf) ||
+                            post.statusBadgeLabel != null) ...[
+                          const SizedBox(height: 5),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: [
+                              if (post.categoryTag.isNotEmpty)
+                                ConstrainedBox(
+                                  constraints: const BoxConstraints(maxWidth: 168),
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2.5),
+                                    decoration: BoxDecoration(
+                                      color: accent.withValues(alpha: 0.12),
+                                      borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                                    ),
+                                    child: Text(
+                                      post.categoryTag,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: accent,
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w700,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (showFollowButton && viewerAuth != null && !isSelf)
+                                InkWell(
+                                  borderRadius: BorderRadius.circular(16),
+                                  onTap: () async {
+                                    final notifier = ref.read(communityActionsProvider.notifier);
+                                    final res = await notifier.toggleFollow(post.author.id, post.id);
+                                    if (res == null && context.mounted) {
+                                      InAppNotification.error(
+                                        context,
+                                        notifier.lastErrorMessage ?? 'Could not update follow status.',
+                                      );
+                                    }
+                                  },
+                                  child: Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                                    decoration: BoxDecoration(
+                                      color: post.viewerFollowingAuthor
+                                          ? Colors.transparent
+                                          : cs.onSurface,
+                                      borderRadius: BorderRadius.circular(16),
+                                      border: Border.all(
+                                        color: post.viewerFollowingAuthor
+                                            ? cs.outlineVariant.withValues(alpha: 0.5)
+                                            : cs.onSurface,
+                                      ),
+                                    ),
+                                    child: Text(
+                                      post.viewerFollowingAuthor ? 'Following' : 'Follow',
+                                      style: TextStyle(
+                                        fontSize: 11,
+                                        fontWeight: FontWeight.w700,
+                                        color: post.viewerFollowingAuthor
+                                            ? cs.onSurfaceVariant
+                                            : cs.surface,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (post.statusBadgeLabel != null)
+                                Container(
+                                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                                  decoration: BoxDecoration(
+                                    color: (post.status == 'rejected' ? cs.error : cs.secondary)
+                                        .withValues(alpha: 0.14),
+                                    borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                                  ),
+                                  child: Text(
+                                    post.statusBadgeLabel!,
+                                    style: TextStyle(
+                                      color: post.status == 'rejected' ? cs.error : cs.secondary,
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ],
+
+                        if (post.title != null && post.title!.trim().isNotEmpty) ...[
+                          const SizedBox(height: 5),
+                          Text(
+                            post.title!,
+                            maxLines: 2,
+                            overflow: TextOverflow.ellipsis,
+                            style: applyPostFontStyle(
+                              theme.textTheme.titleSmall?.copyWith(
+                                fontWeight: FontWeight.w800,
+                                fontSize: 15.5,
+                                height: 1.25,
+                              ),
+                              post.style.fontStyle,
+                            ),
+                          ),
+                        ],
+
+                        if (post.excerpt.isNotEmpty) ...[
+                          const SizedBox(height: 4),
+                          RichCommunityText(
+                            text: post.excerpt,
+                            accentColor: accent,
+                            maxLines: 5,
+                            overflow: TextOverflow.ellipsis,
+                            onLinkTapOverride: openPost,
+                            style: applyPostFontStyle(
+                              theme.textTheme.bodyMedium?.copyWith(
+                                fontSize: 14.5,
+                                height: 1.42,
+                              ),
+                              post.style.fontStyle,
+                            ),
+                          ),
+                        ],
+
+                        if (mediaAttachment != null) ...[
+                          const SizedBox(height: 10),
+                          mediaAttachment,
+                        ],
+
+                        if (ogEmbeds.isNotEmpty) ...[
+                          const SizedBox(height: 10),
+                          OgLinkPreviewCard(
+                            preview: ogEmbeds.first,
+                            accentColor: accent,
+                            onTapOverride: openPost,
+                          ),
+                        ],
+
+                        if (post.polls.isNotEmpty && flags.isCommunityPollsEnabled) ...[
+                          const SizedBox(height: 10),
+                          PollBlockWidget(
+                            poll: post.polls.first,
+                            accentColor: accent,
+                          ),
+                        ],
+
+                        if (post.linkedAnime != null) ...[
+                          const SizedBox(height: 10),
+                          SharedAnimeEmbedCard(
+                            anime: post.linkedAnime!,
+                            accentColor: accent,
+                            compact: false,
+                            onTapOverride: openPost,
+                          ),
+                        ],
+
+                        const SizedBox(height: 10),
+                        // Evenly distributed X-style 5-action engagement bar
+                        post.status == 'published'
+                            ? Row(
+                                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                children: [
+                                  Flexible(
+                                    child: _InteractionChip(
+                                      icon: Symbols.chat_bubble_outline,
+                                      filled: false,
+                                      activeColor: cs.primary,
+                                      label: _formatCount(post.commentsCount),
+                                      tooltip: 'Reply (${post.commentsCount})',
+                                      onTap: () => GuardedNavigation.openPostDetail(
+                                        context,
+                                        ref,
+                                        postId: post.id,
+                                      ),
+                                    ),
+                                  ),
+                                  Flexible(
+                                    child: _InteractionChip(
+                                      icon: Symbols.repeat,
+                                      filled: post.viewerReposted,
+                                      activeColor: AppColors.adaptAccent(
+                                        context,
+                                        const Color(0xFF10B981),
+                                      ),
+                                      label: _formatCount(post.repostsCount),
+                                      tooltip: 'Boost / Repost (${post.repostsCount})',
+                                      onTap: () => handleInteract('repost'),
+                                    ),
+                                  ),
+                                  Flexible(
+                                    child: _InteractionChip(
+                                      icon: Symbols.favorite,
+                                      filled: post.viewerLiked,
+                                      activeColor: AppColors.adaptAccent(
+                                        context,
+                                        const Color(0xFFF43F5E),
+                                      ),
+                                      label: _formatCount(post.likesCount),
+                                      tooltip: 'Like (${post.likesCount})',
+                                      onTap: () => handleInteract(
+                                        'like',
+                                        post.viewerReaction ?? 'heart',
+                                      ),
+                                    ),
+                                  ),
+                                  Flexible(
+                                    child: _InteractionChip(
+                                      icon: Symbols.bookmark,
+                                      filled: post.viewerBookmarked,
+                                      activeColor: accent,
+                                      label: _formatCount(post.bookmarksCount),
+                                      tooltip: 'Bookmark (${post.bookmarksCount})',
+                                      onTap: () => handleInteract('bookmark'),
+                                    ),
+                                  ),
+                                  _InteractionChip(
+                                    icon: Symbols.share,
+                                    filled: false,
+                                    activeColor: cs.onSurfaceVariant,
+                                    label: '',
+                                    tooltip: 'Copy Post Link',
+                                    onTap: () {
+                                      final url =
+                                          '${AppConstants.effectiveOrigin}/#${AppRoutes.postDetailRoute(post.id)}';
+                                      Clipboard.setData(ClipboardData(text: url));
+                                      InAppNotification.success(
+                                        context,
+                                        'Post link copied to clipboard!',
+                                      );
+                                    },
+                                  ),
+                                ],
+                              )
+                            : Row(
+                                children: [
+                                  Expanded(
+                                    child: Text(
+                                      post.status == 'pending_review'
+                                          ? 'Awaiting moderator review'
+                                          : (post.status == 'rejected'
+                                              ? 'Rejected — edit to resubmit'
+                                              : 'Draft — only visible to you'),
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: theme.textTheme.bodySmall?.copyWith(
+                                        color: post.status == 'rejected'
+                                            ? cs.error
+                                            : cs.onSurfaceVariant,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                  AniButton.ghost(
+                                    size: AniButtonSize.small,
+                                    customColor: accent,
+                                    onPressed: () => GuardedNavigation.openPostDetail(
+                                      context,
+                                      ref,
+                                      postId: post.id,
+                                    ),
+                                    icon: Symbols.open_in_full,
+                                    label: 'Open',
+                                  ),
+                                ],
+                              ),
+                      ],
                     ),
-                  ],
-
-                  const SizedBox(height: 10),
-                  Divider(height: 1, color: cs.outlineVariant.withValues(alpha: 0.4)),
-                  const SizedBox(height: 6),
-
-                  // INTERACTIONS ONLY BAR (No inline comments on feed cards)
-                  Row(
-                    crossAxisAlignment: CrossAxisAlignment.center,
-                    children: [
-                      Expanded(
-                        child: Wrap(
-                          spacing: 4,
-                          runSpacing: 4,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            _InteractionChip(
-                              icon: Symbols.favorite,
-                              filled: post.viewerLiked,
-                              activeColor: AppColors.adaptAccent(context, const Color(0xFFF43F5E)),
-                              label: '${post.likesCount}',
-                              tooltip: 'Like',
-                              onTap: () => handleInteract('like', post.viewerReaction ?? 'heart'),
-                            ),
-                            _InteractionChip(
-                              icon: Symbols.repeat,
-                              filled: post.viewerReposted,
-                              activeColor: AppColors.adaptAccent(context, const Color(0xFF10B981)),
-                              label: '${post.repostsCount}',
-                              tooltip: 'Boost / Repost',
-                              onTap: () => handleInteract('repost'),
-                            ),
-                            _InteractionChip(
-                              icon: Symbols.bookmark,
-                              filled: post.viewerBookmarked,
-                              activeColor: accent,
-                              label: '${post.bookmarksCount}',
-                              tooltip: 'Save Bookmark',
-                              onTap: () => handleInteract('bookmark'),
-                            ),
-                            _InteractionChip(
-                              icon: Symbols.share,
-                              filled: false,
-                              activeColor: cs.onSurfaceVariant,
-                              label: '',
-                              tooltip: 'Copy Post Summary',
-                              onTap: () {
-                                Clipboard.setData(
-                                  ClipboardData(text: '${post.title ?? "AniTrack Post"} — ${post.excerpt}'),
-                                );
-                                AniToast.success(context, 'Post summary copied to clipboard!');
-                              },
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      AniButton.ghost(
-                        size: AniButtonSize.small,
-                        customColor: accent,
-                        onPressed: () =>
-                            GuardedNavigation.openPostDetail(context, ref, postId: post.id),
-                        icon: Symbols.open_in_full,
-                        label: 'Open Post',
-                      ),
-                    ],
                   ),
                 ],
               ),
-            ),
-          ],
+            ],
+          ),
         ),
+      ),
+    );
+  }
+}
+
+class _MediaFrame extends StatelessWidget {
+  final Widget child;
+
+  const _MediaFrame({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Container(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: cs.outlineVariant.withValues(alpha: 0.28),
+        ),
+      ),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(13),
+        child: child,
       ),
     );
   }
@@ -461,38 +819,39 @@ class _InteractionChip extends StatelessWidget {
     return Semantics(
       button: true,
       selected: filled,
-      label: label.isNotEmpty ? '$tooltip ($label)' : tooltip,
+      label: tooltip,
       child: Tooltip(
         message: tooltip,
         child: InkWell(
-        borderRadius: BorderRadius.circular(20),
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
-          decoration: BoxDecoration(
-            color: filled ? activeColor.withValues(alpha: 0.12) : Colors.transparent,
-            borderRadius: BorderRadius.circular(20),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 17, color: color, fill: filled ? 1 : 0),
-              if (label.isNotEmpty) ...[
-                const SizedBox(width: 4),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: FontWeight.w600,
-                    color: color,
-                  ),
-                ),
-              ],
-            ],
+          borderRadius: BorderRadius.circular(18),
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.center,
+                children: [
+                  Icon(icon, size: 17, color: color, fill: filled ? 1 : 0),
+                  if (label.isNotEmpty) ...[
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: color,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
         ),
       ),
-    ),
     );
   }
 }

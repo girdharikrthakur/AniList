@@ -1,6 +1,7 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { useDialogAccessibility } from './hooks/useDialogAccessibility';
 import {
   IconDashboard,
   IconAnalytics,
@@ -30,48 +31,67 @@ import {
   IconPalette,
   IconServer,
   IconTrophy,
+  IconCalendar,
+  IconGoblinCrest,
 } from './components/MinimalistIcons';
 import {
+  SESSION_STATE_KEY,
   adminApi,
   fetchCurrentAdmin,
-  getStoredToken,
-  setStoredToken,
-  getStoredRefreshToken,
-  refreshAdminToken,
+  isSessionActiveHint,
+  markSessionState,
+  refreshAdminSession,
   logoutAdmin,
-  isTokenExpired,
   setOnUnauthorizedHandler,
 } from './lib/api';
 import type { UserProfile } from './types/admin';
 import { canAccessTab, hasPermission } from './lib/rbac';
 import { CommandPalette, type NavSection } from './components/CommandPalette';
-import { AnimeInspectorDrawer } from './components/AnimeInspectorDrawer';
-import { BulkImportModal, CreateAnimeModal } from './components/CatalogModals';
-import { CatalogReverifyModal } from './components/CatalogReverifyModal';
 import { AdminErrorBoundary } from './components/AdminErrorBoundary';
 import { ServerOfflineBanner } from './components/ServerOfflineBanner';
 import { ThemeCustomizerProvider, useThemeCustomizer } from './context/ThemeCustomizerContext';
+import { TabVisibilityProvider } from './context/TabVisibilityContext';
+import { lazyWithRetry } from './lib/lazyWithRetry';
 import { ThemeCustomizerModal } from './components/ThemeCustomizerModal';
 import { ConfirmProvider } from './components/ConfirmModal';
 
 import { LoginPage } from './pages/LoginPage';
-import { OverviewPage } from './pages/OverviewPage';
-import { AnalyticsPage } from './pages/AnalyticsPage';
-import { CatalogPage } from './pages/CatalogPage';
-import { DiscoverCustomizerPage } from './pages/DiscoverCustomizerPage';
-import { CurationsPage } from './pages/CurationsPage';
-import { TournamentsConsole } from './components/TournamentsConsole';
-import { UsersRatingsPage } from './pages/UsersRatingsPage';
-import { UserAnalyticsPage } from './pages/UserAnalyticsPage';
-import { SyncTelemetryPage } from './pages/SyncTelemetryPage';
-import { ServicesStatusPage } from './pages/ServicesStatusPage';
-import { ApiTelemetryPage } from './pages/ApiTelemetryPage';
-import { SecurityIncidentsPage } from './pages/SecurityIncidentsPage';
-import { AuditPage } from './pages/AuditPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { PostsStudioPage } from './pages/PostsStudioPage';
-import { ContentStudioPage } from './pages/ContentStudioPage';
-import { ReportsPage } from './pages/ReportsPage';
+
+const AnimeInspectorDrawer = lazyWithRetry(() => import('./components/AnimeInspectorDrawer'), 'AnimeInspectorDrawer');
+const BulkImportModal = lazyWithRetry(() => import('./components/CatalogModals'), 'BulkImportModal');
+const CreateAnimeModal = lazyWithRetry(() => import('./components/CatalogModals'), 'CreateAnimeModal');
+const CatalogReverifyModal = lazyWithRetry(() => import('./components/CatalogReverifyModal'), 'CatalogReverifyModal');
+
+const OverviewPage = lazyWithRetry(() => import('./pages/OverviewPage'), 'OverviewPage');
+const AnalyticsPage = lazyWithRetry(() => import('./pages/AnalyticsPage'), 'AnalyticsPage');
+const CatalogPage = lazyWithRetry(() => import('./pages/CatalogPage'), 'CatalogPage');
+const UpcomingSchedulePage = lazyWithRetry(() => import('./pages/UpcomingSchedulePage'), 'UpcomingSchedulePage');
+const DiscoverCustomizerPage = lazyWithRetry(() => import('./pages/DiscoverCustomizerPage'), 'DiscoverCustomizerPage');
+const CurationsPage = lazyWithRetry(() => import('./pages/CurationsPage'), 'CurationsPage');
+const GoblinStudioPage = lazyWithRetry(() => import('./pages/GoblinStudioPage'), 'GoblinStudioPage');
+const TournamentsConsole = lazyWithRetry(() => import('./components/TournamentsConsole'), 'TournamentsConsole');
+const UsersRatingsPage = lazyWithRetry(() => import('./pages/UsersRatingsPage'), 'UsersRatingsPage');
+const UserAnalyticsPage = lazyWithRetry(() => import('./pages/UserAnalyticsPage'), 'UserAnalyticsPage');
+const SyncTelemetryPage = lazyWithRetry(() => import('./pages/SyncTelemetryPage'), 'SyncTelemetryPage');
+const ServicesStatusPage = lazyWithRetry(() => import('./pages/ServicesStatusPage'), 'ServicesStatusPage');
+const ApiTelemetryPage = lazyWithRetry(() => import('./pages/ApiTelemetryPage'), 'ApiTelemetryPage');
+const SecurityIncidentsPage = lazyWithRetry(() => import('./pages/SecurityIncidentsPage'), 'SecurityIncidentsPage');
+const AuditPage = lazyWithRetry(() => import('./pages/AuditPage'), 'AuditPage');
+const SettingsPage = lazyWithRetry(() => import('./pages/SettingsPage'), 'SettingsPage');
+const PostsStudioPage = lazyWithRetry(() => import('./pages/PostsStudioPage'), 'PostsStudioPage');
+const ContentStudioPage = lazyWithRetry(() => import('./pages/ContentStudioPage'), 'ContentStudioPage');
+const ReportsPage = lazyWithRetry(() => import('./pages/ReportsPage'), 'ReportsPage');
+
+function TabLoadingFallback({ title }: { title: string }) {
+  return (
+    <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/60 dark:bg-[#141b29]/60 p-8 flex flex-col items-center justify-center min-h-[260px] gap-2">
+      <div className="h-5 w-5 rounded-full border-2 border-orange-500 border-t-transparent animate-spin" />
+      <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+        Loading {title}...
+      </p>
+    </div>
+  );
+}
 
 function TabPanelGuard({
   tabKey,
@@ -90,13 +110,17 @@ function TabPanelGuard({
 }) {
   return (
     <div className={active ? 'block' : 'hidden'}>
-      <AdminErrorBoundary
-        key={`${tabKey}-${retrySeed}`}
-        fallbackTitle={`${title} Error`}
-        onReset={() => onRetry(tabKey)}
-      >
-        {children}
-      </AdminErrorBoundary>
+      <TabVisibilityProvider active={active}>
+        <AdminErrorBoundary
+          key={`${tabKey}-${retrySeed}`}
+          fallbackTitle={`${title} Error`}
+          onReset={() => onRetry(tabKey)}
+        >
+          <React.Suspense fallback={<TabLoadingFallback title={title} />}>
+            {children}
+          </React.Suspense>
+        </AdminErrorBoundary>
+      </TabVisibilityProvider>
     </div>
   );
 }
@@ -120,8 +144,10 @@ const NAV_ITEMS: { id: NavSection; label: string; icon: React.ComponentType<{ cl
   { id: 'overview', label: 'Executive Overview', icon: IconDashboard },
   { id: 'analytics', label: 'Analytics & BI', icon: IconAnalytics },
   { id: 'catalog', label: 'Catalog Grid', icon: IconCatalog },
+  { id: 'upcoming', label: 'Upcoming & Schedule', icon: IconCalendar },
   { id: 'discover', label: 'Discover Rails & Shelves', icon: IconSliders },
   { id: 'curations', label: 'Spotlights & Pins', icon: IconSpotlights },
+  { id: 'goblin-studio', label: 'Goblin Studio', icon: IconGoblinCrest },
   { id: 'tournaments', label: 'Tournaments', icon: IconTrophy },
   { id: 'posts', label: 'Feed & Post Studio', icon: IconPosts },
   { id: 'content-studio', label: 'Content Studio', icon: IconContentStudio },
@@ -140,8 +166,10 @@ const VALID_TABS: NavSection[] = [
   'overview',
   'analytics',
   'catalog',
+  'upcoming',
   'discover',
   'curations',
+  'goblin-studio',
   'tournaments',
   'posts',
   'content-studio',
@@ -234,6 +262,12 @@ const AdminShell: React.FC = () => {
     });
   }, [activeTab]);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
+  const mobileNavRef = useRef<HTMLDivElement>(null);
+  useDialogAccessibility({
+    isOpen: mobileNavOpen,
+    onClose: () => setMobileNavOpen(false),
+    containerRef: mobileNavRef,
+  });
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('anitrack_admin_sidebar_collapsed') === 'true';
@@ -334,89 +368,100 @@ const AdminShell: React.FC = () => {
       handleLogout(message);
     });
 
-    // 2. Validate current stored token or refresh silently
-    const token = getStoredToken();
-    const refreshToken = getStoredRefreshToken();
-
+    // 2. Validate active HttpOnly cookie session or refresh silently on boot
     const initAuth = async () => {
-      if (!token && !refreshToken) {
+      try {
+        const u = await fetchCurrentAdmin();
+        markSessionState(true);
+        setUser(u);
         setBooting(false);
         return;
-      }
-
-      if (token && !isTokenExpired(token)) {
-        try {
-          const u = await fetchCurrentAdmin();
-          setUser(u);
+      } catch (meErr: unknown) {
+        const meStatus = (meErr as { response?: { status?: number } })?.response?.status;
+        if (meErr instanceof Error && meErr.message === 'Insufficient permissions') {
+          handleLogout(meErr.message);
           setBooting(false);
           return;
-        } catch {
-          // If token fetch failed, attempt silent refresh below
         }
-      }
-
-      // If token expired or failed, try silent refresh
-      if (refreshToken) {
-        const newToken = await refreshAdminToken();
-        if (newToken) {
-          try {
-            const u = await fetchCurrentAdmin();
-            setUser(u);
+        if (meStatus && meStatus !== 401) {
+          if (isSessionActiveHint()) {
+            // Preserve session screen state on transient backend restart/5xx
             setBooting(false);
             return;
-          } catch {
-            // Refresh succeeded but user fetch failed
           }
         }
       }
 
-      handleLogout();
+      const refreshRes = await refreshAdminSession();
+      if (refreshRes.status === 'refreshed') {
+        try {
+          const u = await fetchCurrentAdmin();
+          markSessionState(true);
+          setUser(u);
+          setBooting(false);
+          return;
+        } catch (meErr: unknown) {
+          const meStatus = (meErr as { response?: { status?: number } })?.response?.status;
+          const isPermDenied =
+            (meErr instanceof Error && meErr.message === 'Insufficient permissions') ||
+            meStatus === 401 ||
+            meStatus === 403;
+          if (!isPermDenied) {
+            setBooting(false);
+            return;
+          }
+        }
+      }
+      if (refreshRes.status === 'transient' && isSessionActiveHint()) {
+        setBooting(false);
+        return;
+      }
+
+      markSessionState(false);
+      setUser(null);
       setBooting(false);
     };
 
     initAuth();
 
+    const ensureFreshSession = () => {
+      if (!isSessionActiveHint()) return;
+      refreshAdminSession().then((res) => {
+        if (res.status === 'rejected') {
+          handleLogout(res.message);
+        }
+      });
+    };
+
     // 3. Proactive session maintenance on visibility change (tab focus)
     const onVisibilityChange = () => {
       if (document.visibilityState === 'visible') {
-        const currentToken = getStoredToken();
-        if (currentToken && isTokenExpired(currentToken)) {
-          const rToken = getStoredRefreshToken();
-          if (rToken) {
-            refreshAdminToken().then((newToken) => {
-              if (!newToken) {
-                handleLogout('Your session has expired. Please sign in again.');
-              }
-            });
-          } else {
-            handleLogout('Your session has expired. Please sign in again.');
-          }
-        }
+        ensureFreshSession();
       }
     };
 
-    // 4. Periodic background session check & refresh (every 30 seconds)
+    // 4. Periodic background session keep-alive when tab is visible
     const interval = setInterval(() => {
-      const currentToken = getStoredToken();
-      if (currentToken && isTokenExpired(currentToken)) {
-        const rToken = getStoredRefreshToken();
-        if (rToken) {
-          refreshAdminToken().then((newToken) => {
-            if (!newToken) {
-              handleLogout('Your session has expired. Please sign in again.');
-            }
-          });
-        } else {
-          handleLogout('Your session has expired. Please sign in again.');
-        }
+      if (document.visibilityState === 'visible') {
+        ensureFreshSession();
       }
-    }, 30000);
+    }, 5 * 60_000);
+
+    // 5. Sync explicit sign-outs across tabs sharing the same origin (without storing secrets)
+    const onStorageChange = (e: StorageEvent) => {
+      if (e.key === SESSION_STATE_KEY && e.newValue === 'signed_out') {
+        setUser(null);
+        queryClient.clear();
+      }
+    };
 
     document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('storage', onStorageChange);
 
     return () => {
       unbind();
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('storage', onStorageChange);
       clearInterval(interval);
     };
   }, [handleLogout]);
@@ -590,6 +635,8 @@ const AdminShell: React.FC = () => {
       {mobileNavOpen &&
         createPortal(
           <div
+            ref={mobileNavRef}
+            tabIndex={-1}
             className="fixed inset-0 z-[100] lg:hidden flex"
             role="dialog"
             aria-modal="true"
@@ -597,8 +644,9 @@ const AdminShell: React.FC = () => {
           >
             {/* Backdrop with click-to-close */}
             <div
+              aria-hidden="true"
               className="fixed inset-0 bg-black/60 backdrop-blur-xs animate-fade-in-backdrop transition-opacity"
-              onClick={() => setMobileNavOpen(false)}
+              onMouseDown={() => setMobileNavOpen(false)}
             />
 
             {/* Slide Drawer */}
@@ -752,7 +800,7 @@ const AdminShell: React.FC = () => {
 
         {/* Active View */}
         <main
-          className={`flex-1 p-3 sm:p-4 lg:p-6 w-full mx-auto transition-[max-width] duration-200 ${
+          className={`flex-1 p-4 sm:p-6 lg:p-8 w-full mx-auto transition-[max-width] duration-200 ${
             config.contentWidth === 'full' ? 'max-w-none' : 'max-w-[1600px]'
           }`}
         >
@@ -806,6 +854,22 @@ const AdminShell: React.FC = () => {
               />
             </TabPanelGuard>
           )}
+          {visitedTabs.has('upcoming') && canAccessTab(user, 'upcoming') && (
+            <TabPanelGuard
+              tabKey="upcoming"
+              title="Upcoming & Schedule"
+              active={activeTab === 'upcoming'}
+              retrySeed={tabRetrySeeds.upcoming ?? 0}
+              onRetry={retryTabSection}
+            >
+              <UpcomingSchedulePage
+                currentUserRole={user.role}
+                onInspectAnime={(id) => setInspectAnimeId(id)}
+                onBulkImport={() => setBulkOpen(true)}
+                onToast={pushToast}
+              />
+            </TabPanelGuard>
+          )}
           {visitedTabs.has('discover') && canAccessTab(user, 'discover') && (
             <TabPanelGuard
               tabKey="discover"
@@ -850,6 +914,22 @@ const AdminShell: React.FC = () => {
               />
             </TabPanelGuard>
           )}
+          {visitedTabs.has('goblin-studio') && canAccessTab(user, 'goblin-studio') && (
+            <TabPanelGuard
+              tabKey="goblin-studio"
+              title="Goblin Studio"
+              active={activeTab === 'goblin-studio'}
+              retrySeed={tabRetrySeeds['goblin-studio'] ?? 0}
+              onRetry={retryTabSection}
+            >
+              <GoblinStudioPage
+                currentUserRole={user.role}
+                canWriteFlags={hasPermission(user, 'settings:write')}
+                onToast={pushToast}
+                onInspectAnime={(id) => setInspectAnimeId(id)}
+              />
+            </TabPanelGuard>
+          )}
           {visitedTabs.has('posts') && canAccessTab(user, 'posts') && (
             <TabPanelGuard
               tabKey="posts"
@@ -875,6 +955,7 @@ const AdminShell: React.FC = () => {
               onRetry={retryTabSection}
             >
               <ContentStudioPage
+                currentUser={user}
                 onToast={pushToast}
                 onNavigate={(tab) => setActiveTab(tab as NavSection)}
               />
@@ -1037,37 +1118,43 @@ const AdminShell: React.FC = () => {
         onToast={pushToast}
       />
 
-      <AnimeInspectorDrawer
-        animeId={inspectAnimeId}
-        onClose={() => setInspectAnimeId(null)}
-        onToast={pushToast}
-      />
+      <React.Suspense fallback={null}>
+        <AnimeInspectorDrawer
+          animeId={inspectAnimeId}
+          onClose={() => setInspectAnimeId(null)}
+          onToast={pushToast}
+        />
 
-      <CreateAnimeModal
-        open={createOpen}
-        onClose={() => setCreateOpen(false)}
-        onToast={pushToast}
-      />
+        <CreateAnimeModal
+          open={createOpen}
+          onClose={() => setCreateOpen(false)}
+          onToast={pushToast}
+        />
 
-      <BulkImportModal
-        open={bulkOpen}
-        onClose={() => setBulkOpen(false)}
-        onToast={pushToast}
-      />
+        <BulkImportModal
+          open={bulkOpen}
+          onClose={() => setBulkOpen(false)}
+          onToast={pushToast}
+        />
 
-      <CatalogReverifyModal
-        open={reverifyOpen}
-        onClose={() => setReverifyOpen(false)}
-        onOpen={() => setReverifyOpen(true)}
-        onToast={(msg, type) => pushToast(msg, type === 'error' ? 'err' : 'ok')}
-      />
+        <CatalogReverifyModal
+          open={reverifyOpen}
+          onClose={() => setReverifyOpen(false)}
+          onOpen={() => setReverifyOpen(true)}
+          onToast={(msg, type) => pushToast(msg, type === 'error' ? 'err' : 'ok')}
+        />
+      </React.Suspense>
 
       {/* Toast Stack */}
-      <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none">
+      <div
+        aria-live="polite"
+        aria-relevant="additions text"
+        className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 max-w-sm pointer-events-none"
+      >
         {toasts.map((t) => (
           <div
             key={t.id}
-            role="status"
+            role={t.tone === 'err' ? 'alert' : 'status'}
             onClick={() => removeToast(t.id)}
             className={`pointer-events-auto flex items-center justify-between gap-3 rounded-xl border px-3.5 py-2.5 text-xs font-medium shadow-xl backdrop-blur transition-all duration-200 cursor-pointer animate-toast-enter gpu-layer hover:opacity-90 ${
               t.tone === 'ok'
@@ -1092,6 +1179,7 @@ const AdminShell: React.FC = () => {
               }}
               className="p-1 -mr-1 rounded hover:bg-white/10 text-slate-400 hover:text-white transition shrink-0 cursor-pointer"
               title="Dismiss notification"
+              aria-label="Dismiss notification"
             >
               <IconX className="h-3 w-3" />
             </button>

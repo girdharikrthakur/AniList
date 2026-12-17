@@ -2,7 +2,9 @@ import re
 from datetime import datetime
 from typing import Annotated, List, Literal, Optional
 from urllib.parse import urlparse
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, field_validator
+from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
+
+from app.schemas.base import UtcBaseModel as BaseModel
 from pydantic_core import PydanticCustomError
 
 _EMAIL_RE = re.compile(
@@ -32,6 +34,17 @@ def _validate_username(value: str) -> str:
         raise ValueError("Username must be 3-50 non-whitespace characters")
     if not re.match(r"^[A-Za-z0-9_.-]+$", cleaned):
         raise ValueError("Username can only contain letters, numbers, underscores, periods, and hyphens")
+    return cleaned
+
+
+def _validate_country_code(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip().upper()
+    if not cleaned:
+        return None
+    if not re.match(r"^[A-Z]{2}$", cleaned):
+        raise ValueError("Country/region code must be a valid 2-letter ISO code (e.g., IN, US, JP)")
     return cleaned
 
 
@@ -105,19 +118,71 @@ def _normalize_app_locale(value: Optional[str]) -> Optional[str]:
     return "system"
 
 
+_HEX_ACCENT_RE = re.compile(r"^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$")
+
+VALID_FONT_FAMILIES = Literal[
+    "google_sans",
+    "outfit",
+    "poppins",
+    "inter",
+    "jetbrains_mono",
+    "plus_jakarta_sans",
+    "dm_sans",
+    "manrope",
+    "space_grotesk",
+    "nunito",
+    "sora",
+    "rubik",
+    "figtree",
+    "urbanist",
+    "noto_sans_jp",
+]
+
+
+def _normalize_hex_accent(value: Optional[str]) -> Optional[str]:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if not _HEX_ACCENT_RE.match(cleaned):
+        raise ValueError("Custom color must be a #RRGGBB or #AARRGGBB hex string")
+    return cleaned.upper()
+
+
 class UserPreferencesData(BaseModel):
     theme_mode: Literal["dark", "light", "system"] = "dark"
     theme_preset_id: str = Field(default="amber", min_length=1, max_length=32)
+    custom_theme_enabled: bool = False
+    custom_accent_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_secondary_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_background_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_foreground_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_text_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_border_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_shadow_hex: Optional[str] = Field(default=None, max_length=9)
     oled_mode: bool = False
+    high_contrast_mode: bool = False
+    density_mode: Literal["compact", "comfortable", "spacious"] = "comfortable"
+    grid_card_size: Literal["compact", "default", "large"] = "default"
+    list_card_size: Literal["compact", "default", "large"] = "default"
+    corner_style: Literal["sharp", "subtle", "standard", "soft", "pill"] = "standard"
+    shadow_mode: Literal["none", "subtle", "standard", "elevated"] = "standard"
+    content_width_mode: Literal["contained", "full"] = "contained"
+    default_launch_route: Literal[
+        "/discover", "/community", "/feed", "/social", "/search", "/watchlist", "/schedule"
+    ] = "/discover"
     glassmorphism_enabled: bool = True
     glass_transparency: float = Field(default=0.48, ge=0.15, le=0.85)
-    font_family_id: Literal[
-        "google_sans", "outfit", "poppins", "inter", "jetbrains_mono"
-    ] = "google_sans"
+    font_family_id: VALID_FONT_FAMILIES = "google_sans"
     font_scale: float = Field(default=1.0, ge=0.85, le=1.35)
+    font_weight_step: int = Field(default=0, ge=0, le=3)
+    tabular_numerals: bool = False
+    reduced_motion: bool = False
     app_locale: Literal["system", "en", "ja", "es", "pt_BR", "fr", "hi"] = "system"
     title_language: Literal["Romaji", "English", "Native Japanese"] = "Romaji"
     preferred_streaming: str = Field(default="Crunchyroll", min_length=1, max_length=50)
+    cover_dub_language: Literal["all", "HI", "EN", "TA", "TE", "JA", "off"] = "all"
     auto_play_trailers: bool = False
     skip_filler_enabled: bool = False
     analytics_enabled: bool = True
@@ -132,6 +197,20 @@ class UserPreferencesData(BaseModel):
     notify_blog_news: bool = True
     notify_os_popups: bool = True
     notify_lead_minutes: int = Field(default=15, ge=0, le=1440)
+
+    @field_validator(
+        "custom_accent_hex",
+        "custom_secondary_hex",
+        "custom_background_hex",
+        "custom_foreground_hex",
+        "custom_text_hex",
+        "custom_border_hex",
+        "custom_shadow_hex",
+        mode="before",
+    )
+    @classmethod
+    def check_custom_hex_fields(cls, v: Optional[str]) -> Optional[str]:
+        return _normalize_hex_accent(v)
 
     @field_validator("app_locale", mode="before")
     @classmethod
@@ -152,16 +231,50 @@ class UserPreferencesData(BaseModel):
 class UserPreferencesPatch(BaseModel):
     theme_mode: Optional[Literal["dark", "light", "system"]] = None
     theme_preset_id: Optional[str] = Field(default=None, min_length=1, max_length=32)
+    custom_theme_enabled: Optional[bool] = None
+    custom_accent_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_secondary_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_background_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_foreground_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_text_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_border_hex: Optional[str] = Field(default=None, max_length=9)
+    custom_shadow_hex: Optional[str] = Field(default=None, max_length=9)
     oled_mode: Optional[bool] = None
+    high_contrast_mode: Optional[bool] = None
+    density_mode: Optional[Literal["compact", "comfortable", "spacious"]] = None
+    grid_card_size: Optional[Literal["compact", "default", "large"]] = None
+    list_card_size: Optional[Literal["compact", "default", "large"]] = None
+    corner_style: Optional[Literal["sharp", "subtle", "standard", "soft", "pill"]] = None
+    shadow_mode: Optional[Literal["none", "subtle", "standard", "elevated"]] = None
+    content_width_mode: Optional[Literal["contained", "full"]] = None
+    default_launch_route: Optional[
+        Literal["/discover", "/community", "/feed", "/social", "/search", "/watchlist", "/schedule"]
+    ] = None
     glassmorphism_enabled: Optional[bool] = None
     glass_transparency: Optional[float] = Field(default=None, ge=0.15, le=0.85)
-    font_family_id: Optional[
-        Literal["google_sans", "outfit", "poppins", "inter", "jetbrains_mono"]
-    ] = None
+    font_family_id: Optional[VALID_FONT_FAMILIES] = None
     font_scale: Optional[float] = Field(default=None, ge=0.85, le=1.35)
+    font_weight_step: Optional[int] = Field(default=None, ge=0, le=3)
+    tabular_numerals: Optional[bool] = None
+    reduced_motion: Optional[bool] = None
+
+    @field_validator(
+        "custom_accent_hex",
+        "custom_secondary_hex",
+        "custom_background_hex",
+        "custom_foreground_hex",
+        "custom_text_hex",
+        "custom_border_hex",
+        "custom_shadow_hex",
+        mode="before",
+    )
+    @classmethod
+    def check_custom_hex_fields(cls, v: Optional[str]) -> Optional[str]:
+        return _normalize_hex_accent(v)
     app_locale: Optional[Literal["system", "en", "ja", "es", "pt_BR", "fr", "hi"]] = None
     title_language: Optional[Literal["Romaji", "English", "Native Japanese"]] = None
     preferred_streaming: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    cover_dub_language: Optional[Literal["all", "HI", "EN", "TA", "TE", "JA", "off"]] = None
     auto_play_trailers: Optional[bool] = None
     skip_filler_enabled: Optional[bool] = None
     analytics_enabled: Optional[bool] = None
@@ -202,22 +315,44 @@ class UserPreferencesResponse(BaseModel):
 class UserResponse(UserBase):
     id: int
     avatar_url: Optional[str] = None
+    avatar_history: List[str] = Field(default_factory=list)
     role: str = "user"
+    is_pro: bool = False
+    is_supporter: bool = False
     is_verified: bool = False
+    has_password: bool = True
     is_active: bool = True
     permissions: List[str] = Field(default_factory=list)
     preferences: UserPreferencesData = Field(default_factory=UserPreferencesData)
     preferences_updated_at: Optional[datetime] = None
     is_two_factor_enabled: bool = False
+    phone_number: Optional[str] = None
     phone_verified: bool = False
     country_code: Optional[str] = None
+    profile_completed: bool = False
+    username_updated_at: Optional[datetime] = None
+    username_next_change_at: Optional[datetime] = None
     created_at: datetime
 
-    @field_validator("is_verified", "is_two_factor_enabled", "phone_verified", mode="before")
+    @field_validator(
+        "is_pro",
+        "is_supporter",
+        "is_verified",
+        "is_two_factor_enabled",
+        "phone_verified",
+        "profile_completed",
+        mode="before",
+    )
     @classmethod
     def _coerce_false_bool(cls, v: object) -> object:
         """Default nullable cache/ORM booleans safely instead of failing serialization."""
         return False if v is None else v
+
+    @model_validator(mode="after")
+    def _sync_supporter_alias(self) -> "UserResponse":
+        if self.is_pro:
+            self.is_supporter = True
+        return self
 
     @field_validator("is_active", mode="before")
     @classmethod
@@ -230,6 +365,8 @@ class UserResponse(UserBase):
 class UserUpdate(BaseModel):
     username: Optional[str] = Field(None, min_length=3, max_length=50)
     avatar_url: Optional[str] = Field(None, max_length=500)
+    country_code: Optional[str] = Field(None, min_length=2, max_length=10)
+    profile_completed: Optional[bool] = None
 
     @field_validator("username")
     @classmethod
@@ -240,6 +377,11 @@ class UserUpdate(BaseModel):
     @classmethod
     def check_avatar_url(cls, v: Optional[str]) -> Optional[str]:
         return _validate_safe_avatar_url(v)
+
+    @field_validator("country_code")
+    @classmethod
+    def check_country_code(cls, v: Optional[str]) -> Optional[str]:
+        return _validate_country_code(v)
 
 
 class PasswordChange(BaseModel):

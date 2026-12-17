@@ -23,18 +23,43 @@ _MODEL_DOMAINS: dict[str, set[str]] = {
     "Anime": {"catalog"},
     "AnimeGenre": {"catalog"},
     "AnimeTag": {"catalog"},
+    "TagDefinition": {"catalog"},
+    "GenreDefinition": {"catalog"},
     "Studio": {"catalog"},
     "AnimeStudio": {"catalog"},
     "AnimeRelation": {"catalog"},
+    "AiringScheduleEntry": {"catalog"},
     "Character": {"catalog"},
     "VoiceActor": {"catalog"},
     "Episode": {"catalog"},
     "StreamingLink": {"catalog"},
+    "AnimeImage": {"catalog"},
+    "AnimeAudioTrack": {"catalog"},
     "EditorialCuration": {"catalog"},
+    "GoblinListTab": {"catalog"},
+    "GoblinListSection": {"catalog"},
+    "GoblinListEntry": {"catalog"},
+    "GoblinConspiracyCase": {"catalog"},
+    "GoblinConspiracyStory": {"catalog"},
+    "GoblinConspiracyScore": {"catalog"},
+    "GoblinStoryVote": {"catalog"},
     # Community & social
     "FeedPost": {"community"},
     "PostInteraction": {"community"},
     "PostComment": {"community"},
+    "PostCommentLike": {"community"},
+    "PostHashtag": {"community"},
+    "CommunityTierList": {"community"},
+    "CommunityTierListInteraction": {"community"},
+    "CommunityTierListComment": {"community"},
+    "CommunityPoll": {"community"},
+    "CommunityPollOption": {"community"},
+    "CommunityPollVote": {"community"},
+    "CommunityTournament": {"community"},
+    "CommunityTournamentVote": {"community"},
+    "WatchPartyRoom": {"community"},
+    "WatchPartyMessage": {"community"},
+    "UserBlock": {"community"},
     "UserFollow": {"community"},
     # User-owned state (AnimeRating also refreshes catalog score aggregates)
     "Watchlist": {"user"},
@@ -108,7 +133,8 @@ def _collect_changed_domains(session: Session) -> tuple[set[str], set[int], set[
             if cls_name == "User" and isinstance(getattr(obj, "id", None), int):
                 mutated_auth_users.add(int(obj.id))
 
-    return domains, user_ids, mutated_auth_users
+    skip_domains = set(session.info.get("_skip_sync_domains") or ())
+    return (domains - skip_domains), user_ids, mutated_auth_users
 
 
 def _on_after_flush(session: Session, flush_context: Any) -> None:
@@ -126,6 +152,7 @@ def _on_after_flush(session: Session, flush_context: Any) -> None:
 
 
 def _on_after_commit(session: Session) -> None:
+    session.info.pop("_skip_sync_domains", None)
     domains: Optional[set[str]] = session.info.pop("_pending_sync_domains", None)
     user_ids: Optional[set[int]] = session.info.pop("_pending_sync_users", None)
     auth_evictions: Optional[set[int]] = session.info.pop("_pending_auth_evictions", None)
@@ -153,11 +180,12 @@ def _on_after_commit(session: Session) -> None:
         cache_service.set_raw_sync(key, value, ttl_seconds=86400)
     if "catalog" in domains:
         cache_service.delete_prefix_sync("catalog:")
-    if "community" in domains:
+    if "community" in domains and cache_service.has_seen_prefix("community:"):
         cache_service.delete_prefix_sync("community:")
 
 
 def _on_after_rollback(session: Session) -> None:
+    session.info.pop("_skip_sync_domains", None)
     session.info.pop("_pending_sync_domains", None)
     session.info.pop("_pending_sync_users", None)
     session.info.pop("_pending_auth_evictions", None)

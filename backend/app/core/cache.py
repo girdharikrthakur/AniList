@@ -4,9 +4,29 @@ import logging
 import time
 from collections import deque
 from typing import Any, Awaitable, Callable, Optional, Tuple
+from urllib.parse import urlparse, urlunparse
 from app.config import settings
 
 logger = logging.getLogger("anitrack.cache")
+
+
+def redact_redis_url(url: str) -> str:
+    """Redact user/password credentials from a Redis connection URI before logging."""
+    try:
+        parsed = urlparse(url)
+        if not parsed.scheme or not parsed.netloc:
+            return "[redacted-redis-url]"
+        host = parsed.hostname or ""
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        port = f":{parsed.port}" if parsed.port else ""
+        if parsed.username or parsed.password:
+            netloc = f"***@{host}{port}"
+        else:
+            netloc = f"{host}{port}"
+        return urlunparse((parsed.scheme, netloc, parsed.path or "", "", "", ""))
+    except Exception:
+        return "[redacted-redis-url]"
 
 try:
     import redis.asyncio as aioredis  # type: ignore
@@ -33,6 +53,8 @@ class CacheService:
         self._local_store: dict[str, Tuple[float, str]] = {}
         self._local_rate_windows: dict[str, deque[float]] = {}
         self._singleflight_locks: dict[str, asyncio.Lock] = {}
+        self._seen_key_prefixes: set[str] = set()
+        self._inflight_prefix_scans: set[str] = set()
         self._max_local_entries = max_local_entries
         self._hits = 0
         self._misses = 0
@@ -97,6 +119,8 @@ class CacheService:
         self._last_redis_retry_at = 0.0
         self._local_store.clear()
         self._singleflight_locks.clear()
+        self._seen_key_prefixes.clear()
+        self._inflight_prefix_scans.clear()
         if enabled and self.effective_redis_url:
             client = await self._get_redis()
             return client is not None
@@ -125,9 +149,9 @@ class CacheService:
                 )
                 await client.ping()
                 self._redis = client
-                logger.info("Connected distributed Redis cache at %s", url)
+                logger.info("Connected distributed Redis cache at %s", redact_redis_url(url))
             except Exception as exc:
-                logger.warning("Redis unavailable (%s); using local cache fallback.", exc)
+                logger.warning("Redis unavailable (%s); using local cache fallback.", type(exc).__name__)
                 self._redis = None
         return self._redis
 
@@ -168,7 +192,19 @@ class CacheService:
         self._hits += 1
         return value
 
+    def _record_prefix(self, key: str) -> None:
+        if ":" in key:
+            ns = key.split(":", 1)[0] + ":"
+            self._seen_key_prefixes.add(ns)
+
+    def has_seen_prefix(self, prefix: str) -> bool:
+        pprefix = self._prefix_key(prefix)
+        if any(k.startswith(pprefix) for k in self._local_store):
+            return True
+        return prefix in self._seen_key_prefixes or any(p.startswith(prefix) for p in self._seen_key_prefixes)
+
     async def set_raw(self, key: str, value: str, ttl_seconds: int = 60) -> None:
+        self._record_prefix(key)
         pkey = self._prefix_key(key)
         ttl = max(1, ttl_seconds)
         redis_client = await self._get_redis()
@@ -209,6 +245,7 @@ class CacheService:
 
     def set_raw_sync(self, key: str, value: str, ttl_seconds: int = 3600) -> None:
         """Fast non-blocking local write for sync SQLAlchemy hooks; schedules Redis sync."""
+        self._record_prefix(key)
         pkey = self._prefix_key(key)
         ttl = max(1, ttl_seconds)
         if self._enabled and self._redis is not None:
@@ -266,17 +303,21 @@ class CacheService:
                 pass
 
     def delete_prefix_sync(self, prefix: str) -> None:
-        """Thread-safe synchronous eviction of all keys starting with prefix."""
+        """Thread-safe synchronous eviction of all keys starting with prefix (coalesces overlapping Redis SCANs)."""
         pprefix = self._prefix_key(prefix)
         matching = [k for k in list(self._local_store.keys()) if k.startswith(pprefix)]
         for k in matching:
             self._local_store.pop(k, None)
         if self._enabled and self._redis is not None:
+            if pprefix in self._inflight_prefix_scans:
+                return
             try:
                 loop = asyncio.get_running_loop()
-                loop.create_task(self.delete_prefix(prefix))
+                self._inflight_prefix_scans.add(pprefix)
+                task = loop.create_task(self.delete_prefix(prefix))
+                task.add_done_callback(lambda _t, p=pprefix: self._inflight_prefix_scans.discard(p))
             except RuntimeError:
-                pass
+                self._inflight_prefix_scans.discard(pprefix)
 
     async def get_json(self, key: str) -> Optional[Any]:
         raw = await self.get_raw(key)
@@ -467,7 +508,7 @@ class CacheService:
                 "error_detail": None,
             }
         except Exception as exc:
-            logger.error("Redis connection probe failed for %s: %s", url, exc)
+            logger.error("Redis connection probe failed for %s: %s", redact_redis_url(url), type(exc).__name__)
             err_str = str(exc)
             if "auth" in err_str.lower() or "password" in err_str.lower() or "noauth" in err_str.lower():
                 clean_detail = "Authentication failed. Verify Redis username and password."

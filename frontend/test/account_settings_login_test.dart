@@ -14,7 +14,6 @@ import 'package:anitrack/core/router/app_router.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
-import 'package:anitrack/core/widgets/main_shell.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
@@ -269,8 +268,8 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Settings'), findsOneWidget);
     expect(find.text('Account & Security'), findsOneWidget);
+    expect(find.text('Personalization'), findsOneWidget);
     expect(find.text('test@anitrack.local · Verified'), findsOneWidget);
   });
 
@@ -844,98 +843,6 @@ void main() {
     );
     expect(find.byType(PasswordRequirementsChecklist), findsOneWidget);
 
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('Admin user sees Admin Dashboard in Account Settings and Desktop Sidebar while standard user does not', (tester) async {
-    tester.view.physicalSize = const Size(1366, 800);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-
-    const superAdmin = UserModel(
-      id: 1,
-      email: 'admin@anitrack.local',
-      username: 'admin',
-      role: 'SUPER_ADMIN',
-      isVerified: true,
-    );
-    const regularUser = UserModel(
-      id: 2,
-      email: 'otaku@anitrack.local',
-      username: 'otaku',
-      role: 'user',
-      isVerified: true,
-    );
-
-    expect(superAdmin.isAdmin, isTrue);
-    expect(superAdmin.isSuperAdmin, isTrue);
-    expect(regularUser.isAdmin, isFalse);
-
-    final l10n = lookupAppLocalizations(const Locale('en'));
-
-    // 1. Account & Security exposes Admin Dashboard button for admin
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          currentUserProvider.overrideWithValue(superAdmin),
-        ],
-        child: const MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: CategorySettingsScreen(category: SettingCategory.account),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text(l10n.systemAdminDashboard), findsOneWidget);
-    expect(find.text('Open Dashboard'), findsOneWidget);
-
-    // 2. Desktop MainShell sidebar displays Admin Dashboard tab for admin
-    final shellNavKey = GlobalKey<NavigatorState>();
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          currentUserProvider.overrideWithValue(superAdmin),
-        ],
-        child: MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: MainShell(
-            currentPath: AppRoutes.profile,
-            shellNavigatorKey: shellNavKey,
-            shellChild: const SizedBox.shrink(),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-
-    expect(find.text(l10n.systemAdminDashboard), findsOneWidget);
-
-    // 3. Regular user does not see Admin Dashboard in sidebar
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          currentUserProvider.overrideWithValue(regularUser),
-        ],
-        child: MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: MainShell(
-            currentPath: AppRoutes.profile,
-            shellNavigatorKey: shellNavKey,
-            shellChild: const SizedBox.shrink(),
-          ),
-        ),
-      ),
-    );
-    await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-
-    expect(find.text(l10n.systemAdminDashboard), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

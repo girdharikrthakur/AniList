@@ -253,3 +253,60 @@ async def test_kitsu_episodes_singleflight_and_persistence(monkeypatch):
     assert network_calls["resolve"] == 1
     await cache_service.delete(key)
 
+
+@pytest.mark.asyncio
+async def test_stale_anime_with_cover_still_runs_enrichment_and_hydrates_stored_next_airing(monkeypatch):
+    import json as _json
+    import time as _time
+    from unittest.mock import AsyncMock
+    from app.config import settings
+    from app.services.sync.anilist_client import anilist_client
+
+    uid = uuid.uuid4().hex[:8]
+    now = datetime.utcnow()
+    future_ts = int(_time.time()) + 3600
+
+    async with async_session_factory() as db:
+        anime = Anime(
+            anilist_id=910000 + int(uid[:4], 16),
+            title_romaji=f"Stale With Cover {uid}",
+            format="TV",
+            status="RELEASING",
+            cover_image_large="https://cdn.example.com/valid-cover.jpg",
+            fetched_at=now - timedelta(days=10),
+            next_airing_episode_json=_json.dumps({"episode": 12, "airingAt": future_ts}),
+            is_custom=False,
+        )
+        db.add(anime)
+        await db.commit()
+        await db.refresh(anime)
+        anime_id = anime.id
+
+    called = {"count": 0}
+
+    async def fake_relations_and_airing(anilist_id: int):
+        called["count"] += 1
+        return {}
+
+    monkeypatch.setattr(settings, "APP_ENV", "production")
+    monkeypatch.setattr(anilist_client, "get_relations_and_airing", fake_relations_and_airing)
+
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            res = await client.get(f"/api/v1/anime/{anime_id}")
+            assert res.status_code == 200
+            payload = res.json()
+            assert called["count"] >= 1
+            assert payload["next_airing_episode"] is not None
+            assert payload["next_airing_episode"]["episode"] == 12
+            assert payload["next_airing_episode"]["airing_at"] == future_ts
+            assert payload["next_airing_episode"]["time_until_airing"] > 0
+    finally:
+        async with async_session_factory() as db:
+            row = await db.get(Anime, anime_id)
+            if row:
+                await db.delete(row)
+                await db.commit()
+

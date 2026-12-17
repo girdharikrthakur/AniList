@@ -113,7 +113,7 @@ class EmailService:
                         {test_code}
                     </div>
                     <p style="color: #64748b; font-size: 12px; margin-top: 15px;">
-                        Probe dispatched from host <code>{host}:{port}</code>.
+                        Probe dispatched from host <code>{html.escape(str(host))}:{port}</code>.
                     </p>
                 </body></html>""",
                 subtype="html",

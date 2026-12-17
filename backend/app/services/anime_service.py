@@ -11,13 +11,15 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import selectinload
+from sqlalchemy.orm import noload, selectinload
 
 from app.config import settings
 from app.core.cache import cache_service
+from app.core.time_utils import ensure_utc, utc_now
 from app.db.database import async_session_factory
+from app.db.query_utils import escape_like
 from app.models.admin import EditorialCuration
-from app.models.anime import Anime, AnimeGenre, AnimeImage, AnimeStudio, AnimeTag, Studio
+from app.models.anime import AiringScheduleEntry, Anime, AnimeGenre, AnimeImage, AnimeStudio, AnimeTag, Studio
 from app.models.character import Character, VoiceActor
 from app.models.episode import Episode
 from app.models.rating import AnimeRating
@@ -267,10 +269,10 @@ async def _enrich_catalog_from_online(
 
     for m in catalog_media:
         try:
-            await AnimeService.upsert_from_anilist(db, m)
+            async with async_session_factory() as write_db:
+                await AnimeService.upsert_from_anilist(write_db, m)
             upserted += 1
         except Exception as e:
-            await db.rollback()
             logger.warning(f"Failed to upsert catalog anime: {e}")
 
     if upserted == 0 and keyword and fetch_page == 1:
@@ -289,13 +291,19 @@ async def _enrich_catalog_from_online(
             )
             for jm in jikan_items:
                 try:
-                    await AnimeService.upsert_from_provider(db, jm, commit=True)
+                    async with async_session_factory() as write_db:
+                        await AnimeService.upsert_from_provider(write_db, jm, commit=True)
                     upserted += 1
                 except Exception as e:
-                    await db.rollback()
                     logger.warning(f"Failed to upsert Jikan catalog fallback anime: {e}")
         except Exception as e:
             logger.warning(f"Jikan catalog enrichment fallback failed: {e}")
+
+    if upserted > 0:
+        try:
+            await db.rollback()
+        except Exception:
+            pass
 
     return upserted, anilist_has_next
 
@@ -305,17 +313,21 @@ def _normalize_franchise(title: Optional[str]) -> str:
         return ""
     t = title.strip().lower()
     t = re.sub(
-        r'[:\-–—]\s*(season\s*\d+|part\s*\d+|the final.*|shippuuden|shippuden|sennen kessen.*|2nd season|3rd season|4th season|second season|.*arc|.*stage|the movie.*|edgerunners.*)',
+        r'[:\-–—]\s*(season\s*\d+|part\s*\d+|the final.*|final season.*|shippuuden|shippuden|sennen kessen.*|2nd season|3rd season|4th season|second season|.*arc|.*stage|the movie.*|edgerunners.*)',
         '',
         t,
         flags=re.IGNORECASE,
     )
-    t = re.sub(
-        r'\s+(season\s*\d+|\d+(st|nd|rd|th)\s+season|second\s+season|\bii\b|\biii\b|\biv\b|\bv\b|\b\d+\b)$',
-        '',
-        t,
-        flags=re.IGNORECASE,
-    )
+    for _ in range(3):
+        updated = re.sub(
+            r'\s+(?:the\s+)?(?:(?:final|second|third|fourth)\s+season|season\s*\d+|\d+(?:st|nd|rd|th)\s+season|part\s*\d+|\bii\b|\biii\b|\biv\b|\bv\b|\b\d+\b)$',
+            '',
+            t,
+            flags=re.IGNORECASE,
+        ).strip()
+        if updated == t:
+            break
+        t = updated
     return t.strip()
 
 CACHE_TTL_WEEKLY = timedelta(days=7)
@@ -333,7 +345,7 @@ class AnimeService:
         if not anime.fetched_at:
             return True
 
-        age = datetime.utcnow() - anime.fetched_at
+        age = utc_now() - ensure_utc(anime.fetched_at)
         return age >= CACHE_TTL_WEEKLY
 
     @staticmethod
@@ -503,12 +515,13 @@ class AnimeService:
                 search_tokens.add(first)
 
         for token in search_tokens:
+            tok_like = f"%{escape_like(token.lower())}%"
             stmt = (
                 select(Anime)
                 .where(
                     or_(
-                        func.lower(Anime.title_romaji).like(f"%{token.lower()}%"),
-                        func.lower(Anime.title_english).like(f"%{token.lower()}%"),
+                        func.lower(Anime.title_romaji).like(tok_like, escape="\\"),
+                        func.lower(Anime.title_english).like(tok_like, escape="\\"),
                     )
                 )
                 .options(*load_options)
@@ -583,7 +596,7 @@ class AnimeService:
                 popularity=data.get("popularity"),
                 source=data.get("source") or "kitsu",
                 is_custom=False,
-                fetched_at=datetime.utcnow(),
+                fetched_at=utc_now(),
             )
             anime.genres = []
             anime.tags = []
@@ -611,7 +624,7 @@ class AnimeService:
             anime.season_year = data.get("season_year") or anime.season_year
             anime.avg_score = data.get("avg_score") if data.get("avg_score") is not None else anime.avg_score
             anime.popularity = data.get("popularity") or anime.popularity
-            anime.fetched_at = datetime.utcnow()
+            anime.fetched_at = utc_now()
 
         await AnimeService._apply_genres(anime, data.get("genres") or [], db=db)
         await AnimeService._apply_tags(anime, data.get("tags") or [], db=db)
@@ -623,6 +636,449 @@ class AnimeService:
             await db.commit()
         trigger_auto_cache(anime.id)
         return anime
+
+    @staticmethod
+    def _normalize_catalog_search_item(
+        data: Dict[str, Any],
+        source_type: str,
+    ) -> Optional[Dict[str, Any]]:
+        """Extract normalized catalog fields from an AniList or normalized provider search item."""
+        if not isinstance(data, dict):
+            return None
+
+        if source_type == "anilist":
+            anilist_id = data.get("id")
+            if not anilist_id:
+                return None
+            title_data = data.get("title") or {}
+            synonyms_raw = data.get("synonyms") or []
+            synonym_fallback = (
+                synonyms_raw[0] if isinstance(synonyms_raw, list) and synonyms_raw else None
+            )
+            title_english = _clean_title_candidate(title_data.get("english"))
+            title_native = _clean_title_candidate(title_data.get("native"))
+            title_romaji = _pick_valid_title(
+                title_data.get("romaji"),
+                title_english,
+                title_native,
+                synonym_fallback,
+                fallback="TBA Release",
+            )
+            cover = data.get("coverImage") or {}
+            avg_raw = data.get("averageScore")
+            is_adult = bool(data.get("isAdult"))
+            return {
+                "anilist_id": int(anilist_id),
+                "mal_id": data.get("idMal"),
+                "title_romaji": title_romaji,
+                "title_english": title_english,
+                "title_native": title_native,
+                "synonyms_list": synonyms_raw if isinstance(synonyms_raw, list) else [],
+                "synonyms_json": json.dumps(synonyms_raw) if synonyms_raw else None,
+                "description": data.get("description"),
+                "cover_image_large": cover.get("large"),
+                "cover_image_medium": cover.get("medium"),
+                "banner_image": data.get("bannerImage"),
+                "status": data.get("status"),
+                "format": data.get("format"),
+                "episodes": data.get("episodes"),
+                "duration": data.get("duration"),
+                "season": data.get("season"),
+                "season_year": data.get("seasonYear"),
+                "avg_score": (avg_raw / 10.0) if avg_raw else None,
+                "popularity": data.get("popularity"),
+                "trending": data.get("trending"),
+                "genres": data.get("genres") or [],
+                "tags": data.get("tags") or [],
+                "country_of_origin": data.get("countryOfOrigin"),
+                "original_source": data.get("source"),
+                "age_rating": "R18+" if is_adult else None,
+                "age_rating_guide": "Adults Only (18+)" if is_adult else None,
+                "source": "anilist",
+            }
+
+        title_romaji = (data.get("title_romaji") or data.get("title_english") or "").strip()
+        if not title_romaji:
+            return None
+        return {
+            "anilist_id": data.get("anilist_id"),
+            "mal_id": data.get("mal_id"),
+            "title_romaji": title_romaji,
+            "title_english": (data.get("title_english") or "").strip() or None,
+            "title_native": data.get("title_native"),
+            "synonyms_list": [],
+            "synonyms_json": None,
+            "description": data.get("description"),
+            "cover_image_large": data.get("cover_image_large"),
+            "cover_image_medium": data.get("cover_image_medium"),
+            "banner_image": data.get("banner_image"),
+            "status": data.get("status"),
+            "format": data.get("format"),
+            "episodes": data.get("episodes"),
+            "duration": data.get("duration"),
+            "season": data.get("season"),
+            "season_year": data.get("season_year"),
+            "avg_score": data.get("avg_score"),
+            "popularity": data.get("popularity"),
+            "trending": None,
+            "genres": data.get("genres") or [],
+            "tags": data.get("tags") or [],
+            "country_of_origin": None,
+            "original_source": None,
+            "age_rating": None,
+            "age_rating_guide": None,
+            "source": data.get("source") or "kitsu",
+        }
+
+    @staticmethod
+    async def upsert_search_results_fast(
+        db: AsyncSession,
+        remote_items: List[Dict[str, Any]],
+        *,
+        source_type: str = "anilist",
+    ) -> Tuple[List[int], List[Tuple[int, int, Tuple[str, ...]]]]:
+        """Lightweight batch upsert for catalog search hits without 6x ORM selectinload graphs."""
+        parsed_list: List[Dict[str, Any]] = []
+        seen_batch_keys: set[Tuple[str, Any]] = set()
+        for raw in remote_items:
+            norm = AnimeService._normalize_catalog_search_item(raw, source_type=source_type)
+            if not norm:
+                continue
+            batch_key = (
+                ("al", norm["anilist_id"])
+                if norm["anilist_id"] is not None
+                else (
+                    ("mal", norm["mal_id"])
+                    if norm["mal_id"] is not None
+                    else (
+                        "t",
+                        (
+                            norm["title_romaji"].lower(),
+                            norm.get("season_year") or 0,
+                            (norm.get("format") or "").upper(),
+                        ),
+                    )
+                )
+            )
+            if batch_key in seen_batch_keys:
+                continue
+            seen_batch_keys.add(batch_key)
+            parsed_list.append(norm)
+
+        if not parsed_list:
+            return [], []
+
+        al_ids = [p["anilist_id"] for p in parsed_list if p["anilist_id"] is not None]
+        mal_ids = [p["mal_id"] for p in parsed_list if p["mal_id"] is not None]
+        lower_titles = list(
+            {
+                t.lower()
+                for p in parsed_list
+                for t in (p["title_romaji"], p.get("title_english"))
+                if t
+            }
+        )
+        has_any_tags = any(bool(p["tags"]) for p in parsed_list)
+
+        load_options: List[Any] = [
+            selectinload(Anime.genres),
+            noload(Anime.audio_tracks),
+            noload(Anime.images),
+            noload(Anime.characters),
+            noload(Anime.streaming_links),
+            noload(Anime.studios),
+            noload(Anime.episodes_list),
+        ]
+        load_options.append(
+            selectinload(Anime.tags) if has_any_tags else noload(Anime.tags)
+        )
+
+        match_clauses = []
+        if al_ids:
+            match_clauses.append(Anime.anilist_id.in_(al_ids))
+        if mal_ids:
+            match_clauses.append(Anime.mal_id.in_(mal_ids))
+        if lower_titles:
+            match_clauses.append(func.lower(Anime.title_romaji).in_(lower_titles))
+            match_clauses.append(func.lower(Anime.title_english).in_(lower_titles))
+
+        by_al: Dict[int, Anime] = {}
+        by_mal: Dict[int, Anime] = {}
+        by_title_lower: Dict[str, List[Anime]] = {}
+        if match_clauses:
+            existing_rows = (
+                await db.execute(
+                    select(Anime).where(or_(*match_clauses)).options(*load_options)
+                )
+            ).scalars().all()
+            for row in existing_rows:
+                if row.anilist_id is not None:
+                    by_al[int(row.anilist_id)] = row
+                if row.mal_id is not None:
+                    by_mal.setdefault(int(row.mal_id), row)
+                if row.title_romaji:
+                    by_title_lower.setdefault(row.title_romaji.strip().lower(), []).append(row)
+                if row.title_english:
+                    by_title_lower.setdefault(row.title_english.strip().lower(), []).append(row)
+
+        now = utc_now()
+        synced_ids: List[int] = []
+        corpus_deltas: List[Tuple[int, int, Tuple[str, ...]]] = []
+
+        for p in parsed_list:
+            try:
+                async with db.begin_nested():
+                    anime: Optional[Anime] = None
+                    if p["anilist_id"] is not None:
+                        anime = by_al.get(int(p["anilist_id"]))
+                    if anime is None and p["mal_id"] is not None:
+                        cand_mal = by_mal.get(int(p["mal_id"]))
+                        if cand_mal is not None:
+                            anime = cand_mal
+                    if anime is None:
+                        for key_title in (p["title_romaji"], p.get("title_english")):
+                            if not key_title:
+                                continue
+                            candidates = by_title_lower.get(key_title.strip().lower(), [])
+                            for c in candidates:
+                                if (
+                                    p["season_year"]
+                                    and c.season_year
+                                    and c.season_year == p["season_year"]
+                                ) or (
+                                    p["format"]
+                                    and c.format
+                                    and c.format.upper() == p["format"].upper()
+                                ) or len(candidates) == 1:
+                                    anime = c
+                                    break
+                            if anime is not None:
+                                break
+                    if anime is None:
+                        anime = await AnimeService.resolve_existing_anime(
+                            db,
+                            anilist_id=p["anilist_id"],
+                            mal_id=p["mal_id"],
+                            title_romaji=p["title_romaji"],
+                            title_english=p.get("title_english"),
+                            season_year=p["season_year"],
+                            format=p["format"],
+                            load_options=tuple(load_options),
+                        )
+
+                    if anime is None:
+                        anime = Anime(
+                            anilist_id=p["anilist_id"],
+                            mal_id=p["mal_id"],
+                            title_romaji=p["title_romaji"],
+                            title_english=p["title_english"],
+                            title_native=p["title_native"],
+                            description=p["description"],
+                            cover_image_large=p["cover_image_large"],
+                            cover_image_medium=p["cover_image_medium"],
+                            banner_image=p["banner_image"],
+                            status=p["status"],
+                            format=p["format"],
+                            episodes=p["episodes"],
+                            duration=p["duration"],
+                            season=p["season"],
+                            season_year=p["season_year"],
+                            avg_score=p["avg_score"],
+                            popularity=p["popularity"],
+                            trending=p["trending"],
+                            source=p["source"],
+                            is_custom=False,
+                            fetched_at=now,
+                            country_of_origin=p["country_of_origin"],
+                            original_source=p["original_source"],
+                            age_rating=p["age_rating"],
+                            age_rating_guide=p["age_rating_guide"],
+                            synonyms_json=p["synonyms_json"],
+                        )
+                        anime.genres = []
+                        anime.tags = []
+                        db.add(anime)
+                        await db.flush()
+                    elif not anime.is_custom:
+                        if p["anilist_id"] and not anime.anilist_id:
+                            anime.anilist_id = p["anilist_id"]
+                        if p["mal_id"] and not anime.mal_id:
+                            anime.mal_id = p["mal_id"]
+                        if p["title_english"]:
+                            anime.title_english = p["title_english"] or anime.title_english
+                        if p["title_native"]:
+                            anime.title_native = p["title_native"] or anime.title_native
+                        anime.description = p["description"] or anime.description
+                        if not is_already_cached(anime.cover_image_large):
+                            anime.cover_image_large = p["cover_image_large"] or anime.cover_image_large
+                        if not is_already_cached(anime.cover_image_medium):
+                            anime.cover_image_medium = p["cover_image_medium"] or anime.cover_image_medium
+                        if not is_already_cached(anime.banner_image):
+                            anime.banner_image = p["banner_image"] or anime.banner_image
+                        anime.status = p["status"] or anime.status
+                        anime.format = p["format"] or anime.format
+                        anime.episodes = p["episodes"] or anime.episodes
+                        anime.duration = p["duration"] or anime.duration
+                        anime.season = p["season"] or anime.season
+                        anime.season_year = p["season_year"] or anime.season_year
+                        if p["avg_score"] is not None:
+                            anime.avg_score = p["avg_score"]
+                        anime.popularity = p["popularity"] or anime.popularity
+                        if p["trending"] is not None:
+                            anime.trending = p["trending"]
+                        if p["synonyms_json"] and not anime.synonyms_json:
+                            anime.synonyms_json = p["synonyms_json"]
+                        anime.fetched_at = now
+
+                    if p["genres"]:
+                        existing_genres = {g.genre for g in (anime.genres or [])}
+                        for g_name in p["genres"]:
+                            if g_name and g_name not in existing_genres:
+                                existing_genres.add(g_name)
+                                anime.genres.append(AnimeGenre(anime_id=anime.id, genre=g_name))
+
+                    if p["tags"]:
+                        existing_tags = {
+                            t.name.strip().lower() for t in (anime.tags or []) if t.name
+                        }
+                        for tag in p["tags"][:15]:
+                            t_name = (tag.get("name") or "").strip()
+                            if t_name and t_name.lower() not in existing_tags:
+                                existing_tags.add(t_name.lower())
+                                anime.tags.append(
+                                    AnimeTag(
+                                        anime_id=anime.id,
+                                        name=t_name,
+                                        rank=tag.get("rank"),
+                                        is_spoiler=tag.get("isMediaSpoiler", False),
+                                        category=tag.get("category"),
+                                        description=tag.get("description"),
+                                    )
+                                )
+
+                    await db.flush()
+
+                if anime.id:
+                    if anime.anilist_id is not None:
+                        by_al[int(anime.anilist_id)] = anime
+                    if anime.mal_id is not None:
+                        by_mal.setdefault(int(anime.mal_id), anime)
+                    if anime.id not in synced_ids:
+                        synced_ids.append(int(anime.id))
+                        raw_titles = [
+                            t
+                            for t in (
+                                anime.title_romaji,
+                                anime.title_english,
+                                anime.title_native,
+                                *(p["synonyms_list"] or []),
+                            )
+                            if t
+                        ]
+                        if raw_titles:
+                            corpus_deltas.append(
+                                (int(anime.id), int(anime.popularity or 0), tuple(raw_titles))
+                            )
+            except Exception as exc:
+                if "database is locked" in str(exc).lower():
+                    raise
+                logger.warning("Failed lightweight search upsert for item: %s", exc)
+
+        return synced_ids, corpus_deltas
+
+    @staticmethod
+    def schedule_search_post_enrich(anime_ids: List[int]) -> None:
+        """Run image auto-caching & Hindi/audio metadata enrichment asynchronously after returning search results."""
+        if not anime_ids:
+            return
+        for aid in anime_ids[:25]:
+            trigger_auto_cache(aid)
+
+        if getattr(settings, "APP_ENV", "").lower() == "test":
+            return
+
+        dedupe_key = f"search_post_enrich:{min(anime_ids)}:{len(anime_ids)}"
+
+        async def _enrich_worker() -> None:
+            from app.services.audio_streaming_service import AudioStreamingService
+
+            async with async_session_factory() as bg_db:
+                rows = (
+                    await bg_db.execute(select(Anime).where(Anime.id.in_(anime_ids[:25])))
+                ).scalars().all()
+                for row in rows:
+                    try:
+                        await HindiDubService.enrich_anime(bg_db, row)
+                    except Exception:
+                        pass
+                    try:
+                        await AudioStreamingService.sync_audio_tracks_from_metadata(bg_db, row)
+                    except Exception:
+                        pass
+                try:
+                    await bg_db.commit()
+                except Exception:
+                    await bg_db.rollback()
+
+        _schedule_bg_sync_task(dedupe_key, _enrich_worker, cooldown_s=30.0)
+
+    @staticmethod
+    def _serialize_anilist_relation_edges(
+        al_edges: List[Dict[str, Any]],
+    ) -> List[Dict[str, Any]]:
+        """Serialize AniList relation edges while preserving both ANIME and MANGA media types."""
+        relations_list: List[Dict[str, Any]] = []
+        seen_rel_keys = set()
+        for edge in al_edges or []:
+            node = edge.get("node") or {}
+            media_type = (node.get("type") or "ANIME").upper()
+            if not node or media_type not in ("ANIME", "MANGA"):
+                continue
+            t_obj = node.get("title") or {}
+            rel_title = t_obj.get("english") or t_obj.get("romaji") or "Unknown"
+            rel_type = (edge.get("relationType") or "RELATED").replace("_", " ").title()
+            al_id = node.get("id")
+            c_obj = node.get("coverImage") or {}
+            avg_sc = node.get("averageScore")
+            score_10 = round(avg_sc / 10.0, 1) if avg_sc else None
+            key = (media_type, rel_type.upper(), al_id or rel_title.lower())
+            if key in seen_rel_keys:
+                continue
+            seen_rel_keys.add(key)
+
+            upper_rel = rel_type.upper()
+            if "PREQUEL" in upper_rel:
+                weight = -2
+            elif "PARENT" in upper_rel:
+                weight = -1
+            elif "SEQUEL" in upper_rel:
+                weight = 2
+            elif "SIDE" in upper_rel or "SPIN" in upper_rel:
+                weight = 1
+            elif "SUMMARY" in upper_rel or "COMPILATION" in upper_rel:
+                weight = 3
+            else:
+                weight = 4
+            is_canon = any(k in upper_rel for k in ["PREQUEL", "SEQUEL", "PARENT", "MAIN"])
+            al_path = "manga" if media_type == "MANGA" else "anime"
+
+            relations_list.append({
+                "relation": rel_type,
+                "title": rel_title,
+                "anilist_id": al_id,
+                "mal_id": node.get("idMal"),
+                "media_type": media_type,
+                "type": node.get("format"),
+                "status": node.get("status"),
+                "season_year": node.get("seasonYear"),
+                "episodes": node.get("episodes"),
+                "avg_score": score_10,
+                "cover_image": c_obj.get("large") or c_obj.get("medium"),
+                "url": f"https://anilist.co/{al_path}/{al_id}" if al_id else None,
+                "story_order_weight": weight,
+                "is_canon": is_canon,
+            })
+        return relations_list
 
     @staticmethod
     async def upsert_from_anilist(
@@ -756,7 +1212,7 @@ class AnimeService:
                 trending=data.get("trending"),
                 source="anilist",
                 is_custom=False,
-                fetched_at=datetime.utcnow(),
+                fetched_at=utc_now(),
                 trailer_url=trailer_url,
                 trailer_site=trailer_site,
                 trailer_thumbnail=trailer_thumbnail,
@@ -827,7 +1283,7 @@ class AnimeService:
                 anime.staff_json = staff_json
             if next_airing_json:
                 anime.next_airing_episode_json = next_airing_json
-            anime.fetched_at = datetime.utcnow()
+            anime.fetched_at = utc_now()
 
         await AnimeService._apply_genres(anime, data.get("genres", []) or [], db=db)
         await AnimeService._apply_tags(anime, data.get("tags", []) or [], db=db)
@@ -949,7 +1405,10 @@ class AnimeService:
         except Exception as e:
             logger.warning(f"Failed HindiDubService enrichment during upsert: {e}")
         try:
-            from app.services.audio_streaming_service import AudioStreamingService
+            from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
+        )
             await AudioStreamingService.sync_audio_tracks_from_metadata(db, anime)
         except Exception as e:
             logger.warning(f"Failed AudioStreamingService track sync during upsert: {e}")
@@ -993,54 +1452,7 @@ class AnimeService:
         # Ingest Franchise Relations (relations_json)
         raw_relations = data.get("relations", {}).get("edges", [])
         if raw_relations and not anime.is_custom:
-            relations_list = []
-            seen_rel_keys = set()
-            for edge in raw_relations:
-                node = edge.get("node") or {}
-                if not node or node.get("type") not in (None, "ANIME"):
-                    continue
-                t_obj = node.get("title") or {}
-                rel_title = t_obj.get("english") or t_obj.get("romaji") or "Unknown"
-                rel_type = (edge.get("relationType") or "RELATED").replace("_", " ").title()
-                al_id = node.get("id")
-                c_obj = node.get("coverImage") or {}
-                avg_sc = node.get("averageScore")
-                score_10 = round(avg_sc / 10.0, 1) if avg_sc else None
-                key = (rel_type.upper(), al_id or rel_title.lower())
-                if key in seen_rel_keys:
-                    continue
-                seen_rel_keys.add(key)
-
-                upper_rel = rel_type.upper()
-                if "PREQUEL" in upper_rel:
-                    weight = -2
-                elif "PARENT" in upper_rel:
-                    weight = -1
-                elif "SEQUEL" in upper_rel:
-                    weight = 2
-                elif "SIDE" in upper_rel or "SPIN" in upper_rel:
-                    weight = 1
-                elif "SUMMARY" in upper_rel or "COMPILATION" in upper_rel:
-                    weight = 3
-                else:
-                    weight = 4
-                is_canon = any(k in upper_rel for k in ["PREQUEL", "SEQUEL", "PARENT", "MAIN"])
-
-                relations_list.append({
-                    "relation": rel_type,
-                    "title": rel_title,
-                    "anilist_id": al_id,
-                    "mal_id": node.get("idMal"),
-                    "type": node.get("format"),
-                    "status": node.get("status"),
-                    "season_year": node.get("seasonYear"),
-                    "episodes": node.get("episodes"),
-                    "avg_score": score_10,
-                    "cover_image": c_obj.get("large") or c_obj.get("medium"),
-                    "url": f"https://anilist.co/anime/{al_id}" if al_id else None,
-                    "story_order_weight": weight,
-                    "is_canon": is_canon,
-                })
+            relations_list = AnimeService._serialize_anilist_relation_edges(raw_relations)
             if relations_list:
                 anime.relations_json = json.dumps(relations_list)
 
@@ -1101,6 +1513,7 @@ class AnimeService:
             selectinload(Anime.tags),
             selectinload(Anime.characters).selectinload(Character.voice_actors),
             selectinload(Anime.streaming_links),
+            selectinload(Anime.audio_tracks),
             selectinload(Anime.studios).selectinload(AnimeStudio.studio),
             selectinload(Anime.episodes_list),
             selectinload(Anime.images),
@@ -1136,29 +1549,12 @@ class AnimeService:
                 logger.warning(f"Failed HindiDubService enrichment in get_anime_by_anilist_id: {e}")
 
         latency_ms = (time.perf_counter() - t0) * 1000
-        if anime:
-            SourceLogger.log_local_query(
-                action="db_anime_detail",
-                item_identifier=f"anime:{anime.id}",
-                latency_ms=round(latency_ms, 2),
-                request_meta={
-                    "title": anime.title_english or anime.title_romaji,
-                    "anilist_id": anime.anilist_id,
-                    "episodes": anime.episodes,
-                    "source": "local_sqlite",
-                },
-            )
-        else:
-            SourceLogger.log_local_query(
-                action="db_anime_detail",
-                item_identifier=f"anilist:{anilist_id}",
-                latency_ms=round(latency_ms, 2),
-                request_meta={
-                    "anilist_id": anilist_id,
-                    "source": "local_sqlite",
-                    "status": "not_found",
-                },
-            )
+        logger.debug(
+            "db_anime_detail anilist_id=%s found=%s latency_ms=%.2f",
+            anilist_id,
+            bool(anime),
+            latency_ms,
+        )
         return anime
 
     @staticmethod
@@ -1172,6 +1568,7 @@ class AnimeService:
             selectinload(Anime.tags),
             selectinload(Anime.characters).selectinload(Character.voice_actors),
             selectinload(Anime.streaming_links),
+            selectinload(Anime.audio_tracks),
             selectinload(Anime.studios).selectinload(AnimeStudio.studio),
             selectinload(Anime.episodes_list),
             selectinload(Anime.images),
@@ -1235,27 +1632,12 @@ class AnimeService:
                 logger.warning(f"Failed HindiDubService enrichment in get_anime_by_id: {e}")
 
         latency_ms = (time.perf_counter() - t0) * 1000
-        if anime:
-            SourceLogger.log_local_query(
-                action="db_anime_detail",
-                item_identifier=f"anime:{anime.id}",
-                latency_ms=round(latency_ms, 2),
-                request_meta={
-                    "title": anime.title_english or anime.title_romaji,
-                    "anilist_id": anime.anilist_id,
-                    "episodes": anime.episodes,
-                    "source": "local_sqlite",
-                },
-            )
-        else:
-            SourceLogger.log_local_query(
-                action="db_anime_detail",
-                item_identifier=f"anime:{anime_id}",
-                latency_ms=round(latency_ms, 2),
-                status="NOT_FOUND",
-                http_status=404,
-                request_meta={"requested_id": anime_id, "found": False},
-            )
+        logger.debug(
+            "db_anime_detail id=%s found=%s latency_ms=%.2f",
+            anime_id,
+            bool(anime),
+            latency_ms,
+        )
 
         return anime
 
@@ -1347,19 +1729,128 @@ class AnimeService:
         return _schedule_bg_sync_task(key, _run, cooldown_s=120.0)
 
     @staticmethod
+    def _has_legacy_relations_or_missing_source(anime: Anime) -> bool:
+        """Return True when a non-custom anime lacks original_source or has legacy relations_json missing media_type."""
+        if anime.is_custom:
+            return False
+        if not getattr(anime, "original_source", None):
+            return True
+        raw_rels = getattr(anime, "relations_json", None)
+        if raw_rels is None:
+            return True
+        try:
+            parsed = json.loads(raw_rels)
+        except Exception:
+            return True
+        if not isinstance(parsed, list):
+            return True
+        if parsed and not any(isinstance(r, dict) and r.get("media_type") for r in parsed):
+            return True
+        return False
+
+    @staticmethod
+    async def enrich_continuation_from_mangaupdates(
+        anime: Anime,
+        *,
+        relations_override: Optional[List[Any]] = None,
+    ) -> Dict[str, Any]:
+        """Fetch real chapter continuation metadata from MangaUpdates without overwriting admin curations."""
+        if anime.is_custom:
+            return {}
+        if getattr(anime, "manga_verification_source", None) == "admin_verified":
+            return {}
+        if getattr(anime, "manga_start_chapter", None) or getattr(anime, "manga_adapted_range", None):
+            return {}
+        orig_src = (getattr(anime, "original_source", None) or "").strip().upper()
+        if orig_src in {"ORIGINAL", "VIDEO_GAME", "VISUAL_NOVEL", "MUSIC"}:
+            return {}
+
+        relations: List[Any] = []
+        if relations_override is not None:
+            relations = list(relations_override)
+        elif getattr(anime, "relations_json", None):
+            try:
+                parsed = json.loads(anime.relations_json)
+                if isinstance(parsed, list):
+                    relations = parsed
+            except Exception:
+                relations = []
+
+        source_manga_title: Optional[str] = None
+        for rel in relations:
+            media_type = (
+                rel.get("media_type") if isinstance(rel, dict) else getattr(rel, "media_type", None)
+            )
+            rel_kind = (
+                (rel.get("relation") if isinstance(rel, dict) else getattr(rel, "relation", "")) or ""
+            ).upper()
+            rel_title = rel.get("title") if isinstance(rel, dict) else getattr(rel, "title", None)
+            if media_type == "MANGA" and rel_kind in {"SOURCE", "ADAPTATION"} and rel_title:
+                source_manga_title = rel_title
+                break
+        if not source_manga_title:
+            for rel in relations:
+                media_type = (
+                    rel.get("media_type") if isinstance(rel, dict) else getattr(rel, "media_type", None)
+                )
+                rel_title = rel.get("title") if isinstance(rel, dict) else getattr(rel, "title", None)
+                if media_type == "MANGA" and rel_title:
+                    source_manga_title = rel_title
+                    break
+
+        from app.services.sync.mangaupdates_client import mangaupdates_client
+
+        try:
+            mu = await asyncio.wait_for(
+                mangaupdates_client.fetch_continuation_for_anime(
+                    anime_id=anime.id,
+                    title_romaji=anime.title_romaji,
+                    title_english=anime.title_english,
+                    source_manga_title=source_manga_title,
+                    original_source=anime.original_source,
+                    anime_format=anime.format,
+                    relations=relations,
+                ),
+                timeout=4.0,
+            )
+        except Exception as exc:
+            logger.debug("MangaUpdates continuation lookup failed for anime %s: %s", anime.id, exc)
+            return {}
+
+        if not mu:
+            return {}
+
+        updates: Dict[str, Any] = {}
+        if mu.get("manga_source_type") and not getattr(anime, "manga_source_type", None):
+            anime.manga_source_type = mu["manga_source_type"]
+            updates["manga_source_type"] = mu["manga_source_type"]
+        for field in (
+            "manga_start_chapter",
+            "manga_start_volume",
+            "manga_adapted_range",
+            "manga_adaptation_notes",
+            "manga_verification_source",
+        ):
+            val = mu.get(field)
+            if val:
+                setattr(anime, field, val)
+                updates[field] = val
+        if mu.get("manga_read_url") and not getattr(anime, "manga_read_url", None):
+            anime.manga_read_url = mu["manga_read_url"]
+            updates["manga_read_url"] = mu["manga_read_url"]
+        return updates
+
+    @staticmethod
     def _anime_needs_enrichment(anime: Anime) -> bool:
-        """Return True when a non-custom anime is 1 week old or completely lacks vital initial data.
-        
-        Strict 7-day rule: If the anime was fetched within the past 7 days, serve directly
-        from the local DB without contacting upstream sources. Only re-sync if >= 7 days old
-        or completely lacking initial vital data (title or cover image).
-        """
+        """Return True when a non-custom anime is 1 week old, lacks source/relations, or lacks vital initial data."""
         if anime.is_custom:
             return False
         has_dead_cover = bool(
             anime.cover_image_large and "lawMgsuXDxIC" in anime.cover_image_large
         )
         if has_dead_cover or not anime.cover_image_large or not anime.title_romaji:
+            return True
+        if AnimeService._has_legacy_relations_or_missing_source(anime):
             return True
 
         # Strictly respect the 7-day weekly TTL: if fetched within 7 days, serve from DB
@@ -1435,6 +1926,7 @@ class AnimeService:
             selectinload(Anime.tags),
             selectinload(Anime.characters).selectinload(Character.voice_actors),
             selectinload(Anime.streaming_links),
+            selectinload(Anime.audio_tracks),
             selectinload(Anime.studios).selectinload(AnimeStudio.studio),
             selectinload(Anime.episodes_list),
             selectinload(Anime.images),
@@ -1530,7 +2022,9 @@ class AnimeService:
                     except Exception as e:
                         logger.debug(f"Kitsu visual repair skipped for {anime.id}: {e}")
 
-                anime.fetched_at = datetime.utcnow()
+                anime.fetched_at = utc_now()
+                if getattr(settings, "APP_ENV", "").lower() != "test":
+                    await AnimeService.enrich_continuation_from_mangaupdates(anime)
                 await db.commit()
 
                 await cache_service.set_raw(f"anime_refresh_cd:{anime.id}", "1", ttl_seconds=3600)
@@ -1610,9 +2104,41 @@ class AnimeService:
         return anime.episodes
 
     @staticmethod
+    def format_aired_string(
+        start_dt: Optional[date],
+        end_dt: Optional[date],
+        status: Optional[str],
+        fmt: Optional[str],
+        season: Optional[str],
+        season_year: Optional[int],
+    ) -> Optional[str]:
+        """Compute a concise human-readable airing window string from metadata."""
+        if start_dt and end_dt:
+            start_fmt = start_dt.strftime("%b %Y")
+            end_fmt = end_dt.strftime("%b %Y")
+            return (
+                start_fmt
+                if (start_fmt == end_fmt and fmt == "MOVIE")
+                else f"{start_fmt} – {end_fmt}"
+            )
+        if start_dt:
+            start_fmt = start_dt.strftime("%b %Y")
+            if status == "RELEASING":
+                return f"{start_fmt} – Present"
+            if fmt == "MOVIE":
+                return start_fmt
+            return f"Since {start_fmt}"
+        if season and season_year:
+            return f"{season.capitalize()} {season_year}"
+        return None
+
+    @staticmethod
     def _to_list_item(anime: Anime) -> AnimeListItem:
         """Convert an Anime model to an AnimeListItem schema."""
-        from app.services.audio_streaming_service import AudioStreamingService
+        from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
+        )
 
         clean_english = _clean_title_candidate(anime.title_english)
         clean_native = _clean_title_candidate(anime.title_native)
@@ -1621,6 +2147,14 @@ class AnimeService:
             clean_english,
             clean_native,
             fallback="TBA Release",
+        )
+        aired_str = AnimeService.format_aired_string(
+            getattr(anime, "start_date", None),
+            getattr(anime, "end_date", None),
+            anime.status,
+            anime.format,
+            anime.season,
+            anime.season_year,
         )
         return AnimeListItem(
             id=anime.id,
@@ -1639,12 +2173,16 @@ class AnimeService:
             duration=anime.duration,
             season=anime.season,
             season_year=anime.season_year,
+            start_date=getattr(anime, "start_date", None),
+            end_date=getattr(anime, "end_date", None),
+            aired_string=aired_str,
             avg_score=anime.avg_score,
             popularity=anime.popularity,
             short_description=_clean_short_description(anime.description),
             genres=[g.genre for g in anime.genres] if hasattr(anime, "genres") else [],
             available_languages=AudioStreamingService.resolve_available_languages(anime),
             watch_platforms=AudioStreamingService.resolve_watch_platforms(anime),
+            is_adult=(getattr(anime, "age_rating", None) or "").strip().lower() == "r18+",
         )
 
     @staticmethod
@@ -1707,11 +2245,12 @@ class AnimeService:
             elif not g_clean.endswith("s"):
                 candidates.add(f"{g_clean}s")
 
+            g_like = f"%{escape_like(g_clean)}%"
             filter_clauses.extend([
                 func.lower(AnimeGenre.genre).in_(candidates),
                 func.lower(AnimeTag.name).in_(candidates),
-                func.lower(AnimeTag.name).like(f"%{g_clean}%"),
-                func.lower(AnimeGenre.genre).like(f"%{g_clean}%"),
+                func.lower(AnimeTag.name).like(g_like, escape="\\"),
+                func.lower(AnimeGenre.genre).like(g_like, escape="\\"),
             ])
 
         if tags:
@@ -1721,9 +2260,10 @@ class AnimeService:
                 tag_list = [t.strip() for t in tags if t and t.strip()]
             for t_item in tag_list:
                 t_clean = t_item.lower()
+                t_like = f"%{escape_like(t_clean)}%"
                 filter_clauses.extend([
-                    func.lower(AnimeTag.name).like(f"%{t_clean}%"),
-                    func.lower(AnimeGenre.genre).like(f"%{t_clean}%"),
+                    func.lower(AnimeTag.name).like(t_like, escape="\\"),
+                    func.lower(AnimeGenre.genre).like(t_like, escape="\\"),
                 ])
 
         if filter_clauses:
@@ -1851,24 +2391,17 @@ class AnimeService:
             effective_per_page = safe_per_page
 
         latency_ms = (time.perf_counter() - t0) * 1000
-        SourceLogger.log_local_query(
-            action="db_catalog_query",
-            item_identifier=f"catalog:p{page}_sort_{sort}",
-            latency_ms=round(latency_ms, 2),
-            request_meta={
-                "page": page,
-                "per_page": effective_per_page,
-                "total": total,
-                "returned_count": len(animes),
-                "genre": genre,
-                "format": format,
-                "season": season,
-                "season_year": season_year,
-            },
+        logger.debug("db_catalog_query page=%s sort=%s latency_ms=%.2f", page, sort, latency_ms)
+
+        from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
         )
 
+        items = [AnimeService._to_list_item(a) for a in animes]
+        await AudioStreamingService.enrich_available_languages_bulk(db, items)
         return AnimePagination(
-            items=[AnimeService._to_list_item(a) for a in animes],
+            items=items,
             total=total,
             page=page,
             per_page=effective_per_page,
@@ -1941,13 +2474,18 @@ class AnimeService:
                         if (online_timeout is not None and online_timeout > 0)
                         else await trending_coro
                     )
-                    for m in trending_media:
-                        try:
-                            await AnimeService.upsert_from_anilist(db, m)
-                        except Exception as e:
-                            await db.rollback()
-                            logger.warning(f"Failed to upsert trending anime: {e}")
+                    async with async_session_factory() as write_db:
+                        for m in trending_media:
+                            try:
+                                await AnimeService.upsert_from_anilist(write_db, m)
+                            except Exception as e:
+                                await write_db.rollback()
+                                logger.warning(f"Failed to upsert trending anime: {e}")
 
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
                     res = await db.execute(stmt)
                     animes = res.scalars().all()
                 except Exception as e:
@@ -1971,14 +2509,16 @@ class AnimeService:
             paged = deduped[offset : offset + safe_per_page]
 
         latency_ms = (time.perf_counter() - t0) * 1000
-        SourceLogger.log_local_query(
-            action="db_trending",
-            item_identifier=f"trending:p{page}",
-            latency_ms=round(latency_ms, 2),
-            request_meta={"page": page, "per_page": len(paged) if is_unlimited else safe_per_page, "returned_count": len(paged)},
+        logger.debug("db_trending page=%s count=%s latency_ms=%.2f", page, len(paged), latency_ms)
+
+        from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
         )
 
-        return [AnimeService._to_list_item(a) for a in paged]
+        items = [AnimeService._to_list_item(a) for a in paged]
+        await AudioStreamingService.enrich_available_languages_bulk(db, items)
+        return items
 
     @staticmethod
     async def get_featured(db: AsyncSession, filter_18_plus: bool = True) -> List[HeroSlideItem]:
@@ -2039,6 +2579,7 @@ class AnimeService:
         # 1. Trending Now
         stmt_trend = (
             select(Anime)
+            .where(Anime.is_deleted.is_(False))
             .options(selectinload(Anime.genres))
             .order_by(desc(Anime.trending), desc(Anime.popularity))
             .limit(6)
@@ -2077,7 +2618,7 @@ class AnimeService:
         # 2. Highest Rated of All Time
         stmt_top = (
             select(Anime)
-            .where(Anime.avg_score.is_not(None))
+            .where(Anime.is_deleted.is_(False), Anime.avg_score.is_not(None))
             .options(selectinload(Anime.genres))
             .order_by(desc(Anime.avg_score), desc(Anime.popularity))
             .limit(6)
@@ -2117,7 +2658,7 @@ class AnimeService:
         # 3. New Episodes Airing
         stmt_airing = (
             select(Anime)
-            .where(Anime.status == "RELEASING")
+            .where(Anime.is_deleted.is_(False), Anime.status == "RELEASING")
             .options(selectinload(Anime.genres), selectinload(Anime.episodes_list))
             .order_by(desc(Anime.popularity))
             .limit(6)
@@ -2156,6 +2697,7 @@ class AnimeService:
         # 4. Latest Seasonal
         stmt_latest = (
             select(Anime)
+            .where(Anime.is_deleted.is_(False))
             .options(selectinload(Anime.genres))
             .order_by(desc(Anime.season_year), desc(Anime.created_at))
             .limit(6)
@@ -2240,15 +2782,21 @@ class AnimeService:
                 )
                 if not items:
                     break
-                for item in items:
-                    try:
-                        await AnimeService.upsert_from_anilist(db, item, commit=False)
-                        synced += 1
-                    except Exception as e:
-                        logger.warning(f"Failed upserting upcoming anime: {e}")
+                async with async_session_factory() as write_db:
+                    for item in items:
+                        try:
+                            await AnimeService.upsert_from_anilist(write_db, item, commit=False)
+                            synced += 1
+                        except Exception as e:
+                            logger.warning(f"Failed upserting upcoming anime: {e}")
+                    if synced > 0:
+                        await write_db.commit()
+                        logger.info(f"Successfully synced {synced} upcoming anime titles from AniList.")
             if synced > 0:
-                await db.commit()
-                logger.info(f"Successfully synced {synced} upcoming anime titles from AniList.")
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
             return synced
         except Exception as e:
             logger.error(f"Failed syncing upcoming anime from AniList: {e}")
@@ -2269,30 +2817,52 @@ class AnimeService:
                     page=1,
                     per_page=35,
                 )
-                for item in (items or []):
-                    try:
-                        await AnimeService.upsert_from_anilist(db, item, commit=False)
-                    except Exception:
-                        pass
-                await db.commit()
+                async with async_session_factory() as write_db:
+                    for item in (items or []):
+                        try:
+                            await AnimeService.upsert_from_anilist(write_db, item, commit=False)
+                        except Exception:
+                            pass
+                    await write_db.commit()
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
             except Exception as e:
                 logger.warning(f"Failed force refresh upcoming anime: {e}")
         else:
             await AnimeService.sync_upcoming_anime_if_needed(db, min_count=40)
 
-        # Query all NOT_YET_RELEASED anime from local DB
+        # Query bounded NOT_YET_RELEASED anime + total SQL count
+        upcoming_filters = [Anime.status == "NOT_YET_RELEASED", Anime.is_deleted.is_(False)]
+        if filter_18_plus:
+            blocked_18_ids = select(AnimeGenre.anime_id).where(
+                func.lower(AnimeGenre.genre).in_(["hentai", "erotica"])
+            )
+            upcoming_filters.append(~Anime.id.in_(blocked_18_ids))
+
+        total_upcoming_count = int(
+            (await db.execute(select(func.count(Anime.id)).where(*upcoming_filters))).scalar()
+            or 0
+        )
         stmt = (
             select(Anime)
             .options(selectinload(Anime.genres))
-            .where(Anime.status == "NOT_YET_RELEASED")
+            .where(*upcoming_filters)
             .order_by(
                 desc(Anime.popularity),
                 desc(Anime.trending),
                 desc(Anime.id),
             )
+            .limit(400)
         )
         res = await db.execute(stmt)
         all_upcoming = res.scalars().all()
+
+        from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
+        )
 
         formatted_items: List[AnimeListItem] = []
         for anime in all_upcoming:
@@ -2321,17 +2891,31 @@ class AnimeService:
                 status=anime.status,
                 format=anime.format,
                 episodes=anime.episodes,
+                available_episodes=AnimeService._compute_available_episodes(anime),
                 duration=anime.duration,
                 season=anime.season,
                 season_year=anime.season_year,
+                start_date=getattr(anime, "start_date", None),
+                end_date=getattr(anime, "end_date", None),
+                aired_string=AnimeService.format_aired_string(
+                    getattr(anime, "start_date", None),
+                    getattr(anime, "end_date", None),
+                    anime.status,
+                    anime.format,
+                    anime.season,
+                    anime.season_year,
+                ),
                 avg_score=anime.avg_score,
                 popularity=anime.popularity,
                 short_description=_clean_short_description(anime.description),
                 genres=genres_list,
+                available_languages=AudioStreamingService.resolve_available_languages(anime),
+                watch_platforms=AudioStreamingService.resolve_watch_platforms(anime),
                 release_tag=tag,
                 release_status=status_key,
             )
             formatted_items.append(item)
+        await AudioStreamingService.enrich_available_languages_bulk(db, formatted_items)
 
         # 1. Top 5 for Hero Slides
         hero_slides: List[HeroSlideItem] = []
@@ -2447,7 +3031,7 @@ class AnimeService:
         return UpcomingBundleResponse(
             hero_slides=hero_slides,
             rails=rails,
-            total_upcoming=len(formatted_items),
+            total_upcoming=max(total_upcoming_count, len(formatted_items)),
         )
 
     @staticmethod
@@ -2518,19 +3102,31 @@ class AnimeService:
                         if (online_timeout is not None and online_timeout > 0)
                         else await seasonal_coro
                     )
-                    for m in seasonal_media:
-                        try:
-                            await AnimeService.upsert_from_anilist(db, m)
-                        except Exception as e:
-                            await db.rollback()
-                            logger.warning(f"Failed to upsert seasonal anime: {e}")
+                    async with async_session_factory() as write_db:
+                        for m in seasonal_media:
+                            try:
+                                await AnimeService.upsert_from_anilist(write_db, m)
+                            except Exception as e:
+                                await write_db.rollback()
+                                logger.warning(f"Failed to upsert seasonal anime: {e}")
 
+                    try:
+                        await db.rollback()
+                    except Exception:
+                        pass
                     res = await db.execute(stmt)
                     animes = res.scalars().all()
                 except Exception as e:
                     logger.warning(f"Seasonal anime seeding failed: {e}")
 
-        return [AnimeService._to_list_item(a) for a in animes]
+        from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
+        )
+
+        items = [AnimeService._to_list_item(a) for a in animes]
+        await AudioStreamingService.enrich_available_languages_bulk(db, items)
+        return items
 
     @staticmethod
     def _parse_iso_date(raw: Optional[str]) -> Optional[date]:
@@ -2612,6 +3208,7 @@ class AnimeService:
         page: int = 1,
         per_page: int = 50,
         force_refresh: bool = False,
+        priority: int = RequestPriority.INTERACTIVE,
     ) -> List[Episode]:
         """Fetch episodes from local DB; enriches from Kitsu (thumbnails/synopses) and Jikan (canon/filler)."""
         anime_res = await db.execute(select(Anime).where(Anime.id == anime_id))
@@ -2651,7 +3248,7 @@ class AnimeService:
         is_finished = (anime.status or "").upper() in ("FINISHED", "CANCELLED")
         # Weekly caching: If episodes exist and anime was synced within 7 days, serve from DB
         is_weekly_fresh = bool(
-            anime.fetched_at and (datetime.utcnow() - anime.fetched_at) < CACHE_TTL_WEEKLY
+            anime.fetched_at and (utc_now() - ensure_utc(anime.fetched_at)) < CACHE_TTL_WEEKLY
         )
         needs_enrichment = (
             page == 1
@@ -2689,7 +3286,7 @@ class AnimeService:
                         recheck_fresh = bool(
                             recheck_anime
                             and recheck_anime.fetched_at
-                            and (datetime.utcnow() - recheck_anime.fetched_at) < CACHE_TTL_WEEKLY
+                            and (utc_now() - ensure_utc(recheck_anime.fetched_at)) < CACHE_TTL_WEEKLY
                         )
                         recheck_placeholder = any(
                             AnimeService._is_placeholder_episode_title(ep.title, ep.number)
@@ -2712,7 +3309,10 @@ class AnimeService:
                     if jikan_congested:
                         return []
                     try:
-                        return await asyncio.wait_for(jikan_client.get_episodes(anime.mal_id, page=1), timeout=8.0)
+                        return await asyncio.wait_for(
+                            jikan_client.get_episodes(anime.mal_id, page=1, priority=priority),
+                            timeout=8.0,
+                        )
                     except Exception:
                         return []
 
@@ -2728,6 +3328,7 @@ class AnimeService:
                                 limit=max(per_page, 50),
                                 alt_titles=alt_titles,
                                 expected_episodes=anime.episodes,
+                                priority=priority,
                             ),
                             timeout=12.0,
                         )
@@ -2817,7 +3418,7 @@ class AnimeService:
 
                 try:
                     if all_numbers or not kitsu_congested:
-                        anime.fetched_at = datetime.utcnow()
+                        anime.fetched_at = utc_now()
                     await db.commit()
                     if all_numbers:
                         await SyncVersionService.bump_domains(db, ["catalog"])
@@ -2832,6 +3433,182 @@ class AnimeService:
         return episodes
 
     @staticmethod
+    async def get_new_episodes(
+        db: AsyncSession,
+        *,
+        page: int = 1,
+        per_page: int = 20,
+        window_hours: int = 168,
+        new_badge_hours: int = 72,
+        filter_18_plus: bool = True,
+    ) -> AnimePagination:
+        """Return anime that recently dropped new episodes, newest drop first."""
+        import math
+        from datetime import timezone
+
+        safe_window = max(24, min(int(window_hours or 168), 720))
+        safe_page = max(1, int(page or 1))
+        safe_per_page = max(1, min(int(per_page or 20), 50))
+        now_ts = int(time.time())
+        cutoff_ts = now_ts - (safe_window * 3600)
+        new_cutoff_ts = now_ts - (max(1, int(new_badge_hours or 72)) * 3600)
+
+        adult_genre_subq = (
+            select(AnimeGenre.anime_id).where(
+                func.lower(AnimeGenre.genre).in_(["hentai", "erotica"])
+            )
+            if filter_18_plus
+            else None
+        )
+
+        # Map anime_id -> (aired_ts, episode_num, Anime)
+        best_by_anime: dict[int, tuple[int, int, Anime]] = {}
+
+        def _record(anime: Anime, ep_num: int, aired_ts: int) -> None:
+            if anime is None or anime.is_deleted:
+                return
+            if filter_18_plus:
+                g_low = {(g.genre or "").strip().lower() for g in (anime.genres or [])}
+                if g_low & {"hentai", "erotica"}:
+                    return
+            prev = best_by_anime.get(anime.id)
+            if prev is None or (aired_ts, ep_num) > (prev[0], prev[1]):
+                best_by_anime[anime.id] = (aired_ts, ep_num, anime)
+
+        # 1. Primary source: AiringScheduleEntry rows that have already aired inside window
+        sched_stmt = (
+            select(AiringScheduleEntry, Anime)
+            .join(Anime, Anime.id == AiringScheduleEntry.anime_id)
+            .options(
+                selectinload(Anime.genres),
+                selectinload(Anime.audio_tracks),
+                selectinload(Anime.streaming_links),
+                selectinload(Anime.episodes_list),
+            )
+            .where(
+                Anime.is_deleted.is_(False),
+                AiringScheduleEntry.airing_at <= now_ts,
+                AiringScheduleEntry.airing_at >= cutoff_ts,
+            )
+            .order_by(desc(AiringScheduleEntry.airing_at))
+            .limit(400)
+        )
+        if adult_genre_subq is not None:
+            sched_stmt = sched_stmt.where(Anime.id.notin_(adult_genre_subq))
+
+        sched_rows = (await db.execute(sched_stmt)).all()
+        for entry, anime in sched_rows:
+            _record(anime, int(entry.episode or 0), int(entry.airing_at))
+
+        # 2. Secondary source: Episode.air_date inside window for titles missing schedule slots
+        today_utc = datetime.now(timezone.utc).date()
+        cutoff_date = (datetime.now(timezone.utc) - timedelta(hours=safe_window)).date()
+        ep_stmt = (
+            select(Episode, Anime)
+            .join(Anime, Anime.id == Episode.anime_id)
+            .options(
+                selectinload(Anime.genres),
+                selectinload(Anime.audio_tracks),
+                selectinload(Anime.streaming_links),
+                selectinload(Anime.episodes_list),
+            )
+            .where(
+                Anime.is_deleted.is_(False),
+                Episode.air_date.is_not(None),
+                Episode.air_date <= today_utc,
+                Episode.air_date >= cutoff_date,
+            )
+            .order_by(desc(Episode.air_date), desc(Episode.number))
+            .limit(400)
+        )
+        if adult_genre_subq is not None:
+            ep_stmt = ep_stmt.where(Anime.id.notin_(adult_genre_subq))
+
+        ep_rows = (await db.execute(ep_stmt)).all()
+        for ep, anime in ep_rows:
+            if ep.air_date is None:
+                continue
+            ep_dt = datetime(
+                ep.air_date.year,
+                ep.air_date.month,
+                ep.air_date.day,
+                12,
+                0,
+                tzinfo=timezone.utc,
+            )
+            ep_ts = min(int(ep_dt.timestamp()), now_ts)
+            _record(anime, int(ep.number or 0), ep_ts)
+
+        # 3. Tertiary fallback: recently passed next_airing_episode_json snapshots
+        if len(best_by_anime) < 40:
+            json_stmt = (
+                select(Anime)
+                .options(
+                    selectinload(Anime.genres),
+                    selectinload(Anime.audio_tracks),
+                    selectinload(Anime.streaming_links),
+                    selectinload(Anime.episodes_list),
+                )
+                .where(
+                    Anime.is_deleted.is_(False),
+                    Anime.next_airing_episode_json.is_not(None),
+                )
+                .order_by(desc(Anime.trending), desc(Anime.popularity))
+                .limit(120)
+            )
+            if adult_genre_subq is not None:
+                json_stmt = json_stmt.where(Anime.id.notin_(adult_genre_subq))
+            for anime in (await db.execute(json_stmt)).scalars().all():
+                try:
+                    info = json.loads(anime.next_airing_episode_json or "{}")
+                except Exception:
+                    continue
+                airing_at = info.get("airingAt") or info.get("airing_at")
+                ep_num = info.get("episode")
+                if not isinstance(airing_at, (int, float)) or not isinstance(ep_num, int):
+                    continue
+                airing_ts = int(airing_at)
+                if cutoff_ts <= airing_ts <= now_ts:
+                    _record(anime, ep_num, airing_ts)
+
+        ranked = sorted(
+            best_by_anime.values(),
+            key=lambda row: (
+                row[0],
+                int(getattr(row[2], "trending", 0) or 0),
+                int(getattr(row[2], "popularity", 0) or 0),
+            ),
+            reverse=True,
+        )
+
+        total = len(ranked)
+        total_pages = max(1, math.ceil(total / safe_per_page)) if total else 1
+        start = (safe_page - 1) * safe_per_page
+        sliced = ranked[start : start + safe_per_page]
+
+        items: list[AnimeListItem] = []
+        for aired_ts, ep_num, anime in sliced:
+            base = AnimeService._to_list_item(anime)
+            items.append(
+                base.model_copy(
+                    update={
+                        "latest_episode": ep_num if ep_num > 0 else base.available_episodes,
+                        "latest_episode_aired_at": aired_ts,
+                        "is_new_episode": aired_ts >= new_cutoff_ts,
+                    }
+                )
+            )
+
+        return AnimePagination(
+            items=items,
+            total=total,
+            page=safe_page,
+            per_page=safe_per_page,
+            total_pages=total_pages,
+            has_next=(start + len(items)) < total,
+        )
+
+    @staticmethod
     async def get_airing_schedule(
         db: AsyncSession,
         day_offset: int = 0,
@@ -2844,10 +3621,13 @@ class AnimeService:
         """Fetch timezone-aware airing schedule for a given day offset without fabricating dates."""
         from datetime import timezone
         from app.models.watchlist import Watchlist
-        from app.services.audio_streaming_service import AudioStreamingService
+        from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
+        )
 
         clamped_tz = max(-720, min(840, int(tz_offset_min or 0)))
-        now_utc = datetime.utcnow().replace(tzinfo=timezone.utc)
+        now_utc = utc_now()
         local_now = now_utc + timedelta(minutes=clamped_tz)
         local_start = datetime(local_now.year, local_now.month, local_now.day, tzinfo=timezone.utc) + timedelta(days=day_offset)
         start_of_day = local_start - timedelta(minutes=clamped_tz)
@@ -2873,9 +3653,26 @@ class AnimeService:
             if not watching_anime_ids:
                 return []
 
+        from app.models.anime import AiringScheduleEntry
+
         is_test_env = getattr(settings, "APP_ENV", "").lower() == "test"
         raw_schedules: List[Dict[str, Any]] = []
-        if is_test_env or not upstream_request_manager.is_source_congested("anilist"):
+
+        has_fresh_l2 = False
+        if not is_test_env:
+            fresh_cutoff = utc_now() - timedelta(hours=24)
+            l2_count = (
+                await db.execute(
+                    select(func.count(AiringScheduleEntry.id)).where(
+                        AiringScheduleEntry.airing_at >= start_ts,
+                        AiringScheduleEntry.airing_at < end_ts,
+                        AiringScheduleEntry.synced_at >= fresh_cutoff,
+                    )
+                )
+            ).scalar() or 0
+            has_fresh_l2 = l2_count > 0
+
+        if not has_fresh_l2 and (is_test_env or not upstream_request_manager.is_source_congested("anilist")):
             try:
                 raw_schedules = await asyncio.wait_for(
                     anilist_client.get_airing_schedule(start_ts, end_ts, page=1, per_page=40),
@@ -2887,7 +3684,23 @@ class AnimeService:
         results: List[Dict[str, Any]] = []
 
         if not raw_schedules:
-            # Real local-DB fallback ONLY for anime with verified next_airing_episode_json timestamps
+            # Real local-DB fallback & L2 AiringScheduleEntry cache (no fabricated dates)
+            l2_entries = (
+                await db.execute(
+                    select(AiringScheduleEntry)
+                    .options(
+                        selectinload(AiringScheduleEntry.anime).selectinload(Anime.genres),
+                        selectinload(AiringScheduleEntry.anime).selectinload(Anime.audio_tracks),
+                        selectinload(AiringScheduleEntry.anime).selectinload(Anime.streaming_links),
+                    )
+                    .where(
+                        AiringScheduleEntry.airing_at >= start_ts,
+                        AiringScheduleEntry.airing_at < end_ts,
+                    )
+                    .order_by(AiringScheduleEntry.airing_at)
+                )
+            ).scalars().all()
+
             local_stmt = (
                 select(Anime)
                 .options(
@@ -2903,30 +3716,32 @@ class AnimeService:
                 .limit(60)
             )
             local_animes = (await db.execute(local_stmt)).scalars().all()
-            for a in local_animes:
-                try:
-                    ep_info = json.loads(a.next_airing_episode_json or "{}")
-                except Exception:
-                    continue
-                airing_at = ep_info.get("airingAt") or ep_info.get("airing_at")
-                ep_num = ep_info.get("episode")
-                if not isinstance(airing_at, (int, float)) or not isinstance(ep_num, int):
-                    continue
-                airing_ts = int(airing_at)
-                if airing_ts < start_ts or airing_ts >= end_ts:
-                    continue
+            l2_anime_ids = [e.anime_id for e in l2_entries if e.anime and not e.anime.is_deleted]
+            va_map = await AudioStreamingService.get_va_languages_by_anime_ids(
+                db, list(set([a.id for a in local_animes] + l2_anime_ids))
+            )
+
+            seen_pairs: set[tuple[int, int]] = set()
+
+            def _append_local_row(a: Anime, ep_num: int, airing_ts: int, slot_id: int) -> None:
+                if (a.id, ep_num) in seen_pairs:
+                    return
                 if watching_anime_ids is not None and a.id not in watching_anime_ids:
-                    continue
-                langs = AudioStreamingService.resolve_available_languages(a)
+                    return
+                langs = sort_languages([
+                    *AudioStreamingService.resolve_available_languages(a),
+                    *va_map.get(a.id, []),
+                ])
                 plats = AudioStreamingService.resolve_watch_platforms(a)
                 is_dubbed = any(l.strip().lower() not in {"japanese", "sub", "raw"} for l in langs)
                 if dubbed_only and not is_dubbed:
-                    continue
+                    return
                 if audio_language and not any(l.strip().lower() == audio_language.strip().lower() for l in langs):
-                    continue
+                    return
+                seen_pairs.add((a.id, ep_num))
                 results.append(
                     {
-                        "id": a.id,
+                        "id": slot_id,
                         "anime_id": a.id,
                         "anilist_id": a.anilist_id or a.id,
                         "title_romaji": _pick_valid_title(
@@ -2940,9 +3755,12 @@ class AnimeService:
                         "cover_image_medium": a.cover_image_medium,
                         "banner_image": a.banner_image,
                         "episode": ep_num,
+                        "episodes": a.episodes,
                         "airing_at": airing_ts,
                         "time_until_airing": max(0, airing_ts - now_ts),
                         "format": a.format,
+                        "season": a.season,
+                        "season_year": a.season_year,
                         "avg_score": a.avg_score,
                         "genres": [g.genre for g in (a.genres or [])],
                         "available_languages": langs,
@@ -2950,6 +3768,30 @@ class AnimeService:
                         "is_dubbed": is_dubbed,
                     }
                 )
+
+            for entry in l2_entries:
+                if entry.anime and not entry.anime.is_deleted:
+                    _append_local_row(
+                        entry.anime,
+                        int(entry.episode),
+                        int(entry.airing_at),
+                        entry.anilist_schedule_id or entry.id,
+                    )
+
+            for a in local_animes:
+                try:
+                    ep_info = json.loads(a.next_airing_episode_json or "{}")
+                except Exception:
+                    continue
+                airing_at = ep_info.get("airingAt") or ep_info.get("airing_at")
+                ep_num = ep_info.get("episode")
+                if not isinstance(airing_at, (int, float)) or not isinstance(ep_num, int):
+                    continue
+                airing_ts = int(airing_at)
+                if airing_ts < start_ts or airing_ts >= end_ts:
+                    continue
+                _append_local_row(a, ep_num, airing_ts, a.id)
+
             results.sort(key=lambda r: r["airing_at"])
             return results
 
@@ -2971,25 +3813,33 @@ class AnimeService:
             anime = res.scalar_one_or_none()
             if not anime:
                 try:
-                    anime = await AnimeService.upsert_from_anilist(db, media)
-                    anime = (
-                        await db.execute(
-                            select(Anime)
-                            .options(
-                                selectinload(Anime.audio_tracks),
-                                selectinload(Anime.streaming_links),
-                            )
-                            .where(Anime.id == anime.id)
-                        )
-                    ).scalar_one()
+                    async with async_session_factory() as write_db:
+                        written = await AnimeService.upsert_from_anilist(write_db, media)
+                        if written is not None:
+                            anime = (
+                                await write_db.execute(
+                                    select(Anime)
+                                    .options(
+                                        selectinload(Anime.audio_tracks),
+                                        selectinload(Anime.streaming_links),
+                                    )
+                                    .where(Anime.id == written.id)
+                                )
+                            ).scalar_one_or_none()
                 except Exception as e:
                     logger.warning(f"Could not upsert schedule anime {anilist_id}: {e}")
+                    continue
+                if anime is None:
                     continue
 
             if watching_anime_ids is not None and anime.id not in watching_anime_ids:
                 continue
 
-            langs = AudioStreamingService.resolve_available_languages(anime)
+            va_map = await AudioStreamingService.get_va_languages_by_anime_ids(db, [anime.id])
+            langs = sort_languages([
+                *AudioStreamingService.resolve_available_languages(anime),
+                *va_map.get(anime.id, []),
+            ])
             plats = AudioStreamingService.resolve_watch_platforms(anime)
             is_dubbed = any(l.strip().lower() not in {"japanese", "sub", "raw"} for l in langs)
             if dubbed_only and not is_dubbed:
@@ -3015,20 +3865,18 @@ class AnimeService:
                 "cover_image_medium": cover.get("medium"),
                 "banner_image": media.get("bannerImage"),
                 "episode": item.get("episode", 1),
+                "episodes": media.get("episodes") or anime.episodes,
                 "airing_at": item.get("airingAt", 0),
                 "time_until_airing": item.get("timeUntilAiring", 0),
-                "format": media.get("format"),
+                "format": media.get("format") or anime.format,
+                "season": media.get("season") or anime.season,
+                "season_year": media.get("seasonYear") or anime.season_year,
                 "avg_score": avg_score,
                 "genres": media.get("genres", []),
                 "available_languages": langs,
                 "watch_platforms": plats,
                 "is_dubbed": is_dubbed,
             })
-
-        try:
-            await db.commit()
-        except Exception:
-            pass
 
         return results
 
@@ -3103,11 +3951,11 @@ class AnimeService:
             .limit(limit)
         )
         if category and category.strip():
-            cat_like = f"%{category.strip()}%"
+            cat_like = f"%{escape_like(category.strip())}%"
             stmt = stmt.where(
                 or_(
-                    TagDefinition.category.ilike(cat_like),
-                    AnimeTag.category.ilike(cat_like),
+                    TagDefinition.category.ilike(cat_like, escape="\\"),
+                    AnimeTag.category.ilike(cat_like, escape="\\"),
                 )
             )
         res = await db.execute(stmt)
@@ -3265,7 +4113,13 @@ class AnimeService:
                 if assigned:
                     podium_animes.append(assigned)
 
+        from app.services.audio_streaming_service import (
+            AudioStreamingService,
+            sort_languages,
+        )
+
         podium = [AnimeService._to_list_item(a) for a in podium_animes]
+        await AudioStreamingService.enrich_available_languages_bulk(db, podium)
         return TopByYearGroup(year_or_era=year_or_era, podium=podium)
 
     @staticmethod
@@ -3341,7 +4195,7 @@ class AnimeService:
 
         if existing_rating:
             existing_rating.rating = rating
-            existing_rating.updated_at = datetime.utcnow()
+            existing_rating.updated_at = utc_now()
         else:
             new_rating = AnimeRating(
                 user_id=user_id,
@@ -3384,365 +4238,57 @@ class AnimeService:
 
         return await AnimeService.get_anitrack_rating(db, anime_id, user_id)
     @staticmethod
+    @staticmethod
     async def get_cache_status(db: AsyncSession, anime_id: int) -> Dict[str, Any]:
-        """Audit and compute exact cache status of an anime."""
-        base_options = (
-            selectinload(Anime.genres),
-            selectinload(Anime.tags),
-            selectinload(Anime.characters).selectinload(Character.voice_actors),
-            selectinload(Anime.streaming_links),
-            selectinload(Anime.studios).selectinload(AnimeStudio.studio),
-            selectinload(Anime.episodes_list),
-            selectinload(Anime.images),
+        """Audit DB completeness and physical storage integrity for an anime."""
+        from app.services.sync.catalog_integrity_service import catalog_integrity_service
+
+        return await catalog_integrity_service.audit_anime(
+            db, anime_id, verify_storage=True, persist=True
         )
-        stmt = select(Anime).where(Anime.id == anime_id).options(*base_options)
-        res = await db.execute(stmt)
-        anime = res.scalars().first()
-        if not anime:
-            raise HTTPException(status_code=404, detail=f"Anime {anime_id} not found")
-
-        config = await get_storage_config(db)
-        public_base = config.get("public_base_url")
-
-        # Artwork
-        cover_large_cached = is_already_cached(anime.cover_image_large, public_base)
-        cover_med_cached = is_already_cached(anime.cover_image_medium, public_base)
-        banner_cached = is_already_cached(anime.banner_image, public_base) if anime.banner_image else True
-        artwork_ok = cover_large_cached and (banner_cached or not anime.banner_image)
-
-        # Screenshots
-        stills_count = len(getattr(anime, "images", []) or [])
-        screenshots_ok = stills_count >= 3 or (stills_count > 0 and anime.is_custom)
-
-        # Episodes
-        eps_count = len(getattr(anime, "episodes_list", []) or [])
-        expected_eps = anime.episodes
-        episodes_ok = eps_count >= (expected_eps or 1)
-
-        # Characters
-        chars_count = len(getattr(anime, "characters", []) or [])
-        characters_ok = chars_count >= 4 or (chars_count > 0 and anime.is_custom)
-
-        # Relations
-        has_relations = False
-        relations_count = 0
-        if getattr(anime, "relations_json", None):
-            try:
-                parsed_rels = json.loads(anime.relations_json)
-                if isinstance(parsed_rels, list):
-                    relations_count = len(parsed_rels)
-                    has_relations = relations_count > 0
-            except Exception:
-                pass
-
-        # Streaming
-        streams_count = len(getattr(anime, "streaming_links", []) or [])
-        streaming_ok = streams_count > 0
-
-        is_fully_cached = bool(
-            artwork_ok
-            and (screenshots_ok or anime.is_custom)
-            and (episodes_ok or anime.is_custom)
-            and (characters_ok or anime.is_custom)
-            and (has_relations or anime.is_custom)
-        )
-
-        return {
-            "anime_id": anime.id,
-            "title": anime.title_english or anime.title_romaji,
-            "artwork": {
-                "cover_large_cached": cover_large_cached,
-                "cover_medium_cached": cover_med_cached,
-                "banner_cached": banner_cached,
-                "cover_large_url": anime.cover_image_large,
-                "banner_url": anime.banner_image,
-                "is_cached": artwork_ok,
-            },
-            "screenshots": {
-                "total_cached": stills_count,
-                "expected": 12,
-                "is_cached": screenshots_ok,
-            },
-            "episodes": {
-                "total_cached": eps_count,
-                "expected": expected_eps,
-                "is_cached": episodes_ok,
-            },
-            "characters": {
-                "total_cached": chars_count,
-                "expected": None,
-                "is_cached": characters_ok,
-            },
-            "relations": {
-                "total_cached": relations_count,
-                "expected": None,
-                "is_cached": has_relations,
-            },
-            "streaming": {
-                "total_cached": streams_count,
-                "expected": None,
-                "is_cached": streaming_ok,
-            },
-            "dynamic_metrics": {
-                "avg_score": anime.avg_score,
-                "imdb_rating": anime.imdb_rating,
-                "imdb_votes": anime.imdb_votes,
-                "popularity": anime.popularity,
-                "trending": anime.trending,
-                "status": anime.status,
-                "episodes": anime.episodes,
-                "last_synced_at": anime.fetched_at,
-            },
-            "is_fully_cached": is_fully_cached,
-        }
 
     @staticmethod
     async def catch_everything(db: AsyncSession, anime_id: int) -> Dict[str, Any]:
-        """
-        Catch Everything Pipeline:
-        Permanently ingests, backs up, and caches ALL data for an anime:
-        - Covers & Banner into storage & DB
-        - Characters & Voice Cast (including profile photos) into storage & DB
-        - Full episode guide (synopsis, titles, thumbnails, air dates, fillers) into DB
-        - Screenshots & stills (Kitsu, IMDb, Jikan) into storage & DB
-        - Franchise relations into DB (relations_json & anime_relations)
-        - Theme songs & IMDb ratings/votes into DB
-        """
-        import hashlib
-        import httpx
-
-        t0 = time.perf_counter()
-
-        base_options = (
-            selectinload(Anime.genres),
-            selectinload(Anime.tags),
-            selectinload(Anime.characters).selectinload(Character.voice_actors),
-            selectinload(Anime.streaming_links),
-            selectinload(Anime.studios).selectinload(AnimeStudio.studio),
-            selectinload(Anime.episodes_list),
-            selectinload(Anime.images),
+        """Unified Catch-Everything ingestion pipeline delegating to AnimeOnlineFetchService."""
+        from app.services.sync.online_fetch_service import (
+            FetchScope,
+            anime_online_fetch_service,
         )
-        stmt = select(Anime).where(Anime.id == anime_id).options(*base_options)
-        res = await db.execute(stmt)
-        anime = res.scalars().first()
-        if not anime:
+
+        exists_res = await db.execute(select(Anime.id).where(Anime.id == anime_id))
+        if exists_res.scalars().first() is None:
             raise HTTPException(status_code=404, detail=f"Anime {anime_id} not found")
 
-        config = await get_storage_config(db)
-        provider = create_storage_provider(config)
-        public_base = config.get("public_base_url")
+        t0 = time.perf_counter()
+        fetch_res = await anime_online_fetch_service.fetch_and_ingest_anime(
+            db,
+            anime_id=anime_id,
+            scopes=FetchScope.ALL,
+            cache_media=True,
+            force_refresh=True,
+            priority=RequestPriority.ADMIN,
+            commit=True,
+        )
 
-        # 1. Full AniList details (if anilist_id present) to enrich characters, voice actors, streaming links
-        if anime.anilist_id and not anime.is_custom:
-            try:
-                al_data = await anilist_client.get_anime_by_id(anime.anilist_id)
-                if al_data:
-                    await AnimeService.upsert_from_anilist(db, al_data, commit=False)
-            except Exception as e:
-                logger.warning(f"AniList detail fetch error during catch_everything: {e}")
-
-        # 2. Episode guide data (titles, synopses, air dates, filler flags, thumbnails)
-        if not anime.is_custom:
-            try:
-                await AnimeService.get_episodes(db=db, anime_id=anime.id, force_refresh=True)
-            except Exception as e:
-                logger.warning(f"Episode guide fetch error during catch_everything: {e}")
-
-        # 3. External Screenshots, Stills & IMDb enrichment
-        new_images = []
-        if not anime.is_custom:
-            try:
-                k_shots = await kitsu_client.get_screenshots(anime.title_romaji)
-                for s in (k_shots or []):
-                    if s:
-                        new_images.append({"image_url": s, "source": "kitsu", "image_type": "screenshot"})
-            except Exception:
-                pass
-
-            try:
-                search_title = anime.title_english or anime.title_romaji
-                imdb_info = await imdb_client.get_imdb_details(search_title, anime.season_year)
-                if isinstance(imdb_info, dict):
-                    if imdb_info.get("imdb_id"):
-                        anime.imdb_id = imdb_info["imdb_id"]
-                    if imdb_info.get("imdb_rating") is not None:
-                        anime.imdb_rating = imdb_info["imdb_rating"]
-                    if imdb_info.get("imdb_votes"):
-                        anime.imdb_votes = imdb_info["imdb_votes"]
-                    for st in (imdb_info.get("stills") or []):
-                        if st:
-                            new_images.append({"image_url": st, "source": "imdb", "image_type": "still"})
-            except Exception:
-                pass
-
-            try:
-                k_info = await kitsu_client.get_anime_info(anime.title_romaji)
-                if k_info:
-                    if not anime.age_rating and k_info.get("age_rating"):
-                        anime.age_rating = k_info["age_rating"]
-                    if not anime.age_rating_guide and k_info.get("age_rating_guide"):
-                        anime.age_rating_guide = k_info["age_rating_guide"]
-                    if not anime.trailer_url and k_info.get("youtube_video_id"):
-                        anime.trailer_url = f"https://www.youtube.com/watch?v={k_info['youtube_video_id']}"
-                        anime.trailer_site = "youtube"
-            except Exception:
-                pass
-
-            if anime.mal_id:
-                try:
-                    j_pics = await jikan_client.get_pictures(anime.mal_id)
-                    for jp in (j_pics or [])[:12]:
-                        if jp:
-                            new_images.append({"image_url": jp, "source": "jikan", "image_type": "screenshot"})
-                except Exception:
-                    pass
-
-                try:
-                    j_themes = await jikan_client.get_themes(anime.mal_id)
-                    if j_themes:
-                        anime.themes_json = json.dumps(j_themes)
-                except Exception:
-                    pass
-
-        # Persist new stills to anime_images
-        existing_imgs = {img.image_url for img in (anime.images or []) if img.image_url}
-        for img_dict in new_images:
-            u = img_dict.get("image_url")
-            if u and u not in existing_imgs:
-                existing_imgs.add(u)
-                new_img_record = AnimeImage(
-                    anime_id=anime.id,
-                    image_url=u,
-                    image_type=img_dict.get("image_type", "screenshot"),
-                    source=img_dict.get("source", "external"),
-                    is_custom=False,
-                )
-                db.add(new_img_record)
-                anime.images.append(new_img_record)
-
-        # 4. Franchise Watch Order & Relations
-        if not anime.is_custom:
-            try:
-                relations_list = []
-                seen_rel_keys = set()
-                if anime.anilist_id:
-                    al_extra = await anilist_client.get_relations_and_airing(anime.anilist_id)
-                    al_edges = ((al_extra or {}).get("relations") or {}).get("edges") or []
-                    for edge in al_edges:
-                        node = edge.get("node") or {}
-                        if not node or node.get("type") not in (None, "ANIME"):
-                            continue
-                        t_obj = node.get("title") or {}
-                        rel_title = t_obj.get("english") or t_obj.get("romaji") or "Unknown"
-                        rel_type = (edge.get("relationType") or "RELATED").replace("_", " ").title()
-                        al_id = node.get("id")
-                        c_obj = node.get("coverImage") or {}
-                        avg_sc = node.get("averageScore")
-                        key = (rel_type.upper(), al_id or rel_title.lower())
-                        if key not in seen_rel_keys:
-                            seen_rel_keys.add(key)
-                            relations_list.append({
-                                "relation": rel_type,
-                                "title": rel_title,
-                                "anilist_id": al_id,
-                                "mal_id": node.get("idMal"),
-                                "type": node.get("format"),
-                                "status": node.get("status"),
-                                "season_year": node.get("seasonYear"),
-                                "episodes": node.get("episodes"),
-                                "avg_score": round(avg_sc / 10.0, 1) if avg_sc else None,
-                                "cover_image": c_obj.get("large") or c_obj.get("medium"),
-                                "url": f"https://anilist.co/anime/{al_id}" if al_id else None,
-                            })
-                if anime.mal_id:
-                    j_rels = await jikan_client.get_relations(anime.mal_id)
-                    for r in (j_rels or []):
-                        rel_type = r.get("relation", "Related")
-                        for entry in r.get("entry", []):
-                            mal_rel_id = entry.get("mal_id")
-                            if mal_rel_id and not any(x.get("mal_id") == mal_rel_id for x in relations_list):
-                                relations_list.append({
-                                    "relation": rel_type,
-                                    "title": entry.get("name", "Unknown"),
-                                    "mal_id": mal_rel_id,
-                                    "type": entry.get("type"),
-                                    "url": entry.get("url"),
-                                })
-                if relations_list:
-                    anime.relations_json = json.dumps(relations_list)
-            except Exception as rel_err:
-                logger.warning(f"Relations build error during catch_everything: {rel_err}")
-
-        # 5. Download and cache all images into storage (Cover, Banner, Stills, Characters, Voice Actors)
-        async with httpx.AsyncClient(timeout=20.0, follow_redirects=True) as http_client:
-            # Large Cover
-            if anime.cover_image_large and not is_already_cached(anime.cover_image_large, public_base):
-                new_cover = await cache_image_asset(anime.cover_image_large, f"covers/{anime.id}_large.jpg", provider, http_client)
-                if new_cover:
-                    anime.cover_image_large = new_cover
-
-            # Medium Cover
-            if anime.cover_image_medium and not is_already_cached(anime.cover_image_medium, public_base):
-                if anime.cover_image_medium == anime.cover_image_large:
-                    anime.cover_image_medium = anime.cover_image_large
-                else:
-                    new_med = await cache_image_asset(anime.cover_image_medium, f"covers/{anime.id}_medium.jpg", provider, http_client)
-                    if new_med:
-                        anime.cover_image_medium = new_med
-
-            # Banner
-            if anime.banner_image and not is_already_cached(anime.banner_image, public_base):
-                new_banner = await cache_image_asset(anime.banner_image, f"banners/{anime.id}.jpg", provider, http_client)
-                if new_banner:
-                    anime.banner_image = new_banner
-
-            # Characters & Voice Actors (top 30)
-            for char in (anime.characters or [])[:30]:
-                if char.image_url and not is_already_cached(char.image_url, public_base):
-                    new_c_url = await cache_image_asset(char.image_url, f"characters/{char.id}.jpg", provider, http_client)
-                    if new_c_url:
-                        char.image_url = new_c_url
-                        db.add(char)
-                for va in (char.voice_actors or []):
-                    if va.image_url and not is_already_cached(va.image_url, public_base):
-                        new_va_url = await cache_image_asset(va.image_url, f"voice_actors/{va.id}.jpg", provider, http_client)
-                        if new_va_url:
-                            va.image_url = new_va_url
-                            db.add(va)
-
-            # Stills in anime_images
-            for img in (anime.images or []):
-                if img.image_url and not is_already_cached(img.image_url, public_base):
-                    img_hash = hashlib.md5(img.image_url.encode("utf-8")).hexdigest()[:12]
-                    new_img_url = await cache_image_asset(img.image_url, f"stills/{anime.id}_{img_hash}.jpg", provider, http_client)
-                    if new_img_url:
-                        img.image_url = new_img_url
-                        db.add(img)
-
-        anime.fetched_at = datetime.utcnow()
-        db.add(anime)
-        await db.commit()
-
-        # Invalidate public Redis cache for this anime
-        await cache_service.delete(f"anime_ext:{anime.id}")
-        await cache_service.delete(f"anime_ext:{anime.id}", f"anime_detail:{anime.id}")
-
-        cache_status = await AnimeService.get_cache_status(db, anime.id)
+        cache_status = await AnimeService.get_cache_status(db, anime_id)
         latency_ms = (time.perf_counter() - t0) * 1000
         SourceLogger.log_local_query(
             action="catch_everything",
-            item_identifier=f"anime:{anime.id}",
+            item_identifier=f"anime:{anime_id}",
             latency_ms=round(latency_ms, 2),
             request_meta={
-                "title": anime.title_english or anime.title_romaji,
+                "title": cache_status.get("title"),
                 "is_fully_cached": cache_status.get("is_fully_cached"),
-                "covers_cached": cache_status.get("covers_cached"),
-                "banner_cached": cache_status.get("banner_cached"),
-                "episodes_count": cache_status.get("episodes_count"),
-                "characters_count": cache_status.get("characters_count"),
+                "completeness_score": cache_status.get("completeness_score"),
+                "db_verified": cache_status.get("db_verified"),
+                "storage_verified": cache_status.get("storage_verified"),
+                "covers_cached": cache_status.get("artwork", {}).get("cover_large_cached"),
+                "banner_cached": cache_status.get("artwork", {}).get("banner_cached"),
+                "episodes_count": cache_status.get("episodes", {}).get("total_cached"),
+                "characters_count": cache_status.get("characters", {}).get("total_cached"),
+                "sources_used": fetch_res.sources_used,
             },
         )
-
         return cache_status
 
     @staticmethod
@@ -3764,38 +4310,7 @@ class AnimeService:
             try:
                 al_extra = await anilist_client.get_relations_and_airing(anime.anilist_id)
                 al_edges = ((al_extra or {}).get("relations") or {}).get("edges") or []
-                rels = []
-                seen = set()
-                for edge in al_edges:
-                    node = edge.get("node") or {}
-                    if not node or node.get("type") not in (None, "ANIME"):
-                        continue
-                    t_obj = node.get("title") or {}
-                    rel_title = t_obj.get("english") or t_obj.get("romaji") or "Unknown"
-                    rel_type = (edge.get("relationType") or "RELATED").replace("_", " ").title()
-                    al_id = node.get("id")
-                    key = (rel_type.upper(), al_id or rel_title.lower())
-                    if key in seen:
-                        continue
-                    seen.add(key)
-                    upper_rel = rel_type.upper()
-                    weight = -2 if "PREQUEL" in upper_rel else (-1 if "PARENT" in upper_rel else (2 if "SEQUEL" in upper_rel else (1 if "SIDE" in upper_rel or "SPIN" in upper_rel else (3 if "SUMMARY" in upper_rel or "COMPILATION" in upper_rel else 4))))
-                    is_canon = any(k in upper_rel for k in ["PREQUEL", "SEQUEL", "PARENT", "MAIN"])
-                    rels.append({
-                        "relation": rel_type,
-                        "title": rel_title,
-                        "anilist_id": al_id,
-                        "mal_id": node.get("idMal"),
-                        "type": node.get("format"),
-                        "status": node.get("status"),
-                        "season_year": node.get("seasonYear"),
-                        "episodes": node.get("episodes"),
-                        "avg_score": round(node.get("averageScore") / 10.0, 1) if node.get("averageScore") else None,
-                        "cover_image": (node.get("coverImage") or {}).get("large") or (node.get("coverImage") or {}).get("medium"),
-                        "url": f"https://anilist.co/anime/{al_id}" if al_id else None,
-                        "story_order_weight": weight,
-                        "is_canon": is_canon,
-                    })
+                rels = AnimeService._serialize_anilist_relation_edges(al_edges)
                 if rels:
                     anime.relations_json = json.dumps(rels)
                     db.add(anime)
@@ -3858,11 +4373,492 @@ class AnimeService:
             except Exception:
                 pass
 
-        anime.fetched_at = datetime.utcnow()
+        anime.fetched_at = utc_now()
         db.add(anime)
         await db.commit()
 
         await cache_service.delete(f"anime_ext:{anime.id}", f"anime_detail:{anime.id}")
 
         return await AnimeService.get_cache_status(db, anime.id)
+
+    @staticmethod
+    def _extract_relation_ids_and_franchises(anime: Anime) -> Tuple[set[int], set[int], set[str]]:
+        """Collect external AniList/MAL IDs from relations_json and normalized franchise titles."""
+        rel_al_ids: set[int] = set()
+        rel_mal_ids: set[int] = set()
+        if anime.relations_json:
+            try:
+                rels = json.loads(anime.relations_json)
+                if isinstance(rels, list):
+                    for edge in rels:
+                        if not isinstance(edge, dict):
+                            continue
+                        if str(edge.get("media_type") or "ANIME").upper() != "ANIME":
+                            continue
+                        if edge.get("anilist_id"):
+                            rel_al_ids.add(int(edge["anilist_id"]))
+                        if edge.get("mal_id"):
+                            rel_mal_ids.add(int(edge["mal_id"]))
+            except Exception:
+                pass
+        franchises: set[str] = set()
+        for t in (anime.title_english, anime.title_romaji):
+            f_key = _normalize_franchise(t)
+            if f_key and len(f_key) >= 4:
+                franchises.add(f_key)
+            if t:
+                raw_low = t.strip().lower()
+                for sep in (":", " -", " –", " —"):
+                    if sep in raw_low:
+                        head = raw_low.split(sep, 1)[0].strip()
+                        if len(head) >= 8 and len(head.split()) >= 2:
+                            franchises.add(head)
+        return rel_al_ids, rel_mal_ids, franchises
+
+    @staticmethod
+    def _extract_synopsis_keywords(description: Optional[str]) -> set[str]:
+        """Extract informative non-stopword tokens from synopsis for cold-tag similarity."""
+        if not description:
+            return set()
+        clean = re.sub(r"<[^>]+>", " ", description.lower())
+        stop = {
+            "that", "this", "with", "from", "into", "they", "their", "them", "have",
+            "been", "will", "would", "could", "should", "about", "after", "before",
+            "when", "where", "which", "while", "whose", "there", "these", "those",
+            "only", "also", "more", "most", "other", "some", "such", "than", "then",
+            "what", "over", "under", "through", "between", "against", "during",
+            "story", "anime", "series", "season", "episode", "episodes", "world",
+            "young", "life", "time", "school", "high", "friends", "become", "becomes",
+            "begins", "starts", "follows", "must", "find", "finds", "make", "makes",
+            "takes", "years", "soon", "source", "written", "adapted", "note",
+        }
+        tokens = [
+            tok for tok in re.findall(r"[a-z]{4,}", clean)
+            if tok not in stop
+        ]
+        # Keep up to 24 distinctive keywords
+        return set(dict.fromkeys(tokens)) if len(tokens) <= 24 else set(tokens[:24])
+
+    @staticmethod
+    def _weighted_set_similarity(
+        target_weights: Dict[str, float],
+        cand_weights: Dict[str, float],
+    ) -> float:
+        """Blend IDF-weighted Jaccard (precision+recall) with target recall in [0.0, 1.0]."""
+        if not target_weights or not cand_weights:
+            return 0.0
+        shared_keys = target_weights.keys() & cand_weights.keys()
+        if not shared_keys:
+            return 0.0
+        inter_w = sum(min(target_weights[k], cand_weights[k]) for k in shared_keys)
+        union_w = sum(
+            max(target_weights.get(k, 0.0), cand_weights.get(k, 0.0))
+            for k in (target_weights.keys() | cand_weights.keys())
+        )
+        target_total_w = sum(target_weights.values())
+        jaccard = inter_w / max(union_w, 1e-6)
+        recall = inter_w / max(target_total_w, 1e-6)
+        return min(1.0, 0.70 * jaccard + 0.30 * recall)
+
+    @staticmethod
+    async def get_anime_recommendations(
+        db: AsyncSession,
+        anime_id: int,
+        *,
+        current_user: Optional[Any] = None,
+        limit: int = 8,
+        filter_18_plus: bool = True,
+    ) -> List[AnimeListItem]:
+        """
+        Compute hybrid anime recommendations giving an explicit 50% weight to the opened anime:
+          - 50% normalized content similarity to the opened title (IDF genres, rank-weighted tags,
+            main animation studio, format/source/era, and synopsis keywords),
+          - Remaining 50% split cleanly between user taste profile (30% when signed in with history)
+            and quality/popularity prior (20% with user history, 50% for cold-start/guest),
+          with same-franchise exclusion/deduplication and relevance gating.
+        """
+        from collections import defaultdict
+        import math
+        from app.models.watchlist import Watchlist
+
+        target = (
+            await db.execute(
+                select(Anime)
+                .options(
+                    selectinload(Anime.genres),
+                    selectinload(Anime.tags),
+                    selectinload(Anime.studios).selectinload(AnimeStudio.studio),
+                )
+                .where(Anime.id == anime_id, Anime.is_deleted.is_(False))
+            )
+        ).scalar_one_or_none()
+        if not target:
+            return []
+
+        target_genres_raw = [g.genre for g in (target.genres or []) if g.genre]
+        target_genres = {g.lower() for g in target_genres_raw}
+        target_tag_objs = [t for t in (target.tags or []) if not t.is_spoiler and t.name]
+        target_tags = {t.name.lower(): max(t.rank or 60, 35) / 100.0 for t in target_tag_objs}
+        target_tag_raw = [t.name for t in target_tag_objs]
+        target_format = (target.format or "").upper()
+        target_source = (target.original_source or "").upper()
+        target_year = target.season_year
+        target_keywords = AnimeService._extract_synopsis_keywords(target.description)
+
+        target_studio_ids: set[int] = set()
+        target_main_studio_ids: set[int] = set()
+        for ast in target.studios or []:
+            if ast.studio and getattr(ast.studio, "is_animation_studio", True):
+                target_studio_ids.add(ast.studio_id)
+                if ast.is_main:
+                    target_main_studio_ids.add(ast.studio_id)
+        if not target_studio_ids:
+            target_studio_ids = {ast.studio_id for ast in (target.studios or [])}
+
+        rel_al_ids, rel_mal_ids, target_franchises = AnimeService._extract_relation_ids_and_franchises(target)
+
+        user_genre_affinity: Dict[str, float] = defaultdict(float)
+        user_format_affinity: Dict[str, float] = defaultdict(float)
+        excluded_ids: set[int] = {target.id}
+        has_user_history = False
+
+        if current_user is not None:
+            from app.models.analytics import UserBehaviorProfile
+
+            wl_rows = (
+                await db.execute(
+                    select(Watchlist)
+                    .options(selectinload(Watchlist.anime).selectinload(Anime.genres))
+                    .where(Watchlist.user_id == current_user.id)
+                )
+            ).scalars().all()
+            for entry in wl_rows:
+                excluded_ids.add(entry.anime_id)
+                if not entry.anime:
+                    continue
+                has_user_history = True
+                weight = 1.6 if entry.status in {"COMPLETED", "WATCHING", "REWATCHING"} else 0.8
+                if entry.status == "DROPPED":
+                    weight = -1.4
+                elif entry.score and entry.score >= 8.0:
+                    weight += 0.7
+                elif entry.score and entry.score <= 5.0:
+                    weight = -0.6
+                if entry.anime.format:
+                    user_format_affinity[entry.anime.format.upper()] += weight * 0.35
+                for g in entry.anime.genres or []:
+                    user_genre_affinity[g.genre.lower()] += weight
+
+            beh_profile = (
+                await db.execute(
+                    select(UserBehaviorProfile).where(UserBehaviorProfile.user_id == current_user.id)
+                )
+            ).scalar_one_or_none()
+            if beh_profile and beh_profile.total_events > 0:
+                has_user_history = True
+                try:
+                    for g_k, sc in (json.loads(beh_profile.genre_scores_json or "{}") or {}).items():
+                        user_genre_affinity[str(g_k).lower()] += float(sc) * 0.45
+                    for f_k, sc in (json.loads(beh_profile.format_scores_json or "{}") or {}).items():
+                        user_format_affinity[str(f_k).upper()] += float(sc) * 0.25
+                except Exception:
+                    pass
+
+        max_pos_genre_aff = max(
+            [v for v in user_genre_affinity.values() if v > 0.0],
+            default=0.0,
+        )
+        max_neg_genre_aff = max(
+            [abs(v) for v in user_genre_affinity.values() if v < 0.0],
+            default=0.0,
+        )
+        max_pos_fmt_aff = max(
+            [v for v in user_format_affinity.values() if v > 0.0],
+            default=0.0,
+        )
+        has_user_history = has_user_history and (max_pos_genre_aff > 0.0 or max_neg_genre_aff > 0.0)
+
+        # Build similarity-seeded candidate pool across the full catalog (not capped to global top-180)
+        seed_clauses = []
+        if target_genres_raw:
+            seed_clauses.append(Anime.genres.any(AnimeGenre.genre.in_(target_genres_raw)))
+        if target_tag_raw:
+            seed_clauses.append(
+                Anime.tags.any(AnimeTag.name.in_(target_tag_raw) & AnimeTag.is_spoiler.is_(False))
+            )
+        if target_studio_ids:
+            seed_clauses.append(Anime.studios.any(AnimeStudio.studio_id.in_(list(target_studio_ids))))
+
+        base_cand_filter = [
+            Anime.is_deleted.is_(False),
+            Anime.id.notin_(excluded_ids),
+        ]
+        if rel_al_ids:
+            base_cand_filter.append(or_(Anime.anilist_id.is_(None), Anime.anilist_id.notin_(list(rel_al_ids))))
+        if rel_mal_ids:
+            base_cand_filter.append(or_(Anime.mal_id.is_(None), Anime.mal_id.notin_(list(rel_mal_ids))))
+
+        cand_id_pool: List[int] = []
+        if seed_clauses:
+            matched_ids = (
+                await db.execute(
+                    select(Anime.id)
+                    .where(*base_cand_filter, or_(*seed_clauses))
+                    .order_by(desc(Anime.avg_score), desc(Anime.popularity))
+                    .limit(420)
+                )
+            ).scalars().all()
+            cand_id_pool.extend(int(cid) for cid in matched_ids)
+
+        if len(cand_id_pool) < 120:
+            fallback_excl = excluded_ids | set(cand_id_pool)
+            fallback_filter = [
+                Anime.is_deleted.is_(False),
+                Anime.id.notin_(fallback_excl),
+            ]
+            if rel_al_ids:
+                fallback_filter.append(or_(Anime.anilist_id.is_(None), Anime.anilist_id.notin_(list(rel_al_ids))))
+            if rel_mal_ids:
+                fallback_filter.append(or_(Anime.mal_id.is_(None), Anime.mal_id.notin_(list(rel_mal_ids))))
+            extra_ids = (
+                await db.execute(
+                    select(Anime.id)
+                    .where(*fallback_filter)
+                    .order_by(desc(Anime.popularity), desc(Anime.avg_score))
+                    .limit(160 - len(cand_id_pool))
+                )
+            ).scalars().all()
+            cand_id_pool.extend(int(cid) for cid in extra_ids)
+
+        if not cand_id_pool:
+            return []
+
+        cand_stmt = (
+            select(Anime)
+            .options(
+                selectinload(Anime.genres),
+                selectinload(Anime.tags),
+                selectinload(Anime.studios).selectinload(AnimeStudio.studio),
+                noload(Anime.images),
+                noload(Anime.audio_tracks),
+                noload(Anime.streaming_links),
+                noload(Anime.characters),
+                noload(Anime.episodes_list),
+            )
+            .where(Anime.id.in_(cand_id_pool))
+        )
+        candidates = (await db.execute(cand_stmt)).scalars().all()
+
+        # Compute IDF document frequencies across candidate pool so niche genres/tags outrank generic ones
+        genre_df: Dict[str, int] = defaultdict(int)
+        tag_df: Dict[str, int] = defaultdict(int)
+        valid_candidates: List[Anime] = []
+        for cand in candidates:
+            c_genres_lower = {g.genre.lower() for g in (cand.genres or []) if g.genre}
+            if filter_18_plus and any(g in {"hentai", "erotica"} for g in c_genres_lower):
+                continue
+            _, _, c_franchises = AnimeService._extract_relation_ids_and_franchises(cand)
+            if target_franchises and (target_franchises & c_franchises):
+                continue
+            valid_candidates.append(cand)
+            for g_low in c_genres_lower:
+                genre_df[g_low] += 1
+            for t in cand.tags or []:
+                if not t.is_spoiler and t.name:
+                    tag_df[t.name.lower()] += 1
+
+        if not valid_candidates:
+            return []
+
+        pool_n = len(valid_candidates) + 1
+        genre_idf = {
+            g: math.log((pool_n + 1.5) / (cnt + 0.5)) + 1.0
+            for g, cnt in genre_df.items()
+        }
+        tag_idf = {
+            t: math.log((pool_n + 1.5) / (cnt + 0.5)) + 1.0
+            for t, cnt in tag_df.items()
+        }
+        target_genre_weights = {g: genre_idf.get(g, 2.2) for g in target_genres}
+        target_tag_weights = {
+            t_name: rank_w * tag_idf.get(t_name, 2.6)
+            for t_name, rank_w in target_tags.items()
+        }
+
+        tone_contrast_genres = {"horror", "psychological", "thriller", "gore", "ecchi", "drama", "tragedy"}
+        target_tone_set = target_genres & tone_contrast_genres
+        target_fmt_family = (
+            "SERIES" if target_format in {"TV", "TV_SHORT", "OVA", "ONA"} else target_format
+        )
+
+        scored: List[Tuple[float, float, Anime]] = []
+        for cand in valid_candidates:
+            c_genres_lower = {g.genre.lower() for g in (cand.genres or []) if g.genre}
+            c_genre_weights = {g: genre_idf.get(g, 2.2) for g in c_genres_lower}
+
+            c_tags_weights: Dict[str, float] = {}
+            for t in cand.tags or []:
+                if not t.is_spoiler and t.name:
+                    tn = t.name.lower()
+                    c_tags_weights[tn] = (max(t.rank or 60, 35) / 100.0) * tag_idf.get(tn, 2.6)
+
+            sim_genre = AnimeService._weighted_set_similarity(target_genre_weights, c_genre_weights)
+            # Softly penalize strong contrasting tone genres absent from lighthearted/focused targets
+            injected_tone = (c_genres_lower & tone_contrast_genres) - target_tone_set
+            if sim_genre > 0.0 and injected_tone and len(target_genres) <= 2:
+                sim_genre = max(0.0, sim_genre - min(0.28, 0.12 * len(injected_tone)))
+
+            sim_tag = AnimeService._weighted_set_similarity(target_tag_weights, c_tags_weights)
+
+            c_studio_ids: set[int] = set()
+            c_main_studio_ids: set[int] = set()
+            for ast in cand.studios or []:
+                if ast.studio and getattr(ast.studio, "is_animation_studio", True):
+                    c_studio_ids.add(ast.studio_id)
+                    if ast.is_main:
+                        c_main_studio_ids.add(ast.studio_id)
+            if not c_studio_ids:
+                c_studio_ids = {ast.studio_id for ast in (cand.studios or [])}
+
+            studio_overlap = bool(target_studio_ids & c_studio_ids)
+            if target_main_studio_ids & c_main_studio_ids:
+                sim_studio = 1.0
+            elif studio_overlap:
+                sim_studio = 0.65
+            else:
+                sim_studio = 0.0
+
+            c_format = (cand.format or "").upper()
+            c_fmt_family = "SERIES" if c_format in {"TV", "TV_SHORT", "OVA", "ONA"} else c_format
+            fmt_sim = 1.0 if (target_format and c_format == target_format) else (
+                0.6 if (target_fmt_family and c_fmt_family == target_fmt_family) else 0.0
+            )
+            c_source = (cand.original_source or "").upper()
+            src_sim = 1.0 if (target_source and c_source and c_source == target_source) else 0.0
+            era_sim = 0.5
+            if target_year and cand.season_year:
+                era_sim = math.exp(-abs(target_year - cand.season_year) / 14.0)
+            sim_meta = 0.50 * fmt_sim + 0.25 * src_sim + 0.25 * era_sim
+
+            c_keywords = AnimeService._extract_synopsis_keywords(cand.description)
+            desc_shared = len(target_keywords & c_keywords)
+            sim_desc = (
+                min(1.0, desc_shared / max(3.0, min(len(target_keywords), len(c_keywords)) * 0.45))
+                if (target_keywords and c_keywords and desc_shared >= 2)
+                else 0.0
+            )
+
+            # Re-normalize signal weights across dimensions present on the opened anime -> [0.0, 1.0]
+            active_signals: List[Tuple[float, float]] = [(0.07, sim_meta)]
+            if target_genres:
+                active_signals.append((0.44, sim_genre))
+            if target_tags:
+                active_signals.append((0.34, sim_tag))
+            if target_studio_ids:
+                active_signals.append((0.08, sim_studio))
+            if target_keywords:
+                active_signals.append((0.07, sim_desc))
+
+            weight_sum = sum(w for w, _ in active_signals) or 1.0
+            target_similarity = sum(w * val for w, val in active_signals) / weight_sum
+
+            # Normalized User Taste Affinity in [0.0, 1.0]
+            user_taste = 0.0
+            if has_user_history:
+                pos_sum = sum(
+                    max(0.0, user_genre_affinity.get(g, 0.0)) for g in c_genres_lower
+                )
+                neg_sum = sum(
+                    abs(min(0.0, user_genre_affinity.get(g, 0.0))) for g in c_genres_lower
+                )
+                norm_denom = max(max_pos_genre_aff * max(1.0, len(c_genres_lower) * 0.65), 1e-6)
+                pos_norm = min(1.0, pos_sum / norm_denom) if max_pos_genre_aff > 0 else 0.0
+                neg_norm = (
+                    min(0.5, neg_sum / max(max_neg_genre_aff * 1.5, 1e-6))
+                    if max_neg_genre_aff > 0
+                    else 0.0
+                )
+                fmt_norm = (
+                    min(1.0, max(0.0, user_format_affinity.get(c_format, 0.0)) / max_pos_fmt_aff)
+                    if (c_format and max_pos_fmt_aff > 0)
+                    else 0.0
+                )
+                user_taste = max(0.0, min(1.0, 0.85 * (pos_norm - neg_norm) + 0.15 * fmt_norm))
+
+            # Normalized Catalog Quality & Popularity Prior in [0.0, 1.0]
+            score_norm = max(0.0, min(1.0, ((cand.avg_score or 6.5) - 4.0) / 5.5))
+            pop_norm = max(0.0, min(1.0, math.log10(max(cand.popularity or 50, 50)) / 6.0))
+            quality_prior = 0.72 * score_norm + 0.28 * pop_norm
+
+            # Strict 50% opened-anime weightage + remaining 50% secondary signals
+            if has_user_history:
+                total_score = (
+                    0.50 * target_similarity
+                    + 0.30 * user_taste
+                    + 0.20 * quality_prior
+                )
+            else:
+                total_score = (
+                    0.50 * target_similarity
+                    + 0.50 * quality_prior
+                )
+
+            genre_overlap = len(target_genres & c_genres_lower)
+            tag_overlap = len(target_tags.keys() & c_tags_weights.keys())
+            if (target_genres or target_tags) and genre_overlap == 0 and tag_overlap == 0 and not studio_overlap and desc_shared < 2:
+                total_score *= 0.20
+            elif target_tags and tag_overlap == 0 and sim_genre < 0.35 and not studio_overlap:
+                total_score *= 0.50
+
+            scored.append((total_score, target_similarity, cand))
+
+        scored.sort(key=lambda item: (item[0], item[1], item[2].avg_score or 0.0), reverse=True)
+
+        # Pick diverse recommendations (at most 1 entry per franchise when possible)
+        selected: List[Anime] = []
+        seen_franchises: set[str] = set()
+        deferred: List[Anime] = []
+        for _, _, cand in scored:
+            _, _, c_franchises = AnimeService._extract_relation_ids_and_franchises(cand)
+            if c_franchises and (c_franchises & seen_franchises):
+                deferred.append(cand)
+                continue
+            seen_franchises.update(c_franchises)
+            selected.append(cand)
+            if len(selected) >= limit:
+                break
+
+        if len(selected) < limit and deferred:
+            for cand in deferred:
+                selected.append(cand)
+                if len(selected) >= limit:
+                    break
+
+        selected_ids = [int(a.id) for a in selected]
+        if not selected_ids:
+            return []
+
+        hydrated_rows = (
+            await db.execute(
+                select(Anime)
+                .where(Anime.id.in_(selected_ids))
+                .options(
+                    selectinload(Anime.genres),
+                    selectinload(Anime.audio_tracks),
+                    selectinload(Anime.streaming_links),
+                    noload(Anime.images),
+                    noload(Anime.characters),
+                    noload(Anime.episodes_list),
+                )
+            )
+        ).scalars().all()
+        by_id = {int(a.id): a for a in hydrated_rows}
+        ordered_selected = [by_id[aid] for aid in selected_ids if aid in by_id]
+
+        from app.services.audio_streaming_service import AudioStreamingService
+
+        items = [AnimeService._to_list_item(a) for a in ordered_selected]
+        await AudioStreamingService.enrich_available_languages_bulk(db, items)
+        return items
+
 

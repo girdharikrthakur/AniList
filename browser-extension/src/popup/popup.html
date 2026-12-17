@@ -23,12 +23,16 @@
 
     <section class="form-group">
       <label for="apiUrlInput">AniTrack API URL</label>
-      <input id="apiUrlInput" type="url" placeholder="http://127.0.0.1:8000/api/v1" />
+      <input id="apiUrlInput" type="url" placeholder="https://api.anitrack.app/api/v1" />
     </section>
 
     <section class="form-group">
       <label for="tokenInput">Scoped Scrobble Token</label>
       <input id="tokenInput" type="password" placeholder="at_scr_..." autocomplete="off" />
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:4px;">
+        <span id="tokenStateText" class="recent-meta">No token saved</span>
+        <button id="clearTokenBtn" type="button" class="btn-secondary" style="padding:2px 8px;font-size:11px;display:none;">Clear Token</button>
+      </div>
     </section>
 
     <section class="form-group">

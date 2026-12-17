@@ -6,14 +6,28 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/scrobble/providers/scrobble_provider.dart';
 import 'package:anitrack/features/scrobble/widgets/scrobble_activity_sheet.dart';
+import 'package:anitrack/features/settings/utils/setting_availability.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
 class PlaybackSettingsSection extends ConsumerWidget {
   const PlaybackSettingsSection({super.key});
+
+  String _coverDubLabel(String code) {
+    return switch (code) {
+      'HI' => 'Hindi (HI)',
+      'EN' => 'English (EN)',
+      'TA' => 'Tamil (TA)',
+      'TE' => 'Telugu (TE)',
+      'JA' => 'Japanese (JA)',
+      'off' => 'Off (Hide)',
+      _ => 'All Regional Dubs',
+    };
+  }
 
   Widget _buildCard(BuildContext context, {required List<Widget> children}) {
     return Container(
@@ -31,8 +45,11 @@ class PlaybackSettingsSection extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final prefs = ref.watch(userPreferencesProvider);
+    final flags = ref.watch(featureFlagsProvider);
     final preferredStreaming = prefs.preferredStreaming;
+    final coverDubLanguage = prefs.coverDubLanguage;
     final autoPlayTrailers = prefs.autoPlayTrailers;
+    final showTrailerSetting = SettingAvailability.isAutoPlayTrailersAvailable(flags);
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -59,15 +76,71 @@ class PlaybackSettingsSection extends ConsumerWidget {
               },
             ),
             const Divider(height: 1, thickness: 0.5),
-            SwitchListTile(
-              secondary: const Icon(Symbols.smart_display),
-              title: Text(l10n.playbackAutoTrailersTitle),
-              subtitle: Text(l10n.playbackAutoTrailersSub),
-              value: autoPlayTrailers,
-              onChanged: (val) {
-                ref.read(userPreferencesProvider.notifier).setAutoPlayTrailers(val);
+            _PlaybackPlatformRow(
+              leadingIcon: Symbols.subtitles,
+              title: 'Cover Dub Language Badge',
+              subtitle: _coverDubLabel(coverDubLanguage),
+              selectedValue: coverDubLanguage,
+              items: const [
+                AniDropdownItem<String>(
+                  value: 'all',
+                  label: 'All Regional Dubs',
+                  sublabel: 'Show all available dub codes',
+                  icon: Symbols.translate,
+                ),
+                AniDropdownItem<String>(
+                  value: 'HI',
+                  label: 'Hindi (HI)',
+                  sublabel: 'Show HI only when Hindi dub exists',
+                  icon: Symbols.record_voice_over,
+                ),
+                AniDropdownItem<String>(
+                  value: 'EN',
+                  label: 'English (EN)',
+                  sublabel: 'Show EN only when English dub exists',
+                  icon: Symbols.record_voice_over,
+                ),
+                AniDropdownItem<String>(
+                  value: 'TA',
+                  label: 'Tamil (TA)',
+                  sublabel: 'Show TA only when Tamil dub exists',
+                  icon: Symbols.record_voice_over,
+                ),
+                AniDropdownItem<String>(
+                  value: 'TE',
+                  label: 'Telugu (TE)',
+                  sublabel: 'Show TE only when Telugu dub exists',
+                  icon: Symbols.record_voice_over,
+                ),
+                AniDropdownItem<String>(
+                  value: 'JA',
+                  label: 'Japanese (JA)',
+                  sublabel: 'Show JA only when Japanese audio exists',
+                  icon: Symbols.record_voice_over,
+                ),
+                AniDropdownItem<String>(
+                  value: 'off',
+                  label: 'Off (Hide)',
+                  sublabel: 'Hide language badge on covers',
+                  icon: Symbols.visibility_off,
+                ),
+              ],
+              onChanged: (selected) {
+                ref.read(userPreferencesProvider.notifier).setCoverDubLanguage(selected);
               },
             ),
+            if (showTrailerSetting) ...[
+              const Divider(height: 1, thickness: 0.5),
+              SwitchListTile(
+                secondary: const Icon(Symbols.smart_display),
+                title: Text(l10n.playbackAutoTrailersTitle),
+                subtitle: Text(l10n.playbackAutoTrailersSub),
+                value: autoPlayTrailers,
+                onChanged: (val) {
+                  ref.read(userPreferencesProvider.notifier).setAutoPlayTrailers(val);
+                },
+              ),
+            ],
           ],
         ),
         const SizedBox(height: 16),
@@ -78,6 +151,7 @@ class PlaybackSettingsSection extends ConsumerWidget {
 }
 
 class _PlaybackPlatformRow extends StatefulWidget {
+  final IconData leadingIcon;
   final String title;
   final String subtitle;
   final String selectedValue;
@@ -85,6 +159,7 @@ class _PlaybackPlatformRow extends StatefulWidget {
   final ValueChanged<String> onChanged;
 
   const _PlaybackPlatformRow({
+    this.leadingIcon = Symbols.live_tv,
     required this.title,
     required this.subtitle,
     required this.selectedValue,
@@ -102,7 +177,7 @@ class _PlaybackPlatformRowState extends State<_PlaybackPlatformRow> {
   @override
   Widget build(BuildContext context) {
     return ListTile(
-      leading: const Icon(Symbols.live_tv),
+      leading: Icon(widget.leadingIcon),
       title: Text(widget.title),
       subtitle: Text(widget.subtitle),
       trailing: ConstrainedBox(
@@ -235,19 +310,20 @@ class _AutoScrobbleSettingsCard extends ConsumerWidget {
                 trailing: const Icon(Symbols.chevron_right),
                 onTap: () => ScrobbleActivitySheet.show(context),
               ),
-              const Divider(height: 1, thickness: 0.5),
-              ListTile(
-                leading: const Icon(Symbols.key),
-                title: const Text('Extension & Watcher Tokens'),
-                subtitle: Text(
-                  '${scrobbleState.tokens.where((t) => !t.isRevoked).length} active scoped token(s)',
+              if (SettingAvailability.supportsExtensionAndWatcherTokens()) ...[
+                const Divider(height: 1, thickness: 0.5),
+                ListTile(
+                  leading: const Icon(Symbols.key),
+                  title: const Text('Extension & Watcher Tokens'),
+                  subtitle: Text(
+                    '${scrobbleState.tokens.where((t) => !t.isRevoked).length} active scoped token(s)',
+                  ),
+                  trailing: FilledButton.tonalIcon(
+                    icon: const Icon(Symbols.add, size: 16),
+                    label: const Text('New Token'),
+                    onPressed: () => _createTokenDialog(context, ref),
+                  ),
                 ),
-                trailing: FilledButton.tonalIcon(
-                  icon: const Icon(Symbols.add, size: 16),
-                  label: const Text('New Token'),
-                  onPressed: () => _createTokenDialog(context, ref),
-                ),
-              ),
               for (final tok in scrobbleState.tokens.where((t) => !t.isRevoked))
                 ListTile(
                   dense: true,
@@ -271,6 +347,7 @@ class _AutoScrobbleSettingsCard extends ConsumerWidget {
                     },
                   ),
                 ),
+              ],
               const Divider(height: 1, thickness: 0.5),
               ListTile(
                 leading: const Icon(Symbols.webhook),
@@ -320,28 +397,31 @@ class _AutoScrobbleSettingsCard extends ConsumerWidget {
 
   Future<void> _createTokenDialog(BuildContext context, WidgetRef ref) async {
     final nameCtrl = TextEditingController(text: 'Browser Extension');
-    final confirmed = await showDialog<bool>(
+    final confirmed = await AniDialog.show<bool>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Create Scrobble Token'),
-        content: TextField(
+      icon: Symbols.key,
+      title: 'Create Scrobble Token',
+      maxWidth: 420,
+      child: Builder(
+        builder: (dialogCtx) => AniTextField(
           controller: nameCtrl,
-          decoration: const InputDecoration(
-            labelText: 'Device / Client Name',
-            hintText: 'e.g. Chrome Desktop or Windows Watcher',
-          ),
+          labelText: 'Device / Client Name',
+          hintText: 'e.g. Chrome Desktop or Windows Watcher',
+          prefixIcon: Symbols.devices,
+          onSubmitted: (_) => AniDialog.pop<bool>(dialogCtx, true),
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.of(ctx).pop(true),
-            child: const Text('Generate'),
-          ),
-        ],
       ),
+      actionsBuilder: (ctx) => [
+        AniButton.ghost(
+          label: 'Cancel',
+          onPressed: () => AniDialog.pop<bool>(ctx, false),
+        ),
+        AniButton.primary(
+          icon: Symbols.add,
+          label: 'Generate',
+          onPressed: () => AniDialog.pop<bool>(ctx, true),
+        ),
+      ],
     );
     final label = nameCtrl.text.trim();
     nameCtrl.dispose();
@@ -359,41 +439,45 @@ class _AutoScrobbleSettingsCard extends ConsumerWidget {
       return;
     }
 
-    await showDialog<void>(
+    await AniDialog.show<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Copy Your Scrobble Token'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'This scoped token is shown only once. Store it in your browser extension or desktop watcher.',
-            ),
-            const SizedBox(height: 12),
-            SelectableText(
+      icon: Symbols.key,
+      title: 'Copy Your Scrobble Token',
+      maxWidth: 440,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text(
+            'This scoped token is shown only once. Store it in your browser extension or desktop watcher.',
+          ),
+          const SizedBox(height: 12),
+          Container(
+            padding: const EdgeInsets.all(10),
+            decoration: AppSurfaces.panelDecoration(context),
+            child: SelectableText(
               created.rawToken,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
             ),
-          ],
-        ),
-        actions: [
-          FilledButton.icon(
-            icon: const Icon(Symbols.content_copy, size: 16),
-            label: const Text('Copy Token'),
-            onPressed: () async {
-              await Clipboard.setData(ClipboardData(text: created.rawToken));
-              if (ctx.mounted) Navigator.of(ctx).pop();
-              if (context.mounted) {
-                InAppNotification.success(
-                  context,
-                  'Scrobble token copied to clipboard.',
-                );
-              }
-            },
           ),
         ],
       ),
+      actionsBuilder: (ctx) => [
+        AniButton.primary(
+          icon: Symbols.content_copy,
+          label: 'Copy Token',
+          onPressed: () async {
+            await Clipboard.setData(ClipboardData(text: created.rawToken));
+            if (ctx.mounted) AniDialog.pop<void>(ctx);
+            if (context.mounted) {
+              InAppNotification.success(
+                context,
+                'Scrobble token copied to clipboard.',
+              );
+            }
+          },
+        ),
+      ],
     );
   }
 
@@ -401,45 +485,49 @@ class _AutoScrobbleSettingsCard extends ConsumerWidget {
     String selectedProvider = 'plex';
     final labelCtrl = TextEditingController(text: 'Home Media Server');
 
-    final confirmed = await showDialog<bool>(
+    final confirmed = await AniDialog.show<bool>(
       context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setState) => AlertDialog(
-          title: const Text('Add Media Server Webhook'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              DropdownButtonFormField<String>(
-                initialValue: selectedProvider,
-                decoration: const InputDecoration(labelText: 'Server Provider'),
-                items: const [
-                  DropdownMenuItem(value: 'plex', child: Text('Plex')),
-                  DropdownMenuItem(value: 'jellyfin', child: Text('Jellyfin')),
-                  DropdownMenuItem(value: 'emby', child: Text('Emby')),
-                ],
-                onChanged: (v) {
-                  if (v != null) setState(() => selectedProvider = v);
-                },
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: labelCtrl,
-                decoration: const InputDecoration(labelText: 'Label'),
-              ),
-            ],
-          ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.of(ctx).pop(false),
-              child: const Text('Cancel'),
+      icon: Symbols.webhook,
+      title: 'Add Media Server Webhook',
+      maxWidth: 420,
+      child: StatefulBuilder(
+        builder: (ctx, setState) => Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            AniDropdown<String>(
+              value: selectedProvider,
+              prefixIcon: Symbols.dns,
+              menuHeader: 'Server Provider',
+              items: const [
+                AniDropdownItem(value: 'plex', label: 'Plex'),
+                AniDropdownItem(value: 'jellyfin', label: 'Jellyfin'),
+                AniDropdownItem(value: 'emby', label: 'Emby'),
+              ],
+              onChanged: (v) => setState(() => selectedProvider = v),
             ),
-            FilledButton(
-              onPressed: () => Navigator.of(ctx).pop(true),
-              child: const Text('Create'),
+            const SizedBox(height: 12),
+            AniTextField(
+              controller: labelCtrl,
+              labelText: 'Label',
+              hintText: 'Home Media Server',
+              prefixIcon: Symbols.label,
+              onSubmitted: (_) => AniDialog.pop<bool>(ctx, true),
             ),
           ],
         ),
       ),
+      actionsBuilder: (ctx) => [
+        AniButton.ghost(
+          label: 'Cancel',
+          onPressed: () => AniDialog.pop<bool>(ctx, false),
+        ),
+        AniButton.primary(
+          icon: Symbols.add,
+          label: 'Create',
+          onPressed: () => AniDialog.pop<bool>(ctx, true),
+        ),
+      ],
     );
     final label = labelCtrl.text.trim();
     labelCtrl.dispose();
@@ -457,49 +545,59 @@ class _AutoScrobbleSettingsCard extends ConsumerWidget {
       return;
     }
 
-    final baseOrigin = AppConstants.apiBaseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
+    final baseOrigin = AppConstants.effectiveApiBaseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
     final fullUrl = '$baseOrigin${created.webhookPath}';
 
-    await showDialog<void>(
+    await AniDialog.show<void>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Webhook Created'),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text('Webhook URL:'),
-            SelectableText(
+      icon: Symbols.webhook,
+      title: 'Webhook Created',
+      maxWidth: 460,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          const Text('Webhook URL:', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: AppSurfaces.panelDecoration(context),
+            child: SelectableText(
               fullUrl,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
             ),
-            const SizedBox(height: 10),
-            const Text('Signing Secret (shown once):'),
-            SelectableText(
+          ),
+          const SizedBox(height: 10),
+          const Text('Signing Secret (shown once):', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 12)),
+          const SizedBox(height: 4),
+          Container(
+            padding: const EdgeInsets.all(8),
+            decoration: AppSurfaces.panelDecoration(context),
+            child: SelectableText(
               created.secret,
               style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
             ),
-          ],
-        ),
-        actions: [
-          FilledButton.icon(
-            icon: const Icon(Symbols.content_copy, size: 16),
-            label: const Text('Copy URL & Secret'),
-            onPressed: () async {
-              await Clipboard.setData(
-                ClipboardData(text: 'URL: $fullUrl\nSecret: ${created.secret}'),
-              );
-              if (ctx.mounted) Navigator.of(ctx).pop();
-              if (context.mounted) {
-                InAppNotification.success(
-                  context,
-                  'Webhook URL and signing secret copied.',
-                );
-              }
-            },
           ),
         ],
       ),
+      actionsBuilder: (ctx) => [
+        AniButton.primary(
+          icon: Symbols.content_copy,
+          label: 'Copy URL & Secret',
+          onPressed: () async {
+            await Clipboard.setData(
+              ClipboardData(text: 'URL: $fullUrl\nSecret: ${created.secret}'),
+            );
+            if (ctx.mounted) AniDialog.pop<void>(ctx);
+            if (context.mounted) {
+              InAppNotification.success(
+                context,
+                'Webhook URL and signing secret copied.',
+              );
+            }
+          },
+        ),
+      ],
     );
   }
 }

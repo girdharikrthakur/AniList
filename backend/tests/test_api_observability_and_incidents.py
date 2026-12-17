@@ -176,11 +176,13 @@ async def test_api_observability_and_security_monitor():
 
 
 @pytest.mark.asyncio
-async def test_trusted_ip_extraction_and_client_metadata():
+async def test_trusted_ip_extraction_and_client_metadata(monkeypatch):
     """Verify reverse-proxy IP extraction and client identification header collation."""
+    from app.config import settings
     from app.core.network import extract_client_ip
 
-    # 1. Test Cloudflare CF-Connecting-IP precedence
+    # 1. Default TRUST_CDN_HEADERS=False ignores spoofable CF-Connecting-IP and falls back safely
+    monkeypatch.setattr(settings, "TRUST_CDN_HEADERS", False)
     cf_scope = {
         "client": ("127.0.0.1", 50000),
         "headers": [
@@ -188,6 +190,10 @@ async def test_trusted_ip_extraction_and_client_metadata():
             (b"x-forwarded-for", b"198.51.100.1, 10.0.0.1"),
         ],
     }
+    assert extract_client_ip(cf_scope) == "10.0.0.1"
+
+    # 1b. When explicitly opted-in (TRUST_CDN_HEADERS=True), Cloudflare CF-Connecting-IP takes precedence
+    monkeypatch.setattr(settings, "TRUST_CDN_HEADERS", True)
     assert extract_client_ip(cf_scope) == "203.0.113.195"
 
     # 2. Test X-Real-IP fallback

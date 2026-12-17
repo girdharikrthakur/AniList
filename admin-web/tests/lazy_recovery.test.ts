@@ -53,16 +53,18 @@ test('retryDynamicImport rejects with timeout and invokes stale-chunk hook when 
   assert.equal(isChunkLoadError(new Error('Syntax error inside component')), false);
 });
 
-test('App uses direct static page imports with per-tab error boundaries and zero Suspense route traps', () => {
+test('App uses retry-hardened lazy routes with Suspense fallback, TabPanelGuard, and strict chunk limits', () => {
   const appSrc = fs.readFileSync(path.join(srcRoot, 'App.tsx'), 'utf8');
   const mainSrc = fs.readFileSync(path.join(srcRoot, 'main.tsx'), 'utf8');
   const viteSrc = fs.readFileSync(path.resolve(srcRoot, '..', 'vite.config.ts'), 'utf8');
 
   assert.ok(!appSrc.includes('React.lazy('));
-  assert.ok(!appSrc.includes('lazyWithRetry('));
-  assert.ok(!appSrc.includes('<React.Suspense'));
-  assert.ok(!appSrc.includes('PageLoadingFallback'));
+  assert.ok(appSrc.includes('lazyWithRetry('));
+  assert.ok(appSrc.includes('<React.Suspense'));
+  assert.ok(appSrc.includes('TabLoadingFallback'));
   assert.ok(appSrc.includes('TabPanelGuard'));
+  assert.ok(appSrc.includes('TabVisibilityProvider'));
   assert.ok(mainSrc.includes('vite:preloadError'));
   assert.ok(viteSrc.includes('optimizeDeps'));
+  assert.ok(viteSrc.includes('chunkSizeWarningLimit: 500'));
 });

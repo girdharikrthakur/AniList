@@ -1,7 +1,9 @@
 import asyncio
-from datetime import datetime
+
+from app.core.time_utils import utc_now
 import logging
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
+from apscheduler.triggers.cron import CronTrigger
 from apscheduler.triggers.interval import IntervalTrigger
 from sqlalchemy import select
 from app.db.database import async_session_factory
@@ -20,7 +22,7 @@ scheduler = AsyncIOScheduler()
 async def sync_airing_anime():
     """Background task: sync currently airing anime with short-lived per-item sessions."""
     logger.info("Starting scheduled job: sync_airing_anime")
-    start_time = datetime.utcnow()
+    start_time = utc_now()
     synced_count = 0
 
     try:
@@ -50,7 +52,7 @@ async def sync_airing_anime():
                     status="SUCCESS",
                     items_synced=synced_count,
                     started_at=start_time,
-                    completed_at=datetime.utcnow(),
+                    completed_at=utc_now(),
                 )
             )
             await log_db.commit()
@@ -80,7 +82,7 @@ async def sync_airing_anime():
                     items_synced=synced_count,
                     error_msg=str(e),
                     started_at=start_time,
-                    completed_at=datetime.utcnow(),
+                    completed_at=utc_now(),
                 )
             )
             await log_db.commit()
@@ -97,7 +99,7 @@ async def sync_airing_anime():
 async def sync_trending_anime():
     """Background task: refresh top trending anime every hour."""
     logger.info("Starting scheduled job: sync_trending_anime")
-    start_time = datetime.utcnow()
+    start_time = utc_now()
 
     async with async_session_factory() as db:
         synced_count = 0
@@ -121,7 +123,7 @@ async def sync_trending_anime():
                 status="SUCCESS",
                 items_synced=synced_count,
                 started_at=start_time,
-                completed_at=datetime.utcnow(),
+                completed_at=utc_now(),
             )
             db.add(log_entry)
             await db.commit()
@@ -143,7 +145,7 @@ async def sync_trending_anime():
                     items_synced=synced_count,
                     error_msg=str(e),
                     started_at=start_time,
-                    completed_at=datetime.utcnow(),
+                    completed_at=utc_now(),
                 )
             )
             await db.commit()
@@ -160,12 +162,28 @@ async def sync_trending_anime():
 async def scan_content_opportunities():
     """Background task: periodically run Content Studio opportunity scan."""
     logger.info("Starting scheduled job: scan_content_opportunities")
-    start_time = datetime.utcnow()
+    start_time = utc_now()
     synced_count = 0
     try:
+        import json
+        from app.models.admin import SystemSetting
         from app.services.content_studio.opportunity_service import discover_opportunities
         async with async_session_factory() as db:
-            opps = await discover_opportunities(db=db, limit=20, force_refresh=True)
+            custom_weights = None
+            setting_row = await db.get(SystemSetting, "content_studio_settings")
+            if setting_row and setting_row.value_json:
+                try:
+                    parsed = json.loads(setting_row.value_json)
+                    if isinstance(parsed, dict) and isinstance(parsed.get("weights"), dict):
+                        custom_weights = parsed["weights"]
+                except Exception:
+                    custom_weights = None
+            opps = await discover_opportunities(
+                db=db,
+                limit=20,
+                force_refresh=True,
+                weights=custom_weights,
+            )
             synced_count = len(opps)
             await db.commit()
 
@@ -176,7 +194,7 @@ async def scan_content_opportunities():
                     status="SUCCESS",
                     items_synced=synced_count,
                     started_at=start_time,
-                    completed_at=datetime.utcnow(),
+                    completed_at=utc_now(),
                 )
             )
             await log_db.commit()
@@ -199,7 +217,7 @@ async def scan_content_opportunities():
                     items_synced=synced_count,
                     error_msg=str(e),
                     started_at=start_time,
-                    completed_at=datetime.utcnow(),
+                    completed_at=utc_now(),
                 )
             )
             await log_db.commit()
@@ -229,6 +247,78 @@ async def dispatch_notifications_job():
                 )
     except Exception as e:
         logger.error(f"dispatch_notifications_job failed: {e}", exc_info=True)
+
+
+async def sync_upcoming_and_weekly_schedule_job():
+    """Daily one-time job: refresh upcoming anime catalog and 7-day weekly airing schedule cache."""
+    try:
+        from app.services.upcoming_schedule_service import UpcomingScheduleService
+
+        async with async_session_factory() as db:
+            res = await UpcomingScheduleService.run_daily_sync(db, force=False)
+            logger.info(
+                "Daily upcoming & weekly schedule sync: status=%s skipped=%s upcoming=%d schedule=%d",
+                res.status,
+                res.skipped,
+                res.upcoming_synced,
+                res.schedule_synced,
+            )
+    except Exception as e:
+        logger.error(f"sync_upcoming_and_weekly_schedule_job failed: {e}", exc_info=True)
+
+
+async def run_periodic_integrity_audit_job():
+    """Scheduled low-RPM sweep verifying local DB/storage integrity and repairing missing fields safely."""
+    from app.config import settings
+    from app.services.sync.catalog_integrity_service import catalog_integrity_service
+    from app.services.sync.request_manager import upstream_request_manager
+
+    if getattr(settings, "APP_ENV", "").lower() == "test":
+        return
+    if catalog_integrity_service.is_running:
+        return
+
+    mode = "verify_only" if upstream_request_manager.is_source_congested("anilist") else "heal_missing"
+    try:
+        await catalog_integrity_service.start(mode=mode, max_rpm=30, limit=50)
+    except Exception as exc:
+        logger.warning("run_periodic_integrity_audit_job failed to start: %s", exc)
+
+
+async def run_daily_database_backup_job():
+    """Scheduled daily database backup + restore-verification drill."""
+    from app.config import settings
+    from app.services.backup_service import BackupService
+
+    if getattr(settings, "APP_ENV", "").lower() == "test":
+        return
+    try:
+        res = await BackupService.create_managed_backup_async(
+            upload_offsite=True,
+            verify_restore=settings.BACKUP_VERIFY_RESTORE,
+        )
+        logger.info(
+            "Daily backup complete: filename=%s engine=%s size_mb=%s verified=%s",
+            res.get("filename"),
+            res.get("engine"),
+            res.get("size_mb"),
+            res.get("restore_verified"),
+        )
+    except Exception as exc:
+        logger.error("run_daily_database_backup_job failed: %s", exc, exc_info=True)
+
+
+def reschedule_upcoming_weekly_sync_job(hour_utc: int) -> None:
+    """Update the daily one-time upcoming/weekly schedule sync hour (UTC) at runtime."""
+    safe_hour = max(0, min(23, int(hour_utc)))
+    if scheduler.running:
+        scheduler.add_job(
+            sync_upcoming_and_weekly_schedule_job,
+            trigger=CronTrigger(hour=safe_hour, minute=0, timezone="UTC"),
+            id="sync_upcoming_and_weekly_schedule",
+            replace_existing=True,
+        )
+        logger.info("Rescheduled daily upcoming/weekly schedule sync to %02d:00 UTC.", safe_hour)
 
 
 def reschedule_airing_sync_job(hours: int) -> None:
@@ -271,6 +361,25 @@ def start_scheduler():
             dispatch_notifications_job,
             trigger=IntervalTrigger(minutes=15),
             id="dispatch_notifications_job",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            sync_upcoming_and_weekly_schedule_job,
+            trigger=CronTrigger(hour=3, minute=0, timezone="UTC"),
+            id="sync_upcoming_and_weekly_schedule",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            run_periodic_integrity_audit_job,
+            trigger=IntervalTrigger(hours=12),
+            id="catalog_integrity_sweep",
+            replace_existing=True,
+        )
+        scheduler.add_job(
+            run_daily_database_backup_job,
+            trigger=CronTrigger(hour=3, minute=15, timezone="UTC"),
+            id="daily_database_backup",
+            misfire_grace_time=3600,
             replace_existing=True,
         )
         scheduler.start()

@@ -11,12 +11,8 @@ import {
   IconCheckCircle,
   IconXCircle,
   IconSliders,
-  IconPlatformYoutube,
-  IconPlatformTikTok,
-  IconPlatformInstagram,
-  IconPlatformX,
-  IconPlatformCarousel,
 } from '../MinimalistIcons';
+import { renderPlatformIcon } from './studioUtils';
 import type {
   ContentOpportunity,
   OpportunityStatus,
@@ -51,14 +47,20 @@ export const OpportunitiesTab: React.FC<OpportunitiesTabProps> = ({
   const [sortBy, setSortBy] = useState<'score' | 'momentum' | 'content_gap' | 'freshness'>('score');
 
   const filteredOpportunities = useMemo(() => {
+    const normalizeStatus = (s: string) => {
+      if (s === 'active') return 'discovered';
+      if (s === 'in_progress') return 'generating';
+      return s;
+    };
     return opportunities
       .filter((opp) => {
-        if (statusFilter !== 'all' && opp.status !== statusFilter) return false;
+        if (statusFilter !== 'all' && normalizeStatus(opp.status) !== statusFilter) return false;
         if (searchQuery.trim()) {
           const q = searchQuery.toLowerCase();
           const matchTopic = opp.topic.toLowerCase().includes(q);
           const matchAnime = opp.anime_title?.toLowerCase().includes(q);
-          if (!matchTopic && !matchAnime) return false;
+          const matchChar = opp.character_name?.toLowerCase().includes(q);
+          if (!matchTopic && !matchAnime && !matchChar) return false;
         }
         return true;
       })
@@ -66,25 +68,6 @@ export const OpportunitiesTab: React.FC<OpportunitiesTabProps> = ({
         return (b[sortBy] || 0) - (a[sortBy] || 0);
       });
   }, [opportunities, statusFilter, searchQuery, sortBy]);
-
-  const getPlatformIcon = (platform: ContentPlatform) => {
-    switch (platform) {
-      case 'youtube':
-        return <IconPlatformYoutube className="h-3.5 w-3.5 text-red-500" />;
-      case 'shorts':
-      case 'tiktok':
-        return <IconPlatformTikTok className="h-3.5 w-3.5 text-cyan-400" />;
-      case 'reels':
-        return <IconPlatformInstagram className="h-3.5 w-3.5 text-pink-500" />;
-      case 'x_thread':
-      case 'facebook':
-        return <IconPlatformX className="h-3.5 w-3.5 text-slate-400" />;
-      case 'carousel':
-        return <IconPlatformCarousel className="h-3.5 w-3.5 text-amber-500" />;
-      default:
-        return <IconLayers className="h-3.5 w-3.5 text-slate-400" />;
-    }
-  };
 
   const parsePlatforms = (platformsJson: ContentOpportunity['target_platforms_json']): ContentPlatform[] => {
     if (!platformsJson) return ['youtube', 'shorts'];
@@ -116,8 +99,8 @@ export const OpportunitiesTab: React.FC<OpportunitiesTabProps> = ({
 
         <div className="flex flex-wrap items-center gap-2">
           {/* Status Filters */}
-          <div className="flex items-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-slate-900/80 p-1">
-            {['all', 'active', 'in_progress', 'archived'].map((status) => (
+          <div className="flex flex-wrap items-center rounded-xl border border-slate-200 dark:border-white/10 bg-slate-100/80 dark:bg-slate-900/80 p-1">
+            {['all', 'discovered', 'saved', 'generating', 'completed', 'archived'].map((status) => (
               <button
                 key={status}
                 onClick={() => setStatusFilter(status)}
@@ -162,6 +145,7 @@ export const OpportunitiesTab: React.FC<OpportunitiesTabProps> = ({
       <div className="flex items-center gap-3">
         <input
           type="text"
+          aria-label="Filter opportunities by topic, anime title, or franchise"
           value={searchQuery}
           onChange={(e) => setSearchQuery(e.target.value)}
           placeholder="Filter opportunities by topic, anime title, or franchise..."
@@ -272,14 +256,22 @@ export const OpportunitiesTab: React.FC<OpportunitiesTabProps> = ({
                     <div className="flex items-center gap-1">
                       {platforms.map((p) => (
                         <span key={p} title={p} className="p-1 rounded bg-slate-100 dark:bg-slate-800">
-                          {getPlatformIcon(p)}
+                          {renderPlatformIcon(p, 'h-3.5 w-3.5')}
                         </span>
                       ))}
                     </div>
                   </div>
 
                   {/* Status toggle action */}
-                  <div className="flex items-center gap-1 border-l border-slate-200 dark:border-white/10 pl-3">
+                  <div className="flex items-center gap-2 border-l border-slate-200 dark:border-white/10 pl-3">
+                    {opp.status === 'discovered' && (
+                      <button
+                        onClick={() => onUpdateStatus(opp.id, 'saved')}
+                        className="text-[11px] font-medium text-amber-500 hover:underline transition"
+                      >
+                        Save
+                      </button>
+                    )}
                     {opp.status !== 'archived' ? (
                       <button
                         onClick={() => onUpdateStatus(opp.id, 'archived')}
@@ -289,7 +281,7 @@ export const OpportunitiesTab: React.FC<OpportunitiesTabProps> = ({
                       </button>
                     ) : (
                       <button
-                        onClick={() => onUpdateStatus(opp.id, 'active')}
+                        onClick={() => onUpdateStatus(opp.id, 'discovered')}
                         className="text-[11px] font-medium text-emerald-500 hover:underline transition"
                       >
                         Restore

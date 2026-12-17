@@ -41,7 +41,6 @@ class SourceMaterialBridgeCard extends StatelessWidget {
     return GlassContainer(
       width: double.infinity,
       padding: const EdgeInsets.all(14),
-      borderRadius: BorderRadius.circular(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -56,7 +55,10 @@ class SourceMaterialBridgeCard extends StatelessWidget {
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
                       color: colorScheme.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                        context,
+                        compact: true,
+                      ),
                     ),
                     child: Icon(
                       Symbols.auto_stories,
@@ -76,9 +78,14 @@ class SourceMaterialBridgeCard extends StatelessWidget {
                           overflow: TextOverflow.ellipsis,
                         ),
                         Text(
-                          isVerified
+                          (anime.mangaVerificationSource == 'admin_verified' ||
+                                  anime.mangaVerificationSource == 'verified')
                               ? 'Verified continuation point'
-                              : 'Source material reference',
+                              : anime.mangaVerificationSource == 'mangaupdates'
+                                  ? 'MangaUpdates synced continuation'
+                                  : isVerified
+                                      ? 'Verified continuation point'
+                                      : 'Source material reference',
                           style: TextStyle(fontSize: 11, color: colorScheme.onSurfaceVariant),
                           overflow: TextOverflow.ellipsis,
                         ),
@@ -117,7 +124,7 @@ class SourceMaterialBridgeCard extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                   decoration: BoxDecoration(
                     color: colorScheme.primary.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                     border: Border.all(color: colorScheme.primary.withValues(alpha: 0.24)),
                   ),
                   child: Row(
@@ -218,7 +225,7 @@ class SourceMaterialBridgeCard extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                   decoration: BoxDecoration(
                     color: Colors.amber.withValues(alpha: 0.08),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                     border: Border.all(color: Colors.amber.withValues(alpha: 0.3)),
                   ),
                   child: Row(
@@ -284,6 +291,14 @@ class SourceMaterialBridgeCard extends StatelessWidget {
     );
   }
 
+  static String _primaryLinkLabel(String url) {
+    final lower = url.toLowerCase();
+    if (lower.contains('anilist.co')) return 'View on AniList';
+    if (lower.contains('mangaupdates.com')) return 'View on MangaUpdates';
+    if (lower.contains('myanimelist.net')) return 'View on MAL';
+    return 'Official Reader';
+  }
+
   Widget _buildActionButtons(BuildContext context) {
     final hasOfficial = anime.mangaReadUrl != null && anime.mangaReadUrl!.isNotEmpty;
     if (!hasOfficial) {
@@ -296,6 +311,8 @@ class SourceMaterialBridgeCard extends StatelessWidget {
       );
     }
 
+    final primaryLabel = _primaryLinkLabel(anime.mangaReadUrl!);
+
     if (MediaQuery.sizeOf(context).width < 380) {
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -303,7 +320,7 @@ class SourceMaterialBridgeCard extends StatelessWidget {
           AniButton.primary(
             size: AniButtonSize.small,
             isFullWidth: true,
-            label: 'Official Reader',
+            label: primaryLabel,
             icon: Symbols.open_in_new,
             onPressed: () => _launchUrl(context, anime.mangaReadUrl!),
           ),
@@ -325,7 +342,7 @@ class SourceMaterialBridgeCard extends StatelessWidget {
           child: AniButton.primary(
             size: AniButtonSize.small,
             isFullWidth: true,
-            label: 'Official Reader',
+            label: primaryLabel,
             icon: Symbols.open_in_new,
             onPressed: () => _launchUrl(context, anime.mangaReadUrl!),
           ),

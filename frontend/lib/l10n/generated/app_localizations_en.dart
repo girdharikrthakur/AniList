@@ -117,7 +117,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get settingsCatAccount => 'Account & Security';
 
   @override
-  String get settingsCatAppearance => 'Appearance & Theme';
+  String get settingsCatAppearance => 'Personalization';
 
   @override
   String get settingsCatPlayback => 'Streaming & Playback';
@@ -1030,6 +1030,12 @@ class AppLocalizationsEn extends AppLocalizations {
   String get upcomingViewAll => 'View All Upcoming';
 
   @override
+  String get upcomingViewAllShort => 'View All';
+
+  @override
+  String get upcomingBackToHome => 'Back to Upcoming Home';
+
+  @override
   String get quickPeekCloseTooltip => 'Close quick peek';
 
   @override
@@ -1639,4 +1645,133 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get communityEditPostTitle => 'Edit Post';
+
+  @override
+  String get watchlistEditEntryTitle => 'Edit Watchlist Entry';
+
+  @override
+  String get watchlistEpisodeProgress => 'Episode Progress';
+
+  @override
+  String get watchlistMyScore => 'My Score';
+
+  @override
+  String get watchlistTotalRewatches => 'Total Rewatches';
+
+  @override
+  String get watchlistPrivateEntry => 'Private Entry';
+
+  @override
+  String get watchlistPrivateEntrySub =>
+      'Hide from public profile & activity feeds';
+
+  @override
+  String get watchlistRemove => 'Remove';
+
+  @override
+  String get watchlistSaving => 'Saving...';
+
+  @override
+  String get newEpisodesTitle => 'New Episodes Dropped';
+
+  @override
+  String get newEpisodesToday => 'Today';
+
+  @override
+  String get newEpisodesLast3Days => 'Last 3 Days';
+
+  @override
+  String get newEpisodesThisWeek => 'This Week';
+
+  @override
+  String get goblinListHeaderTag => 'GOBLIN LIST';
+
+  @override
+  String get goblinListSubtitle => 'Weekly Curated Recommendations';
+
+  @override
+  String get goblinViewGrid => 'Grid View';
+
+  @override
+  String get goblinViewList => 'List View';
+
+  @override
+  String get goblinConspiracyTitle => 'Goblin Conspiracy';
+
+  @override
+  String get goblinConspiracyBadge => 'GOBLIN CLUES DETECTIVE GAME';
+
+  @override
+  String get goblinMysteryOffline => 'Mystery Board Offline';
+
+  @override
+  String get goblinMysteryOfflineSub =>
+      'Could not load Goblin Clues right now.';
+
+  @override
+  String goblinMysteryBoardTab(int count) {
+    return 'Mystery Board ($count)';
+  }
+
+  @override
+  String goblinGossipTab(int count) {
+    return 'Goblin Gossip ($count)';
+  }
+
+  @override
+  String get profilePublicProfilesTitle => 'Public Profiles';
+
+  @override
+  String get profilePublicProfilesDisabled => 'Public Profiles Disabled';
+
+  @override
+  String get profilePublicProfilesDisabledMsg =>
+      'Public user profiles have been temporarily turned off by an administrator.';
+
+  @override
+  String get profileTabPosts => 'Posts';
+
+  @override
+  String get profileTabReplies => 'Replies';
+
+  @override
+  String get profileTabMedia => 'Media';
+
+  @override
+  String get profileTabLikes => 'Likes';
+
+  @override
+  String get profileTabAnimeLists => 'Anime & Lists';
+
+  @override
+  String get voiceActorProfileTitle => 'Voice Actor Profile';
+
+  @override
+  String get voiceActorNoRolesTitle => 'No Recorded Roles';
+
+  @override
+  String get voiceActorNoRolesMsg =>
+      'No voiced roles currently cataloged for this artist.';
+
+  @override
+  String get onboardingPersonalizeTitle => 'Personalize Your Account';
+
+  @override
+  String get onboardingPersonalizeSubtitle =>
+      'Upload a profile photo, pick your handle, and choose your region to finish setting up AniTrack.';
+
+  @override
+  String get onboardingFinishContinue => 'Finish & Continue';
+
+  @override
+  String get onboardingSavingSetup => 'Saving Setup...';
+
+  @override
+  String get anilistCompletingSignIn => 'Completing AniList Sign-In';
+
+  @override
+  String get anilistConnectionIssue => 'AniList Connection Issue';
+
+  @override
+  String get anilistReturnToSignIn => 'Return to Sign In';
 }

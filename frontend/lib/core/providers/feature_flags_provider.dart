@@ -5,6 +5,45 @@ import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 
+class SocialLinkConfig {
+  final String id;
+  final String name;
+  final String icon;
+  final String url;
+  final bool enabled;
+
+  const SocialLinkConfig({
+    required this.id,
+    required this.name,
+    required this.icon,
+    required this.url,
+    this.enabled = true,
+  });
+
+  factory SocialLinkConfig.fromJson(Map<String, dynamic> json, int index) {
+    return SocialLinkConfig(
+      id: (json['id'] as String?) ?? 'slot_${index + 1}',
+      name: (json['name'] as String?)?.trim().isNotEmpty == true
+          ? (json['name'] as String).trim()
+          : 'Link ${index + 1}',
+      icon: (json['icon'] as String?)?.trim().isNotEmpty == true
+          ? (json['icon'] as String).trim()
+          : 'globe',
+      url: (json['url'] as String?)?.trim() ?? '',
+      enabled: json['enabled'] is bool ? json['enabled'] as bool : true,
+    );
+  }
+
+  static const List<SocialLinkConfig> defaults = [
+    SocialLinkConfig(id: 'slot_1', name: 'Discord', icon: 'discord', url: 'https://discord.com'),
+    SocialLinkConfig(id: 'slot_2', name: 'X / Twitter', icon: 'x', url: 'https://x.com'),
+    SocialLinkConfig(id: 'slot_3', name: 'YouTube', icon: 'youtube', url: 'https://youtube.com'),
+    SocialLinkConfig(id: 'slot_4', name: 'Instagram', icon: 'instagram', url: 'https://instagram.com'),
+    SocialLinkConfig(id: 'slot_5', name: 'Reddit', icon: 'reddit', url: 'https://reddit.com'),
+    SocialLinkConfig(id: 'slot_6', name: 'Telegram', icon: 'telegram', url: 'https://t.me'),
+  ];
+}
+
 class FeatureFlagsState {
   final Map<String, dynamic> flags;
   final bool isLoading;
@@ -91,6 +130,34 @@ class FeatureFlagsState {
     return true;
   }
 
+  /// Resolves Anime Detail page section visibility flags (`detail_section_*_enabled`).
+  bool isDetailSectionEnabled(String sectionKey) {
+    final normalized = sectionKey.startsWith('detail_section_')
+        ? sectionKey.substring(15).replaceFirst(RegExp(r'_enabled$'), '')
+        : sectionKey.replaceFirst(RegExp(r'_enabled$'), '');
+    final candidateKeys = <String>[
+      sectionKey.startsWith('detail_section_')
+          ? sectionKey
+          : 'detail_section_${normalized}_enabled',
+      sectionKey.endsWith('_enabled') ? sectionKey : '${sectionKey}_enabled',
+      sectionKey,
+    ];
+    for (final k in candidateKeys) {
+      if (flags.containsKey(k)) {
+        final val = flags[k];
+        if (val is bool) return val;
+      }
+    }
+    return true;
+  }
+
+  /// Whether at least one section in the Anime Detail companion sidebar is active.
+  bool get hasAnyDetailSidebarSection =>
+      isDetailSectionEnabled('recommendations') ||
+      (isDetailSectionEnabled('social_links') &&
+          socialLinks.any((s) => s.enabled)) ||
+      isDetailSidebarAdEnabled;
+
   bool isFeatureEnabled(String featureKey) {
     final normalized = featureKey.startsWith('feature_')
         ? featureKey.substring(8).replaceFirst(RegExp(r'_enabled$'), '')
@@ -119,8 +186,67 @@ class FeatureFlagsState {
   bool get isLaunchAdEnabled => isEnabled('feature_launch_ad_enabled', defaultValue: false);
   bool get isFeedEnabled => isPageEnabled('feed');
   bool get isSocialEnabled => isPageEnabled('social');
+  bool get isGoblinListEnabled => isPageEnabled('goblin_list');
+  bool get isGoblinListHeroEnabled =>
+      isEnabled('goblin_list_hero_enabled', defaultValue: true);
+  bool get isGoblinListWeeklyPicksEnabled =>
+      isEnabled('goblin_list_weekly_picks_enabled', defaultValue: true);
+  bool get isGoblinListHiddenGemsEnabled =>
+      isEnabled('goblin_list_hidden_gems_enabled', defaultValue: true);
+  bool get isGoblinListArchivesEnabled =>
+      isEnabled('goblin_list_archives_enabled', defaultValue: true);
+  bool get isGoblinConspiracyEnabled => isPageEnabled('goblin_conspiracy');
+  bool get isGoblinConspiracyGameEnabled =>
+      isEnabled('goblin_conspiracy_game_enabled', defaultValue: true);
+  bool get isGoblinConspiracyDailyEnabled =>
+      isEnabled('goblin_conspiracy_daily_challenge_enabled', defaultValue: true);
+  bool get isGoblinConspiracyStoriesEnabled =>
+      isEnabled('goblin_conspiracy_stories_enabled', defaultValue: true);
+  bool get isGoblinConspiracyReactionsEnabled =>
+      isEnabled('goblin_conspiracy_reactions_enabled', defaultValue: true);
   bool get isCommunityPostsEnabled => isEnabled('community_posts_enabled', defaultValue: true) && isSocialEnabled;
   bool get isNewsPublishingEnabled => isEnabled('community_posts_enabled', defaultValue: true) && isFeedEnabled;
+
+  // Granular Community Hub v2 controls
+  bool get isCommunityHubSubnavEnabled =>
+      isEnabled('community_hub_subnav_enabled', defaultValue: true);
+  bool get isCommunityPollsEnabled =>
+      isEnabled('community_polls_enabled', defaultValue: true);
+  bool get isCommunityCommentLikesEnabled =>
+      isEnabled('community_comment_likes_enabled', defaultValue: true);
+  bool get isCommunityCommentEditingEnabled =>
+      isEnabled('community_comment_editing_enabled', defaultValue: true);
+  int get communityCommentEditWindowMinutes {
+    final raw = flags['community_comment_edit_window_minutes'];
+    if (raw is int) return raw.clamp(0, 1440);
+    if (raw is num) return raw.toInt().clamp(0, 1440);
+    return 15;
+  }
+  bool get isCommunityCommentPinningEnabled =>
+      isEnabled('community_comment_pinning_enabled', defaultValue: true);
+  bool get isCommunityUserBlockingEnabled =>
+      isEnabled('community_user_blocking_enabled', defaultValue: true);
+  bool get isCommunityReportingEnabled =>
+      isEnabled('community_reporting_enabled', defaultValue: true);
+  bool get isCommunityTierListSocialEnabled =>
+      isEnabled('community_tier_list_social_enabled', defaultValue: true);
+  bool get isCommunityTierListCreationEnabled =>
+      isEnabled('community_tier_list_creation_enabled', defaultValue: true);
+  bool get isWatchPartyWsEnabled =>
+      isEnabled('community_watch_party_ws_enabled', defaultValue: true);
+  bool get isWatchPartyEmbedsEnabled =>
+      isEnabled('community_watch_party_embeds_enabled', defaultValue: true);
+  bool get isCommunityGifChatEnabled =>
+      isEnabled('community_gif_chat_enabled', defaultValue: true);
+  bool get isCommunityVideoPostsEnabled =>
+      isEnabled('community_video_posts_enabled', defaultValue: true);
+  bool get isCommunityLinkPreviewsEnabled =>
+      isEnabled('community_link_previews_enabled', defaultValue: true);
+  bool get isCommunityPublicProfilesEnabled =>
+      isEnabled('community_public_profiles_enabled', defaultValue: true);
+  bool get isCommunityProfileBannersEnabled =>
+      isEnabled('community_profile_banners_enabled', defaultValue: true);
+  bool get isNewEpisodesRailEnabled => isSectionEnabled('new_episodes_rail');
 
   // Granular Notification Engine & Kill-Switch Getters
   bool get isNotificationsEnabled =>
@@ -153,6 +279,57 @@ class FeatureFlagsState {
     final val = flags['launch_ad_payload'];
     if (val is Map<String, dynamic>) return val;
     return null;
+  }
+
+  bool get isDetailSidebarAdEnabled =>
+      isEnabled('feature_detail_sidebar_ad_enabled', defaultValue: true);
+
+  String get detailSidebarAdDefaultSlot {
+    final raw = (flags['detail_sidebar_ad_default_slot'] as String?)?.trim().toLowerCase();
+    if (raw == 'secondary' || raw == 'builtin' || raw == 'primary') {
+      return raw!;
+    }
+    return 'primary';
+  }
+
+  Map<String, dynamic>? get detailSidebarAdPrimaryPayload {
+    final val = flags['detail_sidebar_ad_payload'];
+    if (val is Map<String, dynamic>) return val;
+    if (val is Map) return Map<String, dynamic>.from(val);
+    return null;
+  }
+
+  Map<String, dynamic>? get detailSidebarAdSecondaryPayload {
+    final val = flags['detail_sidebar_ad_secondary_payload'];
+    if (val is Map<String, dynamic>) return val;
+    if (val is Map) return Map<String, dynamic>.from(val);
+    return null;
+  }
+
+  Map<String, dynamic>? get detailSidebarAdPayload {
+    return switch (detailSidebarAdDefaultSlot) {
+      'builtin' => null,
+      'secondary' =>
+        detailSidebarAdSecondaryPayload ?? detailSidebarAdPrimaryPayload ?? launchAdPayload,
+      _ => detailSidebarAdPrimaryPayload ?? launchAdPayload,
+    };
+  }
+
+  List<SocialLinkConfig> get socialLinks {
+    final raw = flags['community_social_links'];
+    if (raw is List && raw.isNotEmpty) {
+      final parsed = <SocialLinkConfig>[];
+      for (var i = 0; i < raw.length && i < 6; i++) {
+        final item = raw[i];
+        if (item is Map) {
+          parsed.add(
+            SocialLinkConfig.fromJson(Map<String, dynamic>.from(item), i),
+          );
+        }
+      }
+      if (parsed.isNotEmpty) return parsed;
+    }
+    return SocialLinkConfig.defaults;
   }
 
   FeatureFlagsState copyWith({

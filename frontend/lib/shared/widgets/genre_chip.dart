@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class GenreChip extends StatelessWidget {
@@ -22,19 +23,20 @@ class GenreChip extends StatelessWidget {
     final unselectedBg = AppSurfaces.cardFill(context);
     final unselectedBorder = AppSurfaces.borderColor(context);
     final unselectedText = colorScheme.onSurfaceVariant;
+    final chipBorderRadius = AniSurfaceStyle.chipBorderRadiusOf(context);
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(AppRadius.chip),
+        borderRadius: chipBorderRadius,
         child: AnimatedContainer(
           duration: const Duration(milliseconds: 200),
           constraints: const BoxConstraints(minHeight: AppDimensions.chipHeight),
           padding: const EdgeInsets.symmetric(horizontal: AppSpacing.md, vertical: AppSpacing.xs),
           decoration: BoxDecoration(
             color: isSelected ? colorScheme.primary : unselectedBg,
-            borderRadius: BorderRadius.circular(AppRadius.chip),
+            borderRadius: chipBorderRadius,
             border: Border.all(
               color: isSelected ? colorScheme.primary : unselectedBorder,
               width: 1,

@@ -5,6 +5,7 @@ from sqlalchemy import delete
 
 from app.auth.jwt import create_access_token
 from app.db.database import async_session_factory
+from app.dependencies import invalidate_user_auth_cache
 from app.main import app
 from app.models.admin import AdminAuditLog, SystemSetting
 from app.models.anime import Anime
@@ -172,6 +173,55 @@ async def test_admin_parity_continuation_audio_episodes_security_and_oauth_maski
             assert "Hindi" in admin_detail["available_languages"]
             assert "Muse India" in admin_detail["watch_platforms"]
 
+            # 6b. Verify full Create <-> Edit <-> Public Detail parity across all classification/media fields
+            patch_res = await client.patch(
+                f"/api/v1/admin/anime/{anime_id}",
+                headers=admin_headers,
+                json={
+                    "title_native": "アドミン検証",
+                    "description": "Updated full parity synopsis.",
+                    "format": "TV_SHORT",
+                    "duration": 15,
+                    "season": "SPRING",
+                    "season_year": 2026,
+                    "age_rating": "R-17+",
+                    "age_rating_guide": "Violence",
+                    "country_of_origin": "JP",
+                    "original_source": "LIGHT_NOVEL",
+                    "broadcast_day": "Sundays",
+                    "broadcast_time": "22:30",
+                    "trailer_url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                    "trailer_site": "youtube",
+                    "trailer_thumbnail": "https://cdn.example.com/thumb.jpg",
+                    "synonyms": ["Parity Alt", "PARITY-S1"],
+                    "themes": {"openings": ["OP 1"], "endings": ["ED 1"]},
+                    "imdb_votes": "12,500",
+                    "popularity": 8800,
+                    "trending": 320,
+                },
+            )
+            assert patch_res.status_code == 200, patch_res.text
+            pub_res = await client.get(f"/api/v1/anime/{anime_id}")
+            assert pub_res.status_code == 200, pub_res.text
+            pub = pub_res.json()
+            assert pub["title_native"] == "アドミン検証"
+            assert pub["description"] == "Updated full parity synopsis."
+            assert pub["format"] == "TV_SHORT"
+            assert pub["duration"] == 15
+            assert pub["age_rating"] == "R-17+"
+            assert pub["age_rating_guide"] == "Violence"
+            assert pub["country_of_origin"] == "JP"
+            assert pub["original_source"] == "LIGHT_NOVEL"
+            assert pub["broadcast_day"] == "Sundays"
+            assert pub["broadcast_time"] == "22:30"
+            assert pub["trailer_site"] == "youtube"
+            assert pub["trailer_thumbnail"] == "https://cdn.example.com/thumb.jpg"
+            assert pub["synonyms"] == ["Parity Alt", "PARITY-S1"]
+            assert pub["themes"] == {"openings": ["OP 1"], "endings": ["ED 1"]}
+            assert pub["imdb_votes"] == "12,500"
+            assert pub["popularity"] == 8800
+            assert pub["trending"] == 320
+
             # 7. OAuth Secret Masking & Preservation across repeated saves
             cfg_res = await client.get("/api/v1/admin/auth-security/config", headers=admin_headers)
             assert cfg_res.status_code == 200
@@ -223,6 +273,8 @@ async def test_admin_parity_continuation_audio_episodes_security_and_oauth_maski
                 await db.execute(delete(Episode).where(Episode.anime_id.in_(created_anime_ids)))
                 await db.execute(delete(Anime).where(Anime.id.in_(created_anime_ids)))
             if created_user_ids:
+                for uid_cleanup in created_user_ids:
+                    await invalidate_user_auth_cache(uid_cleanup)
                 await db.execute(delete(AdminAuditLog).where(AdminAuditLog.actor_id.in_(created_user_ids)))
                 await db.execute(delete(User).where(User.id.in_(created_user_ids)))
             await db.commit()

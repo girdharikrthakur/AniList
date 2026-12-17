@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -21,11 +23,11 @@ bool _isAchromaticColor(Color color) {
 }
 
 void main() {
-  group('Curated 6 Theme Presets (3 Dark + 3 Light)', () {
-    test('provides 3 distinct dark presets including achromatic black/gray and 3 distinct light presets', () {
-      expect(AppColors.themePresets.length, 6);
-      expect(AppColors.darkThemePresets.length, 3);
-      expect(AppColors.lightThemePresets.length, 3);
+  group('Curated 12 Theme Presets (6 Dark + 6 Light)', () {
+    test('provides 6 distinct dark presets including achromatic black/gray and 6 distinct light presets', () {
+      expect(AppColors.themePresets.length, 12);
+      expect(AppColors.darkThemePresets.length, 6);
+      expect(AppColors.lightThemePresets.length, 6);
 
       final mono = AppColors.resolvePresetById('mono_black');
       expect(mono.isMonochrome, isTrue);
@@ -36,7 +38,7 @@ void main() {
       expect(_isAchromaticColor(mono.surfaceColor), isTrue);
 
       final primaryColors = AppColors.themePresets.map((p) => p.primary).toSet();
-      expect(primaryColors.length, 6);
+      expect(primaryColors.length, 12);
     });
 
     test('Monochrome Noir darkTheme produces strictly achromatic ColorScheme with zero color tint', () {
@@ -242,11 +244,13 @@ void main() {
         if (v.theme.brightness == Brightness.dark) {
           expect(onSurfaceLum, greaterThan(0.70), reason: '${v.label} dark onSurface luminance');
           expect(surfaceLum, lessThan(0.05), reason: '${v.label} dark surface luminance');
+          expect(cardLum, greaterThan(surfaceLum), reason: '${v.label} dark card foreground lighter than canvas');
           expect(cardLum, lessThan(0.08), reason: '${v.label} dark card luminance');
         } else {
           expect(onSurfaceLum, lessThan(0.05), reason: '${v.label} light onSurface luminance');
           expect(surfaceLum, greaterThan(0.85), reason: '${v.label} light surface luminance');
-          expect(cardLum, greaterThan(0.90), reason: '${v.label} light card luminance');
+          expect(cardLum, lessThan(surfaceLum), reason: '${v.label} light card foreground darker than canvas');
+          expect(cardLum, greaterThan(0.70), reason: '${v.label} light card luminance');
         }
 
         late BoxDecoration cardDec;
@@ -282,8 +286,8 @@ void main() {
         }
         final cardColors = (cardDec.gradient as LinearGradient).colors;
         final panelColors = (panelDec.gradient as LinearGradient).colors;
-        expect(cardColors.first.a, inInclusiveRange(0.45, 0.72), reason: '${v.label} card default glass transparency');
-        expect(panelColors.first.a, lessThanOrEqualTo(0.35), reason: '${v.label} nested panel stays lightweight');
+        expect(cardColors.first.a, greaterThanOrEqualTo(0.95), reason: '${v.label} card uses solid non-glass surface');
+        expect(panelColors.first.a, lessThanOrEqualTo(0.50), reason: '${v.label} nested panel stays lightweight');
         expect(
           cardColors.first.computeLuminance(),
           lessThanOrEqualTo(cardColors.last.computeLuminance() + 0.005),
@@ -294,68 +298,71 @@ void main() {
     });
 
     testWidgets(
-        'Glassmorphism defaults to ON, toggles BackdropFilter cleanly, and persists in AppearanceSettingsSection',
+        'Glassmorphism defaults to OFF and BackdropFilter is disabled in AppearanceSettingsSection',
         (tester) async {
       tester.view.physicalSize = const Size(390, 900);
       tester.view.devicePixelRatio = 1.0;
       addTearDown(tester.view.resetPhysicalSize);
       addTearDown(tester.view.resetDevicePixelRatio);
 
-      bool? observedGlass;
-      await tester.pumpWidget(
-        ProviderScope(
-          child: Consumer(
-            builder: (context, ref, _) {
-              final preset = ref.watch(themePresetProvider);
-              final mode = ref.watch(themeModeProvider);
-              final isOled = ref.watch(oledModeProvider);
-              final isGlass = ref.watch(glassmorphismProvider);
-              observedGlass = isGlass;
+      debugDefaultTargetPlatformOverride = TargetPlatform.windows;
+      try {
+        bool? observedGlass;
+        await tester.pumpWidget(
+          ProviderScope(
+            child: Consumer(
+              builder: (context, ref, _) {
+                final preset = ref.watch(themePresetProvider);
+                final mode = ref.watch(themeModeProvider);
+                final isOled = ref.watch(oledModeProvider);
+                final isGlass = ref.watch(glassmorphismProvider);
+                observedGlass = isGlass;
 
-              return MaterialApp(
-                themeMode: mode,
-                theme: AppTheme.lightTheme(
-                  preset: preset,
-                  glassmorphismEnabled: isGlass,
-                ),
-                darkTheme: AppTheme.darkTheme(
-                  preset: preset,
-                  isOled: isOled,
-                  glassmorphismEnabled: isGlass,
-                ),
-                localizationsDelegates: AppLocalizations.localizationsDelegates,
-                supportedLocales: AppLocalizations.supportedLocales,
-                home: const AmbientGlassSurface(
-                  child: Scaffold(
-                    body: SingleChildScrollView(
-                      child: AppearanceSettingsSection(),
+                return MaterialApp(
+                  themeMode: mode,
+                  theme: AppTheme.lightTheme(
+                    preset: preset,
+                    glassmorphismEnabled: isGlass,
+                  ),
+                  darkTheme: AppTheme.darkTheme(
+                    preset: preset,
+                    isOled: isOled,
+                    glassmorphismEnabled: isGlass,
+                  ),
+                  localizationsDelegates: AppLocalizations.localizationsDelegates,
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  home: const AmbientGlassSurface(
+                    child: Scaffold(
+                      body: Column(
+                        children: [
+                          GlassContainer(
+                            key: Key('static_glass_blur_probe'),
+                            child: Text('Glass Preview'),
+                          ),
+                          Expanded(
+                            child: SingleChildScrollView(
+                              child: AppearanceSettingsSection(),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
                   ),
-                ),
-              );
-            },
+                );
+              },
+            ),
           ),
-        ),
-      );
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 600));
+        );
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 600));
 
-      // Default ON
-      expect(observedGlass, isTrue);
-      expect(find.byType(BackdropFilter), findsWidgets);
-
-      final switchFinder = find.byKey(const Key('appearance_glassmorphism_switch'));
-      expect(switchFinder, findsOneWidget);
-      await tester.ensureVisible(switchFinder);
-      await tester.pump(const Duration(milliseconds: 200));
-      await tester.tap(switchFinder);
-      await tester.pump();
-      await tester.pump(const Duration(milliseconds: 600));
-
-      // Toggled OFF: all BackdropFilters removed
-      expect(observedGlass, isFalse);
-      expect(find.byType(BackdropFilter), findsNothing);
-      expect(tester.takeException(), isNull);
+        expect(observedGlass, isFalse);
+        expect(find.byType(BackdropFilter), findsNothing);
+        expect(find.byKey(const Key('appearance_glassmorphism_switch')), findsNothing);
+        expect(tester.takeException(), isNull);
+      } finally {
+        debugDefaultTargetPlatformOverride = null;
+      }
     });
   });
 }

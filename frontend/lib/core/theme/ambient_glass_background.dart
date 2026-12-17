@@ -6,8 +6,10 @@ import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:anitrack/core/services/media_cache_manager.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 
 /// Holds a harmonic two-color ambient accent pair derived from screen or artwork colors.
 @immutable
@@ -98,9 +100,12 @@ class AmbientImagePaletteCache {
   ) async {
     final completer = Completer<ui.Image?>();
     final provider = ResizeImage(
-      CachedNetworkImageProvider(url),
-      width: 32,
-      height: 32,
+      CachedNetworkImageProvider(
+        url,
+        cacheManager: AniMediaCacheManager.instance.cacheManager,
+      ),
+      width: 16,
+      height: 16,
       allowUpscaling: false,
     );
     final stream = provider.resolve(ImageConfiguration.empty);
@@ -166,25 +171,50 @@ class AmbientImagePaletteCache {
       final a = rgba[i + 3];
       if (a < 96) continue;
 
-      final r = rgba[i].toDouble();
-      final g = rgba[i + 1].toDouble();
-      final b = rgba[i + 2].toDouble();
-      final hsl = HSLColor.fromColor(Color.fromARGB(255, rgba[i], rgba[i + 1], rgba[i + 2]));
+      final rInt = rgba[i];
+      final gInt = rgba[i + 1];
+      final bInt = rgba[i + 2];
+      final rn = rInt / 255.0;
+      final gn = gInt / 255.0;
+      final bn = bInt / 255.0;
+      final maxC = rn > gn ? (rn > bn ? rn : bn) : (gn > bn ? gn : bn);
+      final minC = rn < gn ? (rn < bn ? rn : bn) : (gn < bn ? gn : bn);
+      final lightness = (maxC + minC) * 0.5;
 
       // Ignore near-black letterbox edges and washed-out pure white glare
-      if (hsl.lightness < 0.10 || hsl.lightness > 0.92) continue;
+      if (lightness < 0.10 || lightness > 0.92) continue;
 
-      final midLightnessScore = 1.0 - (hsl.lightness - 0.52).abs() * 1.4;
+      final delta = maxC - minC;
+      final saturation = delta <= 0.00001
+          ? 0.0
+          : (lightness > 0.5
+              ? delta / (2.0 - maxC - minC)
+              : delta / (maxC + minC));
+      final r = rInt.toDouble();
+      final g = gInt.toDouble();
+      final b = bInt.toDouble();
+
+      final midLightnessScore = 1.0 - (lightness - 0.52).abs() * 1.4;
       final chromaticWeight =
-          (0.15 + hsl.saturation * 2.4) * midLightnessScore.clamp(0.15, 1.0);
+          (0.15 + saturation * 2.4) * midLightnessScore.clamp(0.15, 1.0);
 
       fallbackWeight += 1.0;
       fallbackR += r;
       fallbackG += g;
       fallbackB += b;
 
-      if (hsl.saturation >= 0.16) {
-        final bucket = (hsl.hue / 30.0).floor().clamp(0, 11);
+      if (saturation >= 0.16 && delta > 0.00001) {
+        double hue;
+        if (maxC == rn) {
+          hue = ((gn - bn) / delta) % 6.0;
+        } else if (maxC == gn) {
+          hue = ((bn - rn) / delta) + 2.0;
+        } else {
+          hue = ((rn - gn) / delta) + 4.0;
+        }
+        hue *= 60.0;
+        if (hue < 0) hue += 360.0;
+        final bucket = (hue / 30.0).floor().clamp(0, 11);
         hueWeight[bucket] += chromaticWeight;
         hueR[bucket] += r * chromaticWeight;
         hueG[bucket] += g * chromaticWeight;
@@ -309,6 +339,7 @@ class _AmbientGlassBackgroundState extends State<AmbientGlassBackground> {
   }
 
   void _syncImagePalette() {
+    if (PlatformGuard.isMobileTouch || kIsWeb) return;
     final url = widget.accentImageUrl?.trim();
     final brightness = Theme.of(context).brightness;
     if (url == _lastUrl && brightness == _lastBrightness) return;
@@ -392,70 +423,141 @@ class _AmbientGlassBackgroundState extends State<AmbientGlassBackground> {
       sheenAlpha = 0.28;
     }
 
-    const transitionDuration = Duration(milliseconds: 520);
-
-    return RepaintBoundary(
-      child: Stack(
+    if (PlatformGuard.isMobileTouch || kIsWeb) {
+      return Stack(
         fit: StackFit.expand,
         children: [
-          ColoredBox(color: resolvedBase),
-          IgnorePointer(
-            child: AnimatedContainer(
-              duration: transitionDuration,
-              curve: Curves.easeOutCubic,
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(-0.78, -0.82),
-                  radius: 1.18,
-                  colors: [
-                    primaryOrb.withValues(alpha: primaryAlpha),
-                    primaryOrb.withValues(alpha: primaryAlpha * 0.28),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.48, 1.0],
+          RepaintBoundary(
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                ColoredBox(color: resolvedBase),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(-0.75, -0.82),
+                      radius: 1.24,
+                      colors: [
+                        primaryOrb.withValues(alpha: primaryAlpha),
+                        primaryOrb.withValues(alpha: primaryAlpha * 0.28),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.48, 1.0],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
-          IgnorePointer(
-            child: AnimatedContainer(
-              duration: transitionDuration,
-              curve: Curves.easeOutCubic,
-              decoration: BoxDecoration(
-                gradient: RadialGradient(
-                  center: const Alignment(0.84, 0.78),
-                  radius: 1.12,
-                  colors: [
-                    secondaryOrb.withValues(alpha: secondaryAlpha),
-                    secondaryOrb.withValues(alpha: secondaryAlpha * 0.25),
-                    Colors.transparent,
-                  ],
-                  stops: const [0.0, 0.46, 1.0],
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(0.84, 0.86),
+                      radius: 1.18,
+                      colors: [
+                        secondaryOrb.withValues(alpha: secondaryAlpha),
+                        secondaryOrb.withValues(alpha: secondaryAlpha * 0.24),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.45, 1.0],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ),
-          IgnorePointer(
-            child: AnimatedContainer(
-              duration: transitionDuration,
-              curve: Curves.easeOutCubic,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [
-                    Colors.white.withValues(alpha: sheenAlpha),
-                    Colors.transparent,
-                    cs.primary.withValues(alpha: isOled ? 0.014 : 0.025),
-                  ],
-                  stops: const [0.0, 0.52, 1.0],
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Colors.white.withValues(alpha: sheenAlpha),
+                        Colors.transparent,
+                        (isDark ? Colors.black : cs.surfaceContainerLowest)
+                            .withValues(alpha: isDark ? 0.14 : 0.08),
+                      ],
+                      stops: const [0.0, 0.45, 1.0],
+                    ),
+                  ),
                 ),
-              ),
+              ],
             ),
           ),
           widget.child,
         ],
-      ),
+      );
+    }
+
+    const transitionDuration = Duration(milliseconds: 520);
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        RepaintBoundary(
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              ColoredBox(color: resolvedBase),
+              IgnorePointer(
+                child: AnimatedContainer(
+                  duration: AniSurfaceStyle.isReducedMotion(context)
+                      ? Duration.zero
+                      : transitionDuration,
+                  curve: Curves.easeOutCubic,
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(-0.78, -0.82),
+                      radius: 1.18,
+                      colors: [
+                        primaryOrb.withValues(alpha: primaryAlpha),
+                        primaryOrb.withValues(alpha: primaryAlpha * 0.28),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.48, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+              IgnorePointer(
+                child: AnimatedContainer(
+                  duration: AniSurfaceStyle.isReducedMotion(context)
+                      ? Duration.zero
+                      : transitionDuration,
+                  curve: Curves.easeOutCubic,
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: const Alignment(0.84, 0.78),
+                      radius: 1.12,
+                      colors: [
+                        secondaryOrb.withValues(alpha: secondaryAlpha),
+                        secondaryOrb.withValues(alpha: secondaryAlpha * 0.25),
+                        Colors.transparent,
+                      ],
+                      stops: const [0.0, 0.46, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+              IgnorePointer(
+                child: AnimatedContainer(
+                  duration: AniSurfaceStyle.isReducedMotion(context)
+                      ? Duration.zero
+                      : transitionDuration,
+                  curve: Curves.easeOutCubic,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: [
+                        Colors.white.withValues(alpha: sheenAlpha),
+                        Colors.transparent,
+                        cs.primary.withValues(alpha: isOled ? 0.014 : 0.025),
+                      ],
+                      stops: const [0.0, 0.52, 1.0],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        widget.child,
+      ],
     );
   }
 }

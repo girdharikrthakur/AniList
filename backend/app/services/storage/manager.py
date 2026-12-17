@@ -1,5 +1,5 @@
 import asyncio
-from datetime import datetime
+import hashlib
 import ipaddress
 import json
 import logging
@@ -13,13 +13,107 @@ from sqlalchemy import select, or_, and_, update, func
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.auth.crypto import decrypt_setting_secret
+from app.core.time_utils import utc_now
 from app.models.admin import SystemSetting
 from app.models.anime import Anime
 from app.services.storage.base import BaseStorageProvider
 from app.services.storage.local_provider import LocalStorageProvider
 from app.services.storage.s3_provider import S3StorageProvider
+from app.services.sync.http_pool import build_ssl_context
 
 logger = logging.getLogger(__name__)
+
+MAX_IMAGE_DOWNLOAD_BYTES = 15 * 1024 * 1024  # 15 MB safety cap
+
+_EXT_FROM_MIME: Dict[str, str] = {
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/gif": "gif",
+    "image/webp": "webp",
+    "image/avif": "avif",
+}
+
+
+def build_versioned_object_key(
+    prefix: str,
+    identifier: Any,
+    source_url: str,
+    ext: str = "jpg",
+) -> str:
+    """Build a deterministic URL-hash object key so changed upstream artwork busts caches."""
+    url_hash = hashlib.md5(source_url.encode("utf-8")).hexdigest()[:8]
+    clean_ext = ext.lstrip(".") or "jpg"
+    return f"{prefix.strip('/')}/{identifier}_{url_hash}.{clean_ext}"
+
+
+def extract_cached_object_key(
+    url: Optional[str],
+    public_base_url: Optional[str] = None,
+) -> Optional[str]:
+    """Extract the storage object key from a cached local/CDN URL, or None for external URLs."""
+    if not url or not is_already_cached(url, public_base_url=public_base_url):
+        return None
+    raw = url.strip()
+    if public_base_url:
+        base = public_base_url.strip().rstrip("/")
+        if base and raw.lower().startswith(base.lower() + "/"):
+            return raw[len(base) + 1:].lstrip("/")
+    marker = "/media/cached/"
+    lower = raw.lower()
+    if marker in lower:
+        idx = lower.index(marker)
+        return raw[idx + len(marker):].lstrip("/")
+    if lower.startswith("media/cached/"):
+        return raw[len("media/cached/"):].lstrip("/")
+    parsed = urlparse(raw)
+    if parsed.netloc and (".r2.dev" in parsed.netloc.lower() or ".r2.cloudflarestorage.com" in parsed.netloc.lower()):
+        path = parsed.path.lstrip("/")
+        if ".r2.cloudflarestorage.com" in parsed.netloc.lower() and "/" in path:
+            # Strip bucket prefix from path-style endpoint URLs
+            path = path.split("/", 1)[1]
+        return path or None
+    return None
+
+
+def delete_cached_asset(
+    url: Optional[str],
+    provider: Optional[BaseStorageProvider],
+    public_base_url: Optional[str] = None,
+) -> bool:
+    """Remove a cached storage object for [url] if hosted in configured storage."""
+    if not provider or not url:
+        return False
+    object_key = extract_cached_object_key(url, public_base_url=public_base_url)
+    if not object_key:
+        return False
+    try:
+        return bool(provider.delete_object(object_key))
+    except Exception as exc:
+        logger.warning("Failed deleting orphaned cached asset %s: %s", object_key, exc)
+        return False
+
+
+def _detect_raster_image_content_type(payload: bytes, header_ct: str = "") -> Optional[str]:
+    """Validate raster image magic bytes so HTML error pages or SVG scripts are never stored."""
+    if len(payload) < 100 or len(payload) > MAX_IMAGE_DOWNLOAD_BYTES:
+        return None
+    if payload[:3] == b"\xff\xd8\xff":
+        return "image/jpeg"
+    if payload[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if payload[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if len(payload) >= 12 and payload[:4] == b"RIFF" and payload[8:12] == b"WEBP":
+        return "image/webp"
+    if len(payload) >= 12 and payload[4:8] == b"ftyp" and payload[8:12] in (
+        b"avif",
+        b"avis",
+        b"heic",
+        b"heix",
+        b"mif1",
+    ):
+        return "image/avif"
+    return None
 
 DEFAULT_STORAGE_CONFIG: Dict[str, Any] = {
     "provider": "r2",
@@ -104,33 +198,11 @@ def is_already_cached(url: Optional[str], public_base_url: Optional[str] = None)
 def is_safe_external_url(url: str) -> bool:
     """
     Validate that an external URL uses http/https, has a valid public host,
-    and does not resolve to private subnets, loopbacks, link-local (cloud metadata),
-    or reserved addresses (SSRF defense).
+    and resolves strictly to globally routable IPs (SSRF defense incl. CGNAT).
     """
-    try:
-        parsed = urlparse(url)
-        if parsed.scheme not in ("http", "https"):
-            return False
-        hostname = parsed.hostname
-        if not hostname or hostname in ("localhost", "0.0.0.0", "127.0.0.1", "::1"):
-            return False
+    from app.core.network import is_safe_external_url as _canonical_is_safe_external_url
 
-        # Attempt to resolve IP addresses and verify public routability
-        addr_infos = socket.getaddrinfo(hostname, None)
-        for _, _, _, _, sockaddr in addr_infos:
-            ip_str = sockaddr[0]
-            ip_obj = ipaddress.ip_address(ip_str)
-            if (
-                ip_obj.is_private
-                or ip_obj.is_loopback
-                or ip_obj.is_link_local
-                or ip_obj.is_reserved
-                or ip_obj.is_multicast
-            ):
-                return False
-        return True
-    except Exception:
-        return False
+    return _canonical_is_safe_external_url(url)
 
 
 _DEAD_IMAGE_URL_TTL_SECONDS = 21600.0
@@ -173,6 +245,7 @@ async def cache_image_asset(
     provider: BaseStorageProvider,
     http_client: Optional[httpx.AsyncClient] = None,
     delay_ms: int = 0,
+    priority: Optional[int] = None,
 ) -> Optional[str]:
     """
     Safely cache an image to storage.
@@ -202,74 +275,121 @@ async def cache_image_asset(
         logger.debug("Head object check for %s returned error (will attempt fetch): %s", clean_key, e)
 
     # 2. Fetch from source only when missing (follow redirects manually with SSRF validation per hop)
-    owns_client = False
     if http_client is None:
-        http_client = httpx.AsyncClient(timeout=15.0, follow_redirects=False)
-        owns_client = True
+        from app.services.sync.http_pool import http_pool
+
+        http_client = http_pool.get_client("media_cdn", timeout=15.0, follow_redirects=False)
 
     try:
         if delay_ms > 0:
             jittered_delay = (delay_ms / 1000.0) * random.uniform(0.85, 1.15)
             await asyncio.sleep(jittered_delay)
 
-        async def _safe_get(target_url: str) -> httpx.Response:
+        async def _fetch_hop(current_url: str) -> Tuple[int, httpx.Headers, bytes]:
+            # When using a real httpx.AsyncClient, stream with an early byte cutoff to avoid OOM
+            if type(http_client) is httpx.AsyncClient:
+                async with http_client.stream("GET", current_url, follow_redirects=False) as stream_resp:
+                    cl_header = stream_resp.headers.get("content-length")
+                    if cl_header:
+                        try:
+                            if int(cl_header) > MAX_IMAGE_DOWNLOAD_BYTES:
+                                raise ValueError(f"Image exceeds max size cap ({cl_header} bytes)")
+                        except ValueError as ve:
+                            if "exceeds max size cap" in str(ve):
+                                raise
+                    chunks: List[bytes] = []
+                    total = 0
+                    async for chunk in stream_resp.aiter_bytes():
+                        total += len(chunk)
+                        if total > MAX_IMAGE_DOWNLOAD_BYTES:
+                            raise ValueError(f"Image stream exceeded {MAX_IMAGE_DOWNLOAD_BYTES} bytes cap")
+                        chunks.append(chunk)
+                    return stream_resp.status_code, stream_resp.headers, b"".join(chunks)
+
+            r = await http_client.get(current_url, follow_redirects=False)
+            cl_header = r.headers.get("content-length") if getattr(r, "headers", None) else None
+            if cl_header:
+                try:
+                    if int(cl_header) > MAX_IMAGE_DOWNLOAD_BYTES:
+                        raise ValueError(f"Image exceeds max size cap ({cl_header} bytes)")
+                except ValueError as ve:
+                    if "exceeds max size cap" in str(ve):
+                        raise
+            body = r.content or b""
+            if len(body) > MAX_IMAGE_DOWNLOAD_BYTES:
+                raise ValueError(f"Image response exceeded {MAX_IMAGE_DOWNLOAD_BYTES} bytes cap")
+            return r.status_code, r.headers, body
+
+        async def _safe_get(target_url: str) -> Tuple[int, Any, bytes]:
             current_url = target_url
             for _ in range(4):
-                r = await http_client.get(current_url)
-                if r.status_code in (301, 302, 303, 307, 308):
-                    loc = r.headers.get("location")
+                status_code, headers, body = await _fetch_hop(current_url)
+                if status_code in (301, 302, 303, 307, 308):
+                    loc = headers.get("location")
                     if not loc:
-                        return r
+                        return status_code, headers, body
                     next_url = str(httpx.URL(current_url).join(loc))
                     if not is_safe_external_url(next_url):
                         raise ValueError(f"Blocked unsafe redirect target: {next_url}")
                     current_url = next_url
                     continue
-                return r
+                return status_code, headers, body
             raise ValueError("Too many redirects while caching image")
 
-        resp = await _safe_get(source_url)
+        async def _dispatch_get() -> Tuple[int, Any, bytes]:
+            if priority is not None:
+                from app.services.sync.request_manager import upstream_request_manager
+
+                return await upstream_request_manager.execute(
+                    "media_cdn",
+                    _safe_get,
+                    source_url,
+                    priority=int(priority),
+                    action_name="cache_image_asset",
+                )
+            return await _safe_get(source_url)
+
+        status_code, headers, body = await _dispatch_get()
         # Automatic backoff recovery on HTTP 429 Too Many Requests or HTTP 503
-        if resp.status_code in (429, 503):
+        if status_code in (429, 503):
             retry_after = 3.0
             try:
-                if "retry-after" in resp.headers:
-                    retry_after = max(1.0, min(10.0, float(resp.headers["retry-after"])))
+                if "retry-after" in headers:
+                    retry_after = max(1.0, min(10.0, float(headers["retry-after"])))
             except Exception:
                 pass
-            logger.warning("Upstream rate limit (HTTP %d) on %s. Backing off for %.1fs...", resp.status_code, source_url, retry_after)
+            logger.warning("Upstream rate limit (HTTP %d) on %s. Backing off for %.1fs...", status_code, source_url, retry_after)
             await asyncio.sleep(retry_after)
-            resp = await _safe_get(source_url)
+            status_code, headers, body = await _dispatch_get()
 
-        if resp.status_code in (404, 410):
+        if status_code in (404, 410):
             _mark_dead_image_url(source_url)
             logger.info(
                 "Skipping missing upstream image %s (status %d); suppressed for 6h",
                 source_url,
-                resp.status_code,
+                status_code,
             )
             return None
 
-        if resp.status_code != 200 or len(resp.content) < 100:
-            logger.warning("Failed to download image from source %s (status %d)", source_url, resp.status_code)
+        if status_code != 200 or len(body) < 100:
+            logger.warning("Failed to download image from source %s (status %d)", source_url, status_code)
             return None
 
-        content_type = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-        if not content_type.startswith("image/"):
-            content_type = "image/jpeg"
+        raw_ct = (headers.get("content-type", "") if headers else "").split(";")[0].strip()
+        detected_ct = _detect_raster_image_content_type(body, raw_ct)
+        if not detected_ct:
+            logger.warning("Rejected invalid/non-image payload from %s (declared content-type=%s, bytes=%d)", source_url, raw_ct, len(body))
+            return None
 
         return provider.upload_bytes(
             clean_key,
-            resp.content,
-            content_type=content_type,
-            cache_control="public, max-age=31536000, immutable",
+            body,
+            content_type=detected_ct,
+            cache_control="public, max-age=86400",
         )
     except Exception as e:
         logger.error("Error downloading/uploading image %s -> %s: %s", source_url, clean_key, e)
         return None
-    finally:
-        if owns_client:
-            await http_client.aclose()
 
 
 async def batch_cache_anime_images(
@@ -326,7 +446,9 @@ async def batch_cache_anime_images(
     failed_count = 0
     cached_ids = []
 
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as http_client:
+    async with httpx.AsyncClient(
+        timeout=15.0, follow_redirects=False, verify=build_ssl_context()
+    ) as http_client:
         for anime in rows:
             changed = False
 
@@ -335,7 +457,7 @@ async def batch_cache_anime_images(
                 if not force_refresh and is_already_cached(anime.cover_image_large, public_base):
                     skipped_count += 1
                 else:
-                    cover_key = f"covers/{anime.id}_large.jpg"
+                    cover_key = build_versioned_object_key("covers", f"{anime.id}_large", anime.cover_image_large)
                     new_url = await cache_image_asset(anime.cover_image_large, cover_key, provider, http_client)
                     if new_url and new_url != anime.cover_image_large:
                         anime.cover_image_large = new_url
@@ -349,7 +471,7 @@ async def batch_cache_anime_images(
                 if not force_refresh and is_already_cached(anime.cover_image_medium, public_base):
                     skipped_count += 1
                 else:
-                    cover_med_key = f"covers/{anime.id}_medium.jpg"
+                    cover_med_key = build_versioned_object_key("covers", f"{anime.id}_medium", anime.cover_image_medium)
                     new_med_url = await cache_image_asset(anime.cover_image_medium, cover_med_key, provider, http_client)
                     if new_med_url and new_med_url != anime.cover_image_medium:
                         anime.cover_image_medium = new_med_url
@@ -360,7 +482,7 @@ async def batch_cache_anime_images(
                 if not force_refresh and is_already_cached(anime.banner_image, public_base):
                     skipped_count += 1
                 else:
-                    banner_key = f"banners/{anime.id}.jpg"
+                    banner_key = build_versioned_object_key("banners", anime.id, anime.banner_image)
                     new_banner_url = await cache_image_asset(anime.banner_image, banner_key, provider, http_client)
                     if new_banner_url and new_banner_url != anime.banner_image:
                         anime.banner_image = new_banner_url
@@ -372,6 +494,7 @@ async def batch_cache_anime_images(
                 cached_ids.append(anime.id)
 
     if cached_count > 0:
+        db.info["_skip_sync_domains"] = {"catalog"}
         await db.commit()
         for a_id in cached_ids:
             try:
@@ -430,7 +553,9 @@ async def batch_cache_anime_stills(
     failed_count = 0
     updates: List[Tuple[int, str]] = []
 
-    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as http_client:
+    async with httpx.AsyncClient(
+        timeout=15.0, follow_redirects=False, verify=build_ssl_context()
+    ) as http_client:
         for s_id, a_id, url in uncached:
             if is_already_cached(url, public_base):
                 skipped_count += 1
@@ -449,6 +574,7 @@ async def batch_cache_anime_stills(
             row = await db.get(AnimeImage, s_id)
             if row:
                 row.image_url = new_u
+        db.info["_skip_sync_domains"] = {"catalog"}
         await db.commit()
 
     return {
@@ -474,11 +600,11 @@ async def auto_cache_anime_everything(anime_id: int) -> None:
     are NEVER hit again.
     Uses short, isolated read and write transactions to prevent database lock contention.
     """
-    import hashlib
     from sqlalchemy.orm import selectinload
     from app.db.database import async_session_factory
     from app.models.character import Character, VoiceActor
     from app.models.anime import AnimeImage
+    from app.models.episode import Episode
 
     try:
         # Step 1: Fast isolated read transaction
@@ -496,6 +622,7 @@ async def auto_cache_anime_everything(anime_id: int) -> None:
                 .options(
                     selectinload(Anime.characters).selectinload(Character.voice_actors),
                     selectinload(Anime.images),
+                    selectinload(Anime.episodes_list),
                 )
             )
             res = await db.execute(stmt)
@@ -518,18 +645,24 @@ async def auto_cache_anime_everything(anime_id: int) -> None:
                         vas_to_check.append((va.id, va.image_url))
 
             stills_to_check = [(img.id, img.image_url) for img in (anime.images or []) if img.image_url]
+            episodes_to_check = [(ep.id, ep.thumbnail_url) for ep in (anime.episodes_list or []) if ep.thumbnail_url]
 
         # Step 2: HTTP downloads & uploads with NO open database transaction
         anime_updates: Dict[str, Any] = {}
         char_updates: Dict[int, str] = {}
         va_updates: Dict[int, str] = {}
         still_updates: Dict[int, str] = {}
+        episode_updates: Dict[int, str] = {}
 
-        async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as http_client:
+        from app.services.sync.http_pool import http_pool
+        from app.services.sync.request_manager import RequestPriority
+
+        http_client = http_pool.get_client("media_cdn", timeout=15.0, follow_redirects=False)
+        if True:
             # 1. Large Cover
             if cover_large and not is_already_cached(cover_large, public_base):
-                key = f"covers/{anime_id}_large.jpg"
-                new_url = await cache_image_asset(cover_large, key, provider, http_client)
+                key = build_versioned_object_key("covers", f"{anime_id}_large", cover_large)
+                new_url = await cache_image_asset(cover_large, key, provider, http_client, priority=RequestPriority.BACKGROUND)
                 if new_url and new_url != cover_large:
                     anime_updates["cover_image_large"] = new_url
 
@@ -539,30 +672,30 @@ async def auto_cache_anime_everything(anime_id: int) -> None:
                 if cover_medium == cover_large and new_large:
                     anime_updates["cover_image_medium"] = new_large
                 else:
-                    med_key = f"covers/{anime_id}_medium.jpg"
-                    new_url = await cache_image_asset(cover_medium, med_key, provider, http_client)
+                    med_key = build_versioned_object_key("covers", f"{anime_id}_medium", cover_medium)
+                    new_url = await cache_image_asset(cover_medium, med_key, provider, http_client, priority=RequestPriority.BACKGROUND)
                     if new_url and new_url != cover_medium:
                         anime_updates["cover_image_medium"] = new_url
 
             # 3. Banner Image
             if banner and not is_already_cached(banner, public_base):
-                banner_key = f"banners/{anime_id}.jpg"
-                new_url = await cache_image_asset(banner, banner_key, provider, http_client)
+                banner_key = build_versioned_object_key("banners", anime_id, banner)
+                new_url = await cache_image_asset(banner, banner_key, provider, http_client, priority=RequestPriority.BACKGROUND)
                 if new_url and new_url != banner:
                     anime_updates["banner_image"] = new_url
 
             # 4. Characters & Voice Actors
             for c_id, c_url in chars_to_check:
                 if not is_already_cached(c_url, public_base):
-                    c_key = f"characters/{c_id}.jpg"
-                    new_url = await cache_image_asset(c_url, c_key, provider, http_client)
+                    c_key = build_versioned_object_key("characters", c_id, c_url)
+                    new_url = await cache_image_asset(c_url, c_key, provider, http_client, priority=RequestPriority.BACKGROUND)
                     if new_url and new_url != c_url:
                         char_updates[c_id] = new_url
 
             for va_id, va_url in vas_to_check:
                 if not is_already_cached(va_url, public_base):
-                    va_key = f"voice_actors/{va_id}.jpg"
-                    new_url = await cache_image_asset(va_url, va_key, provider, http_client)
+                    va_key = build_versioned_object_key("voice_actors", va_id, va_url)
+                    new_url = await cache_image_asset(va_url, va_key, provider, http_client, priority=RequestPriority.BACKGROUND)
                     if new_url and new_url != va_url:
                         va_updates[va_id] = new_url
 
@@ -571,14 +704,23 @@ async def auto_cache_anime_everything(anime_id: int) -> None:
                 if not is_already_cached(s_url, public_base):
                     img_hash = hashlib.md5(s_url.encode("utf-8")).hexdigest()[:12]
                     s_key = f"stills/{anime_id}_{img_hash}.jpg"
-                    new_url = await cache_image_asset(s_url, s_key, provider, http_client)
+                    new_url = await cache_image_asset(s_url, s_key, provider, http_client, priority=RequestPriority.BACKGROUND)
                     if new_url and new_url != s_url:
                         still_updates[s_id] = new_url
+
+            # 5b. Episode Thumbnails
+            for ep_id, ep_thumb in episodes_to_check:
+                if not is_already_cached(ep_thumb, public_base):
+                    ep_key = build_versioned_object_key("episodes", ep_id, ep_thumb)
+                    new_url = await cache_image_asset(ep_thumb, ep_key, provider, http_client, priority=RequestPriority.BACKGROUND)
+                    if new_url and new_url != ep_thumb:
+                        episode_updates[ep_id] = new_url
 
             # 6. Franchise Relations
             if not has_relations and anilist_id and not is_custom:
                 try:
                     import json
+                    from app.services.anime_service import AnimeService
                     from app.services.sync.anilist_client import anilist_client
                     from app.services.sync.request_manager import RequestPriority
                     al_extra = await anilist_client.get_relations_and_airing(
@@ -587,56 +729,22 @@ async def auto_cache_anime_everything(anime_id: int) -> None:
                     )
                     al_edges = ((al_extra or {}).get("relations") or {}).get("edges") or []
                     if al_edges:
-                        rels_list = []
-                        seen_k = set()
-                        for edge in al_edges:
-                            node = edge.get("node") or {}
-                            if not node or node.get("type") not in (None, "ANIME"):
-                                continue
-                            t_obj = node.get("title") or {}
-                            rel_title = t_obj.get("english") or t_obj.get("romaji") or "Unknown"
-                            rel_type = (edge.get("relationType") or "RELATED").replace("_", " ").title()
-                            al_id = node.get("id")
-                            c_obj = node.get("coverImage") or {}
-                            avg_sc = node.get("averageScore")
-                            score_10 = round(avg_sc / 10.0, 1) if avg_sc else None
-                            key = (rel_type.upper(), al_id or rel_title.lower())
-                            if key in seen_k:
-                                continue
-                            seen_k.add(key)
-                            upper_rel = rel_type.upper()
-                            weight = -2 if "PREQUEL" in upper_rel else (-1 if "PARENT" in upper_rel else (2 if "SEQUEL" in upper_rel else (1 if "SIDE" in upper_rel or "SPIN" in upper_rel else (3 if "SUMMARY" in upper_rel or "COMPILATION" in upper_rel else 4))))
-                            is_canon = any(k in upper_rel for k in ["PREQUEL", "SEQUEL", "PARENT", "MAIN"])
-
-                            rel_cover = c_obj.get("large") or c_obj.get("medium")
+                        rels_list = AnimeService._serialize_anilist_relation_edges(al_edges)
+                        for rel in rels_list:
+                            rel_cover = rel.get("cover_image")
+                            rel_al_id = rel.get("anilist_id")
                             if rel_cover and not is_already_cached(rel_cover, public_base):
-                                rel_key = f"covers/rel_{al_id}.jpg"
-                                cached_rel_cover = await cache_image_asset(rel_cover, rel_key, provider, http_client)
+                                rel_key = build_versioned_object_key("covers", f"rel_{rel_al_id or 'x'}", rel_cover)
+                                cached_rel_cover = await cache_image_asset(rel_cover, rel_key, provider, http_client, priority=RequestPriority.BACKGROUND)
                                 if cached_rel_cover:
-                                    rel_cover = cached_rel_cover
-
-                            rels_list.append({
-                                "relation": rel_type,
-                                "title": rel_title,
-                                "anilist_id": al_id,
-                                "mal_id": node.get("idMal"),
-                                "type": node.get("format"),
-                                "status": node.get("status"),
-                                "season_year": node.get("seasonYear"),
-                                "episodes": node.get("episodes"),
-                                "avg_score": score_10,
-                                "cover_image": rel_cover,
-                                "url": f"https://anilist.co/anime/{al_id}" if al_id else None,
-                                "story_order_weight": weight,
-                                "is_canon": is_canon,
-                            })
+                                    rel["cover_image"] = cached_rel_cover
                         if rels_list:
                             anime_updates["relations_json"] = json.dumps(rels_list)
                 except Exception as e:
                     logger.debug("Auto-cache relations error for anime %d: %s", anime_id, e)
 
         # Step 3: Fast isolated write transaction (<5ms)
-        if anime_updates or char_updates or va_updates or still_updates:
+        if anime_updates or char_updates or va_updates or still_updates or episode_updates:
             async with async_session_factory() as db:
                 if anime_updates:
                     await db.execute(update(Anime).where(Anime.id == anime_id).values(**anime_updates))
@@ -646,6 +754,9 @@ async def auto_cache_anime_everything(anime_id: int) -> None:
                     await db.execute(update(VoiceActor).where(VoiceActor.id == va_id).values(image_url=new_u))
                 for s_id, new_u in still_updates.items():
                     await db.execute(update(AnimeImage).where(AnimeImage.id == s_id).values(image_url=new_u))
+                for ep_id, new_u in episode_updates.items():
+                    await db.execute(update(Episode).where(Episode.id == ep_id).values(thumbnail_url=new_u))
+                db.info["_skip_sync_domains"] = {"catalog"}
                 await db.commit()
                 logger.info("Catch-Everything successfully cached media assets for anime %d", anime_id)
     except Exception as e:
@@ -766,7 +877,7 @@ class StorageBackfillWorker:
         self.is_running = True
         self.status = "RUNNING"
         self.rpm_limit = max(30, min(600, rpm_limit))
-        self.started_at = datetime.utcnow()
+        self.started_at = utc_now()
         self.cached_count = 0
         self.failed_count = 0
         self.last_error = None
@@ -852,7 +963,11 @@ class StorageBackfillWorker:
                             self.current_title = "All catalog media assets 100% cached."
                             break
 
-                    async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as http_client:
+                    from app.services.sync.http_pool import http_pool
+                    from app.services.sync.request_manager import RequestPriority
+
+                    http_client = http_pool.get_client("media_cdn", timeout=15.0, follow_redirects=False)
+                    if True:
                         for anime in rows:
                             if self._stop_requested or not self.is_running:
                                 break
@@ -860,8 +975,8 @@ class StorageBackfillWorker:
                             changed = False
 
                             if anime.cover_image_large and not is_already_cached(anime.cover_image_large, public_base):
-                                cover_key = f"covers/{anime.id}_large.jpg"
-                                new_url = await cache_image_asset(anime.cover_image_large, cover_key, provider, http_client, delay_ms=delay_per_req_ms)
+                                cover_key = build_versioned_object_key("covers", f"{anime.id}_large", anime.cover_image_large)
+                                new_url = await cache_image_asset(anime.cover_image_large, cover_key, provider, http_client, delay_ms=delay_per_req_ms, priority=RequestPriority.BACKGROUND)
                                 if new_url and new_url != anime.cover_image_large:
                                     anime.cover_image_large = new_url
                                     changed = True
@@ -870,8 +985,8 @@ class StorageBackfillWorker:
                                     self.failed_count += 1
 
                             if anime.banner_image and not is_already_cached(anime.banner_image, public_base):
-                                banner_key = f"banners/{anime.id}.jpg"
-                                new_banner_url = await cache_image_asset(anime.banner_image, banner_key, provider, http_client, delay_ms=delay_per_req_ms)
+                                banner_key = build_versioned_object_key("banners", anime.id, anime.banner_image)
+                                new_banner_url = await cache_image_asset(anime.banner_image, banner_key, provider, http_client, delay_ms=delay_per_req_ms, priority=RequestPriority.BACKGROUND)
                                 if new_banner_url and new_banner_url != anime.banner_image:
                                     anime.banner_image = new_banner_url
                                     changed = True
@@ -880,6 +995,7 @@ class StorageBackfillWorker:
                             if changed:
                                 db.add(anime)
 
+                        db.info["_skip_sync_domains"] = {"catalog"}
                         await db.commit()
 
                     remaining_count = (await db.execute(total_uncached_stmt)).scalar() or 0

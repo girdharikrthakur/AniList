@@ -1,13 +1,14 @@
 import hashlib
 import hmac
 import secrets
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import List, Optional
 from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.time_utils import ensure_utc, utc_now
 from app.models.scrobble import ScrobbleToken
 from app.models.user import User
 from app.schemas.scrobble import ScrobbleTokenCreateResponse, ScrobbleTokenResponse
@@ -41,7 +42,7 @@ class ScrobbleTokenService:
         token_prefix = raw_token[:14]
         token_hash = ScrobbleTokenService.hash_token(raw_token)
         expires_at = (
-            datetime.utcnow() + timedelta(days=expires_in_days)
+            utc_now() + timedelta(days=expires_in_days)
             if expires_in_days is not None
             else None
         )
@@ -124,7 +125,8 @@ class ScrobbleTokenService:
                 detail="Scrobble token has been revoked",
             )
 
-        if token_rec.expires_at is not None and token_rec.expires_at <= datetime.utcnow():
+        exp_at = ensure_utc(token_rec.expires_at)
+        if exp_at is not None and exp_at <= utc_now():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Scrobble token has expired",
@@ -144,6 +146,6 @@ class ScrobbleTokenService:
                 detail="Inactive user account",
             )
 
-        token_rec.last_used_at = datetime.utcnow()
+        token_rec.last_used_at = utc_now()
         await db.commit()
         return user

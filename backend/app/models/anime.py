@@ -1,9 +1,10 @@
 from datetime import date, datetime
 from typing import TYPE_CHECKING, List, Optional
-from sqlalchemy import Boolean, Date, DateTime, Float, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import Boolean, Date, Float, ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.core.time_utils import utc_now
 from app.db.database import Base
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, UTCDateTime
 
 if TYPE_CHECKING:
     from app.models.character import Character
@@ -66,7 +67,7 @@ class Anime(Base, TimestampMixin):
 
     source: Mapped[str] = mapped_column(String(50), default="anilist", nullable=False)  # "anilist", "jikan", "custom"
     is_custom: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    fetched_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    fetched_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     # Cached JSON payloads for Franchise Relations & Theme Songs (Zero external hit guarantee)
     relations_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
@@ -85,7 +86,7 @@ class Anime(Base, TimestampMixin):
 
     # Soft Delete & Tombstone Archival
     is_deleted: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
-    deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    deleted_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
     deleted_by_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
 
     # Relationships
@@ -94,11 +95,11 @@ class Anime(Base, TimestampMixin):
     characters: Mapped[List["Character"]] = relationship("Character", back_populates="anime", cascade="all, delete-orphan")
     episodes_list: Mapped[List["Episode"]] = relationship("Episode", back_populates="anime", cascade="all, delete-orphan")
     streaming_links: Mapped[List["StreamingLink"]] = relationship("StreamingLink", back_populates="anime", cascade="all, delete-orphan")
-    audio_tracks: Mapped[List["AnimeAudioTrack"]] = relationship("AnimeAudioTrack", back_populates="anime", cascade="all, delete-orphan", lazy="selectin")
+    audio_tracks: Mapped[List["AnimeAudioTrack"]] = relationship("AnimeAudioTrack", back_populates="anime", cascade="all, delete-orphan", lazy="noload")
     studios: Mapped[List["AnimeStudio"]] = relationship("AnimeStudio", back_populates="anime", cascade="all, delete-orphan")
     watchlist_entries: Mapped[List["Watchlist"]] = relationship("Watchlist", back_populates="anime", cascade="all, delete-orphan")
     anitrack_ratings: Mapped[List["AnimeRating"]] = relationship("AnimeRating", back_populates="anime", cascade="all, delete-orphan")
-    images: Mapped[List["AnimeImage"]] = relationship("AnimeImage", back_populates="anime", cascade="all, delete-orphan", lazy="selectin")
+    images: Mapped[List["AnimeImage"]] = relationship("AnimeImage", back_populates="anime", cascade="all, delete-orphan", lazy="noload")
 
     __table_args__ = (
         Index("idx_anime_status_popularity", "status", "popularity"),
@@ -205,4 +206,57 @@ class AnimeImage(Base, TimestampMixin):
     __table_args__ = (
         Index("idx_anime_images_anime_type", "anime_id", "image_type"),
         Index("idx_anime_images_url", "anime_id", "image_url"),
+    )
+
+
+class AiringScheduleEntry(Base, TimestampMixin):
+    """Persistent L2 cache and admin-editable slots for the 7-day weekly airing schedule."""
+
+    __tablename__ = "airing_schedule_entries"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    anime_id: Mapped[int] = mapped_column(Integer, ForeignKey("anime.id", ondelete="CASCADE"), index=True, nullable=False)
+    anilist_id: Mapped[Optional[int]] = mapped_column(Integer, index=True, nullable=True)
+    anilist_schedule_id: Mapped[Optional[int]] = mapped_column(Integer, unique=True, index=True, nullable=True)
+    episode: Mapped[int] = mapped_column(Integer, nullable=False)
+    airing_at: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    is_custom_override: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    source: Mapped[str] = mapped_column(String(30), default="anilist", nullable=False)  # "anilist", "admin"
+    synced_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
+
+    anime: Mapped["Anime"] = relationship("Anime")
+
+    __table_args__ = (
+        Index("idx_airing_schedule_airing_at", "airing_at"),
+        Index("idx_airing_schedule_anime_ep", "anime_id", "episode"),
+    )
+
+
+class AnimeIntegrityAudit(Base, TimestampMixin):
+    """Persisted DB completeness and physical storage verification checkpoint per anime."""
+
+    __tablename__ = "anime_integrity_audits"
+
+    anime_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("anime.id", ondelete="CASCADE"), primary_key=True
+    )
+    status: Mapped[str] = mapped_column(
+        String(32), default="PENDING", index=True, nullable=False
+    )  # HEALTHY, PARTIAL, NEEDS_REPAIR, FAILED, PENDING
+    completeness_score: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
+    db_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    storage_verified: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    missing_fields_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    broken_assets_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+    uncached_assets_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_audited_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, index=True, nullable=True)
+    last_repaired_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    consecutive_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    next_retry_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, index=True, nullable=True)
+    last_error: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
+
+    anime: Mapped["Anime"] = relationship("Anime")
+
+    __table_args__ = (
+        Index("idx_integrity_status_retry", "status", "next_retry_at"),
     )

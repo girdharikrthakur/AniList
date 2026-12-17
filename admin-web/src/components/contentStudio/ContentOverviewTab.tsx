@@ -11,12 +11,8 @@ import {
   IconCheckCircle,
   IconLayers,
   IconExplainability,
-  IconPlatformYoutube,
-  IconPlatformTikTok,
-  IconPlatformInstagram,
-  IconPlatformX,
-  IconPlatformCarousel,
 } from '../MinimalistIcons';
+import { renderPlatformIcon } from './studioUtils';
 import type {
   ContentStudioOverviewStats,
   ContentOpportunity,
@@ -34,6 +30,7 @@ interface ContentOverviewTabProps {
   onScanOpportunities: () => void;
   isScanning: boolean;
   onSelectTab: (tab: string) => void;
+  onCreateNewDraft?: () => void;
   onSelectOpportunity: (opportunity: ContentOpportunity) => void;
   onSelectDraft: (draft: GeneratedContentItem) => void;
   onToast: (msg: string, type?: 'success' | 'error') => void;
@@ -48,31 +45,13 @@ export const ContentOverviewTab: React.FC<ContentOverviewTabProps> = ({
   onScanOpportunities,
   isScanning,
   onSelectTab,
+  onCreateNewDraft,
   onSelectOpportunity,
   onSelectDraft,
   onToast,
 }) => {
   const topOpportunities = opportunities.slice(0, 4);
   const recentDrafts = drafts.slice(0, 5);
-
-  const getPlatformIcon = (platform: ContentPlatform) => {
-    switch (platform) {
-      case 'youtube':
-        return <IconPlatformYoutube className="h-4 w-4 text-red-500" />;
-      case 'shorts':
-      case 'tiktok':
-        return <IconPlatformTikTok className="h-4 w-4 text-cyan-400" />;
-      case 'reels':
-        return <IconPlatformInstagram className="h-4 w-4 text-pink-500" />;
-      case 'x_thread':
-      case 'facebook':
-        return <IconPlatformX className="h-4 w-4 text-slate-400" />;
-      case 'carousel':
-        return <IconPlatformCarousel className="h-4 w-4 text-amber-500" />;
-      default:
-        return <IconLayers className="h-4 w-4 text-slate-400" />;
-    }
-  };
 
   const getStatusBadge = (status: ContentStatus) => {
     switch (status) {
@@ -183,7 +162,10 @@ export const ContentOverviewTab: React.FC<ContentOverviewTabProps> = ({
             </span>
           </div>
           <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Top format: <span className="font-semibold text-slate-700 dark:text-slate-200">{stats?.top_format || 'None yet'}</span>
+            Top format:{' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200 capitalize">
+              {stats?.top_format ? stats.top_format.replace(/_/g, ' ') : 'None yet'}
+            </span>
           </p>
         </div>
       </div>
@@ -209,7 +191,7 @@ export const ContentOverviewTab: React.FC<ContentOverviewTabProps> = ({
               <span>{isScanning ? 'Scanning Telemetry...' : 'Run Opportunity Scan'}</span>
             </button>
             <button
-              onClick={() => onSelectTab('generator')}
+              onClick={() => (onCreateNewDraft ? onCreateNewDraft() : onSelectTab('generator'))}
               className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
             >
               <IconPlus size={14} className="text-orange-500" />
@@ -260,10 +242,11 @@ export const ContentOverviewTab: React.FC<ContentOverviewTabProps> = ({
               </div>
             ) : (
               topOpportunities.map((opp, idx) => (
-                <div
+                <button
                   key={opp.id}
+                  type="button"
                   onClick={() => onSelectOpportunity(opp)}
-                  className="group rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.02] p-3.5 hover:border-orange-500/40 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition cursor-pointer space-y-2"
+                  className="w-full text-left group rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.02] p-3.5 hover:border-orange-500/40 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition cursor-pointer space-y-2 block"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="space-y-1 min-w-0">
@@ -304,7 +287,7 @@ export const ContentOverviewTab: React.FC<ContentOverviewTabProps> = ({
                       <span>Explain</span>
                     </span>
                   </div>
-                </div>
+                </button>
               ))
             )}
           </div>
@@ -335,15 +318,16 @@ export const ContentOverviewTab: React.FC<ContentOverviewTabProps> = ({
               </div>
             ) : (
               recentDrafts.map((draft) => (
-                <div
+                <button
                   key={draft.id}
+                  type="button"
                   onClick={() => onSelectDraft(draft)}
-                  className="group rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.02] p-3.5 hover:border-purple-500/40 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition cursor-pointer space-y-2"
+                  className="w-full text-left group rounded-xl border border-slate-200/80 dark:border-white/[0.08] bg-white/60 dark:bg-white/[0.02] p-3.5 hover:border-purple-500/40 hover:bg-slate-50/80 dark:hover:bg-white/[0.04] transition cursor-pointer space-y-2 block"
                 >
                   <div className="flex items-start justify-between gap-3">
                     <div className="flex items-start gap-2.5 min-w-0">
                       <div className="p-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-800 shrink-0 mt-0.5">
-                        {getPlatformIcon(draft.platform)}
+                        {renderPlatformIcon(draft.platform)}
                       </div>
                       <div className="space-y-0.5 min-w-0">
                         <h4 className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate group-hover:text-purple-600 dark:group-hover:text-purple-400 transition">
@@ -365,7 +349,7 @@ export const ContentOverviewTab: React.FC<ContentOverviewTabProps> = ({
                       &quot;{draft.hook}&quot;
                     </p>
                   )}
-                </div>
+                </button>
               ))
             )}
           </div>

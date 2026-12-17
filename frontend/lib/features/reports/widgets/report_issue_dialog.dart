@@ -274,7 +274,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: colorScheme.primaryContainer.withValues(alpha: 0.4),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                 border: Border.all(color: colorScheme.primary.withValues(alpha: 0.2)),
               ),
               child: Row(
@@ -319,15 +319,21 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
           // Title
           Text(context.l10n.reportTitleLabel, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
-          TextField(
-            controller: _titleController,
-            enabled: !isSubmitting,
-            maxLength: 120,
-            decoration: InputDecoration(
-              hintText: 'Brief summary of the issue or feedback',
-              counterText: '',
-              contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+          AniInputScrollGuard(
+            child: TextField(
+              controller: _titleController,
+              scrollPhysics: aniInputScrollPhysics,
+              enabled: !isSubmitting,
+              maxLength: 120,
+              decoration: InputDecoration(
+                hintText: 'Brief summary of the issue or feedback',
+                counterText: '',
+                contentPadding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 14),
@@ -335,19 +341,24 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
           // Description
           Text(context.l10n.reportDetailsLabel, style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
-          TextField(
-            controller: _descController,
-            enabled: !isSubmitting,
-            maxLines: 4,
-            maxLength: 2000,
-            decoration: InputDecoration(
-              hintText: _selectedCategory == 'ui_ux'
-                  ? 'Describe what looks incorrect (e.g., overlapping text, cut off cards, bad alignment)'
-                  : (_selectedCategory == 'data_error'
-                      ? 'Specify what data is incorrect (e.g. wrong release date, missing Hindi dub, wrong synopsis)'
-                      : 'Provide details about what happened and what you expected.'),
-              contentPadding: const EdgeInsets.all(12),
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+          AniInputScrollGuard(
+            child: TextField(
+              controller: _descController,
+              scrollPhysics: aniInputScrollPhysics,
+              enabled: !isSubmitting,
+              maxLines: 4,
+              maxLength: 2000,
+              decoration: InputDecoration(
+                hintText: _selectedCategory == 'ui_ux'
+                    ? 'Describe what looks incorrect (e.g., overlapping text, cut off cards, bad alignment)'
+                    : (_selectedCategory == 'data_error'
+                        ? 'Specify what data is incorrect (e.g. wrong release date, missing Hindi dub, wrong synopsis)'
+                        : 'Provide details about what happened and what you expected.'),
+                contentPadding: const EdgeInsets.all(12),
+                border: OutlineInputBorder(
+                  borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
+                ),
+              ),
             ),
           ),
           const SizedBox(height: 14),
@@ -356,16 +367,21 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
           if (_selectedCategory == 'bug' || _selectedCategory == 'ui_ux') ...[
             Text('Steps to Reproduce (Optional)', style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold)),
             const SizedBox(height: 6),
-            TextField(
-              controller: _stepsController,
-              enabled: !isSubmitting,
-              maxLines: 2,
-              maxLength: 500,
-              decoration: InputDecoration(
-                hintText: 'e.g. 1. Go to Search, 2. Type "Naruto", 3. Tap Filter...',
-                counterText: '',
-                contentPadding: const EdgeInsets.all(12),
-                border: OutlineInputBorder(borderRadius: BorderRadius.circular(8)),
+            AniInputScrollGuard(
+              child: TextField(
+                controller: _stepsController,
+                scrollPhysics: aniInputScrollPhysics,
+                enabled: !isSubmitting,
+                maxLines: 2,
+                maxLength: 500,
+                decoration: InputDecoration(
+                  hintText: 'e.g. 1. Go to Search, 2. Type "Naruto", 3. Tap Filter...',
+                  counterText: '',
+                  contentPadding: const EdgeInsets.all(12),
+                  border: OutlineInputBorder(
+                    borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
+                  ),
+                ),
               ),
             ),
             const SizedBox(height: 14),
@@ -379,7 +395,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
               decoration: BoxDecoration(
                 color: colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                 border: Border.all(color: colorScheme.outlineVariant),
               ),
               child: Row(
@@ -442,7 +458,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
             decoration: BoxDecoration(
               color: colorScheme.surfaceContainerLow,
-              borderRadius: BorderRadius.circular(8),
+              borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
             ),
             child: Row(
@@ -490,7 +506,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
               padding: const EdgeInsets.all(10),
               decoration: BoxDecoration(
                 color: colorScheme.errorContainer.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(8),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               ),
               child: Row(
                 children: [
@@ -558,7 +574,7 @@ class _ReportIssueDialogState extends ConsumerState<ReportIssueDialog> {
               padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
               decoration: BoxDecoration(
                 color: colorScheme.surfaceContainerHighest,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                 border: Border.all(color: colorScheme.outlineVariant),
               ),
               child: Row(

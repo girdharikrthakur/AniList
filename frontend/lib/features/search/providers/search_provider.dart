@@ -7,6 +7,7 @@ import 'package:anitrack/core/l10n/anime_search_matcher.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/hive_provider.dart';
+import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
 
@@ -233,12 +234,15 @@ class SearchNotifier extends StateNotifier<SearchState> {
   final Ref _ref;
   final Dio _dio;
   Timer? _debounce;
+  Timer? _bgSyncTimer;
   CancelToken? _activeCancelToken;
   int _searchGeneration = 0;
   String _currentQuery = '';
   SearchFilter _currentFilter = const SearchFilter();
   final Map<String, SearchSuccess> _lruCache = {};
   static const int _maxLruEntries = 50;
+  List<AnimeModel> _cachedHiveModels = const [];
+  DateTime? _cachedHiveBuiltAt;
 
   SearchNotifier(this._ref, this._dio) : super(const SearchIdle());
 
@@ -246,15 +250,178 @@ class SearchNotifier extends StateNotifier<SearchState> {
   String get currentQuery => _currentQuery;
 
   void _cacheResult(String key, SearchSuccess success) {
+    if (success.items.isEmpty) return;
     if (_lruCache.length >= _maxLruEntries) {
       _lruCache.remove(_lruCache.keys.first);
     }
     _lruCache[key] = success;
   }
 
+  List<AnimeModel> _collectLocalCatalog({bool forceHiveRescan = false}) {
+    final quickIndex = _ref.read(quickIndexProvider).valueOrNull ?? const <AnimeModel>[];
+    final now = DateTime.now();
+    final hiveCacheExpired = forceHiveRescan ||
+        _cachedHiveBuiltAt == null ||
+        now.difference(_cachedHiveBuiltAt!) > const Duration(seconds: 15);
+
+    if (hiveCacheExpired) {
+      final cache = _ref.read(dataCacheServiceProvider);
+      final parsed = <AnimeModel>[];
+
+      void addRawMaps(List<Map<String, dynamic>> maps) {
+        for (final raw in maps) {
+          try {
+            parsed.add(AnimeModel.fromJson(raw));
+          } catch (_) {}
+        }
+      }
+
+      try {
+        addRawMaps(cache.readRecentlyViewedMaps());
+        addRawMaps(cache.readCachedAnimeMaps(includeUserBox: true));
+      } catch (_) {}
+
+      _cachedHiveModels = parsed;
+      _cachedHiveBuiltAt = now;
+    }
+
+    if (_cachedHiveModels.isEmpty) return quickIndex;
+    if (quickIndex.isEmpty) return dedupeAnimeResults(_cachedHiveModels);
+    return dedupeAnimeResults([...quickIndex, ..._cachedHiveModels]);
+  }
+
+  bool get _filter18Plus => _ref.read(userPreferencesProvider).filter18Plus;
+
+  void resetForPreferenceChange() {
+    _lruCache.clear();
+    _cachedHiveBuiltAt = null;
+    if (_currentQuery.isNotEmpty || _currentFilter.hasFilters) {
+      unawaited(refreshIfActive(forceRefresh: true));
+    }
+  }
+
+  static bool _matchesLocalFilters(
+    AnimeModel anime,
+    SearchFilter filter, {
+    bool filter18Plus = true,
+  }) {
+    if (filter18Plus && anime.is18Plus) {
+      return false;
+    }
+    if (filter.format != null &&
+        (anime.format ?? '').toUpperCase() != filter.format!.toUpperCase()) {
+      return false;
+    }
+    if (filter.status != null &&
+        (anime.status ?? '').toUpperCase() != filter.status!.toUpperCase()) {
+      return false;
+    }
+    if (filter.season != null &&
+        (anime.season ?? '').toUpperCase() != filter.season!.toUpperCase()) {
+      return false;
+    }
+    if (filter.year != null && anime.seasonYear != filter.year) {
+      return false;
+    }
+    if (filter.minScore != null) {
+      final raw = anime.avgScore;
+      if (raw == null) return false;
+      final normalized = raw > 10.0 ? raw / 10.0 : raw;
+      if (normalized < filter.minScore!) return false;
+    }
+    final animeGenresLower = anime.genres.map((g) => g.toLowerCase()).toSet();
+    if (filter.genre != null && !animeGenresLower.contains(filter.genre!.toLowerCase())) {
+      return false;
+    }
+    if (filter.genres != null &&
+        !filter.genres!.every((g) => animeGenresLower.contains(g.toLowerCase()))) {
+      return false;
+    }
+    if (filter.audioLanguages != null && filter.audioLanguages!.isNotEmpty) {
+      final langsLower = anime.availableLanguages.map((l) => l.toLowerCase()).toSet();
+      final anyLang = filter.audioLanguages!.any((l) => langsLower.contains(l.toLowerCase()));
+      if (!anyLang) return false;
+    }
+    if (filter.platforms != null && filter.platforms!.isNotEmpty) {
+      final platsLower = anime.watchPlatforms.map((p) => p.toLowerCase()).toList();
+      final anyPlat = filter.platforms!.any(
+        (target) => platsLower.any((p) => p.contains(target.toLowerCase())),
+      );
+      if (!anyPlat) return false;
+    }
+    return true;
+  }
+
+  List<AnimeModel> quickSearchLocal(String query, {int limit = 10}) {
+    final normalized = normalizeQuery(query);
+    return _searchLocalCatalog(
+      query: normalized,
+      filter: const SearchFilter(),
+      limit: limit,
+    );
+  }
+
+  List<AnimeModel> _searchLocalCatalog({
+    required String query,
+    required SearchFilter filter,
+    int limit = 25,
+    bool forceHiveRescan = false,
+  }) {
+    final catalog = _collectLocalCatalog(forceHiveRescan: forceHiveRescan);
+    if (catalog.isEmpty) return const [];
+
+    final filter18Plus = _filter18Plus;
+    List<AnimeModel> matched;
+    final relevanceById = <int, double>{};
+    if (query.isEmpty) {
+      matched = catalog
+          .where((anime) => _matchesLocalFilters(anime, filter, filter18Plus: filter18Plus))
+          .toList();
+    } else {
+      final resolvedGenre = AnimeSearchMatcher.resolveGenreQuery(query);
+      final allowFuzzy = query.length >= 3;
+      final scored = <(AnimeModel, double)>[];
+      for (final anime in catalog) {
+        if (!_matchesLocalFilters(anime, filter, filter18Plus: filter18Plus)) continue;
+        final s = AnimeSearchMatcher.scoreQuickIndexMatch(
+          anime,
+          query,
+          resolvedGenre: resolvedGenre,
+          allowFuzzyTitle: allowFuzzy,
+        );
+        if (s > 0.0) {
+          scored.add((anime, s));
+          relevanceById[anime.id] = s;
+        }
+      }
+      matched = scored.map((e) => e.$1).toList();
+    }
+
+    final deduped = dedupeAnimeResults(matched);
+    final sortKey = filter.sort;
+    if (sortKey == 'score') {
+      deduped.sort((a, b) => (b.avgScore ?? 0).compareTo(a.avgScore ?? 0));
+    } else if (sortKey == 'year') {
+      deduped.sort((a, b) => (b.seasonYear ?? 0).compareTo(a.seasonYear ?? 0));
+    } else if (sortKey == 'title') {
+      deduped.sort((a, b) => a.titleRomaji.toLowerCase().compareTo(b.titleRomaji.toLowerCase()));
+    } else if (query.isNotEmpty) {
+      deduped.sort((a, b) {
+        final scoreCmp = (relevanceById[b.id] ?? 0.0).compareTo(relevanceById[a.id] ?? 0.0);
+        if (scoreCmp != 0) return scoreCmp;
+        return (b.popularity ?? 0).compareTo(a.popularity ?? 0);
+      });
+    } else {
+      deduped.sort((a, b) => (b.popularity ?? 0).compareTo(a.popularity ?? 0));
+    }
+
+    return deduped.take(limit).toList();
+  }
+
   void onQueryChanged(String query) {
     _currentQuery = normalizeQuery(query);
     _debounce?.cancel();
+    _bgSyncTimer?.cancel();
 
     if (_currentQuery.isEmpty && !_currentFilter.hasFilters) {
       _searchGeneration++;
@@ -265,98 +432,124 @@ class SearchNotifier extends StateNotifier<SearchState> {
 
     // 1. Instant Cache Hit Check (0ms)
     final cacheKey = _cacheKey(_buildQueryParams(page: 1));
-    if (_lruCache.containsKey(cacheKey)) {
-      final cached = _lruCache[cacheKey]!;
+    final cached = _lruCache[cacheKey];
+    if (cached != null && cached.items.isNotEmpty) {
       state = cached.copyWith(isRefining: false);
       return;
     }
 
-    // 2. Instant In-Memory Quick Index Filtering (< 1ms) across titles + genres + fuzzy/localized genres
-    if (_currentQuery.isNotEmpty) {
-      final quickIndexAsync = _ref.read(quickIndexProvider);
-      final quickIndex = quickIndexAsync.valueOrNull ?? const [];
-      if (quickIndex.isNotEmpty) {
-        final resolvedGenre = AnimeSearchMatcher.resolveGenreQuery(_currentQuery);
-
-        bool passesActiveFilters(AnimeModel anime) {
-          if (_currentFilter.format != null && anime.format != _currentFilter.format) {
-            return false;
-          }
-          if (_currentFilter.minScore != null && (anime.avgScore ?? 0) < _currentFilter.minScore!) {
-            return false;
-          }
-          if (_currentFilter.genre != null && !anime.genres.contains(_currentFilter.genre)) {
-            return false;
-          }
-          if (_currentFilter.genres != null &&
-              !_currentFilter.genres!.every((g) => anime.genres.contains(g))) {
-            return false;
-          }
-          return true;
-        }
-
-        var localMatches = quickIndex
-            .where(
-              (anime) =>
-                  passesActiveFilters(anime) &&
-                  AnimeSearchMatcher.matchesQuickIndex(
-                    anime,
-                    _currentQuery,
-                    resolvedGenre: resolvedGenre,
-                    allowFuzzyTitle: false,
-                  ),
-            )
-            .take(25)
-            .toList();
-
-        if (localMatches.isEmpty && _currentQuery.length >= 5) {
-          localMatches = quickIndex
-              .where(
-                (anime) =>
-                    passesActiveFilters(anime) &&
-                    AnimeSearchMatcher.matchesQuickIndex(
-                      anime,
-                      _currentQuery,
-                      resolvedGenre: resolvedGenre,
-                      allowFuzzyTitle: true,
-                    ),
-              )
-              .take(25)
-              .toList();
-        }
-
-        if (localMatches.isNotEmpty) {
-          state = SearchSuccess(
-            query: _currentQuery,
-            items: localMatches,
-            total: localMatches.length,
-            filter: _currentFilter,
-            page: 1,
-            hasMore: false,
-            isLoadingMore: false,
-            isRefining: true,
-          );
-        } else if (state is SearchSuccess) {
-          // Immediately reflect the latest typed query while backend refines
-          state = (state as SearchSuccess).copyWith(
-            query: _currentQuery,
-            isRefining: true,
-          );
-        }
-      }
+    // 2. Instant In-Memory Local Search (< 1ms) across quick index + Hive caches
+    final localMatches = _searchLocalCatalog(
+      query: _currentQuery,
+      filter: _currentFilter,
+      limit: 25,
+    );
+    if (localMatches.isNotEmpty) {
+      state = SearchSuccess(
+        query: _currentQuery,
+        items: localMatches,
+        total: localMatches.length,
+        filter: _currentFilter,
+        page: 1,
+        hasMore: false,
+        isLoadingMore: false,
+        isRefining: true,
+      );
+    } else if (state is SearchSuccess) {
+      state = SearchSuccess(
+        query: _currentQuery,
+        items: const [],
+        total: 0,
+        filter: _currentFilter,
+        page: 1,
+        hasMore: false,
+        isLoadingMore: false,
+        isRefining: true,
+      );
     }
 
-    // 3. Fast Debounce (120ms) for Deeper Full Database Search + Fallback
-    _debounce = Timer(const Duration(milliseconds: 120), () {
+    // 3. Debounced Full Database + Online Search:
+    // Avoid remote network churn on 1-2 char prefixes when instant local matches already exist.
+    final skipRemoteShortPrefix =
+        _currentQuery.length < 3 && localMatches.isNotEmpty && !_currentFilter.hasFilters;
+    if (skipRemoteShortPrefix) {
+      _debounce = Timer(const Duration(milliseconds: 180), () {
+        if (!mounted || state is! SearchSuccess) return;
+        state = (state as SearchSuccess).copyWith(isRefining: false);
+      });
+      return;
+    }
+
+    _debounce = Timer(const Duration(milliseconds: 180), () {
       _executeSearch(showLoading: state is! SearchSuccess);
     });
   }
 
+  /// Immediately executes full search without typing debounce (Enter or "Search Online").
+  Future<void> submitSearch(String query, {bool forceOnline = false}) async {
+    _currentQuery = normalizeQuery(query);
+    _debounce?.cancel();
+    _bgSyncTimer?.cancel();
+
+    if (_currentQuery.isEmpty && !_currentFilter.hasFilters) {
+      _searchGeneration++;
+      _activeCancelToken?.cancel('Cleared search');
+      state = const SearchIdle();
+      return;
+    }
+
+    if (forceOnline) {
+      _lruCache.remove(_cacheKey(_buildQueryParams(page: 1)));
+    }
+    final localMatches = _searchLocalCatalog(
+      query: _currentQuery,
+      filter: _currentFilter,
+      limit: 25,
+    );
+    if (localMatches.isNotEmpty && state is! SearchSuccess) {
+      state = SearchSuccess(
+        query: _currentQuery,
+        items: localMatches,
+        total: localMatches.length,
+        filter: _currentFilter,
+        page: 1,
+        hasMore: false,
+        isLoadingMore: false,
+        isRefining: true,
+      );
+    }
+    await _executeSearch(
+      showLoading: state is! SearchSuccess,
+      forceRefresh: forceOnline,
+      forceOnline: forceOnline,
+    );
+  }
+
   void updateFilter(SearchFilter newFilter) {
     _debounce?.cancel();
+    _bgSyncTimer?.cancel();
     _currentFilter = newFilter;
     if (_currentQuery.isNotEmpty || _currentFilter.hasFilters) {
-      _executeSearch(showLoading: true);
+      final localMatches = _searchLocalCatalog(
+        query: _currentQuery,
+        filter: _currentFilter,
+        limit: 25,
+      );
+      if (localMatches.isNotEmpty) {
+        state = SearchSuccess(
+          query: _currentQuery,
+          items: localMatches,
+          total: localMatches.length,
+          filter: _currentFilter,
+          page: 1,
+          hasMore: false,
+          isLoadingMore: false,
+          isRefining: true,
+        );
+        _executeSearch(showLoading: false);
+      } else {
+        _executeSearch(showLoading: true);
+      }
     } else {
       _searchGeneration++;
       _activeCancelToken?.cancel('Cleared filters');
@@ -368,6 +561,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
     final params = <String, dynamic>{
       'per_page': 25,
       'page': page,
+      'filter_18_plus': _filter18Plus,
     };
     if (_currentQuery.isNotEmpty) params['q'] = _currentQuery;
     if (_currentFilter.genre != null && _currentFilter.genre!.isNotEmpty) {
@@ -425,6 +619,72 @@ class SearchNotifier extends StateNotifier<SearchState> {
     return 'search_res_${jsonEncode(sorted)}';
   }
 
+  static String _normalizeDedupeTitle(String? raw) {
+    if (raw == null) return '';
+    final cleaned = raw
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\s]'), ' ')
+        .replaceAll(RegExp(r'\s+'), ' ')
+        .trim();
+    if (cleaned.isEmpty || cleaned == 'unknown' || cleaned == 'none' || cleaned == 'tba') {
+      return '';
+    }
+    return cleaned;
+  }
+
+  /// Deduplicates anime records by AniList/canonical ID and normalized title,
+  /// keeping the richest record across local index and remote API results.
+  static List<AnimeModel> dedupeAnimeResults(List<AnimeModel> items) {
+    final bestIndexById = <int, int>{};
+    final bestIndexByKey = <String, int>{};
+    final out = <AnimeModel>[];
+
+    int completenessScore(AnimeModel a) {
+      var score = 0;
+      if (a.anilistId != null) score += 100;
+      if (a.genres.isNotEmpty) score += 20;
+      if (a.malId != null) score += 10;
+      if (a.avgScore != null) score += 5;
+      if (a.season != null) score += 3;
+      if (a.watchPlatforms.isNotEmpty) score += 2;
+      if (a.availableLanguages.isNotEmpty) score += 2;
+      if (a.popularity != null) score += 1;
+      return score;
+    }
+
+    for (final item in items) {
+      final existingById = bestIndexById[item.id];
+      if (existingById != null) {
+        if (completenessScore(item) > completenessScore(out[existingById])) {
+          out[existingById] = item;
+        }
+        continue;
+      }
+
+      final normRomaji = _normalizeDedupeTitle(item.titleRomaji);
+      final normEnglish = _normalizeDedupeTitle(item.titleEnglish);
+      final baseTitle = normRomaji.isNotEmpty ? normRomaji : normEnglish;
+      if (baseTitle.isEmpty) {
+        bestIndexById[item.id] = out.length;
+        out.add(item);
+        continue;
+      }
+      final key = '$baseTitle|${item.seasonYear ?? 0}|${(item.format ?? '').toUpperCase()}';
+      final existingIdx = bestIndexByKey[key];
+      if (existingIdx == null) {
+        final idx = out.length;
+        bestIndexById[item.id] = idx;
+        bestIndexByKey[key] = idx;
+        out.add(item);
+      } else if (completenessScore(item) > completenessScore(out[existingIdx])) {
+        bestIndexById.remove(out[existingIdx].id);
+        bestIndexById[item.id] = existingIdx;
+        out[existingIdx] = item;
+      }
+    }
+    return out;
+  }
+
   static bool _hasNonEmptySearchItems(dynamic payload) {
     return payload is Map &&
         payload['items'] is List &&
@@ -433,15 +693,58 @@ class SearchNotifier extends StateNotifier<SearchState> {
 
   /// Re-run current active search only when the user actually has results/filters active.
   /// Preserves active deep pagination (page > 1) so background sync does not drop scrolled items.
-  Future<void> refreshIfActive() async {
+  Future<void> refreshIfActive({bool forceRefresh = false}) async {
     if (_currentQuery.isEmpty && !_currentFilter.hasFilters) return;
     if (state is! SearchSuccess) return;
     final success = state as SearchSuccess;
     if (success.page > 1) return;
-    await _executeSearch(showLoading: false);
+    if (forceRefresh) {
+      _lruCache.remove(_cacheKey(_buildQueryParams(page: 1)));
+      _cachedHiveBuiltAt = null;
+    }
+    await _executeSearch(showLoading: false, forceRefresh: forceRefresh);
   }
 
-  Future<void> _executeSearch({bool showLoading = true}) async {
+  /// Waits briefly after backend signals X-Bg-Sync: 1 so the background remote fetch finishes
+  /// before refreshing active search results and warming quickIndexProvider.
+  void scheduleBgSyncRefresh() {
+    if (_currentQuery.isEmpty && !_currentFilter.hasFilters) return;
+    if (state is! SearchSuccess) return;
+    _bgSyncTimer?.cancel();
+    _bgSyncTimer = Timer(const Duration(milliseconds: 1800), () {
+      if (!mounted) return;
+      _cachedHiveBuiltAt = null;
+      _ref.invalidate(quickIndexProvider);
+      unawaited(refreshIfActive(forceRefresh: true));
+    });
+  }
+
+  bool _applyOfflineFallback() {
+    final localFallback = _searchLocalCatalog(
+      query: _currentQuery,
+      filter: _currentFilter,
+      limit: 50,
+      forceHiveRescan: true,
+    );
+    if (localFallback.isEmpty) return false;
+    state = SearchSuccess(
+      query: _currentQuery,
+      items: localFallback,
+      total: localFallback.length,
+      filter: _currentFilter,
+      page: 1,
+      hasMore: false,
+      isLoadingMore: false,
+      isRefining: false,
+    );
+    return true;
+  }
+
+  Future<void> _executeSearch({
+    bool showLoading = true,
+    bool forceRefresh = false,
+    bool forceOnline = false,
+  }) async {
     final gen = ++_searchGeneration;
     _activeCancelToken?.cancel('Superseded by newer search');
     final cancelToken = CancelToken();
@@ -454,6 +757,9 @@ class SearchNotifier extends StateNotifier<SearchState> {
     }
     try {
       final queryParams = _buildQueryParams(page: 1);
+      final networkParams = forceOnline
+          ? <String, dynamic>{...queryParams, 'force_online': true}
+          : queryParams;
       final cache = _ref.read(dataCacheServiceProvider);
       final raw = await cache.fetchWithTimestampCache<Map<String, dynamic>>(
         domain: CacheDomain.catalog,
@@ -461,7 +767,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
         networkFetch: () async {
           final res = await _dio.get(
             '/search',
-            queryParameters: queryParams,
+            queryParameters: networkParams,
             cancelToken: cancelToken,
           );
           return res.data as Map<String, dynamic>;
@@ -469,6 +775,7 @@ class SearchNotifier extends StateNotifier<SearchState> {
         parser: (r) => r as Map<String, dynamic>,
         isValidCache: _hasNonEmptySearchItems,
         shouldCacheNetworkJson: _hasNonEmptySearchItems,
+        forceRefresh: forceRefresh,
       );
 
       if (!mounted || gen != _searchGeneration) return;
@@ -476,14 +783,19 @@ class SearchNotifier extends StateNotifier<SearchState> {
       final List<dynamic> rawItems = raw['items'] ?? [];
       final total = raw['total'] as int? ?? rawItems.length;
 
-      final items = rawItems
+      final rawList = rawItems
           .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
+          .where((a) => !_filter18Plus || !a.is18Plus)
           .toList();
+      final items = dedupeAnimeResults(rawList);
+      final adjustedTotal = items.length < rawList.length
+          ? (total - (rawList.length - items.length)).clamp(items.length, total)
+          : total;
       final hasNext = (raw['has_next'] as bool?) ?? (rawItems.length >= 25);
       final success = SearchSuccess(
         query: _currentQuery,
         items: items,
-        total: total,
+        total: adjustedTotal,
         filter: _currentFilter,
         page: 1,
         hasMore: hasNext,
@@ -491,7 +803,13 @@ class SearchNotifier extends StateNotifier<SearchState> {
         isRefining: false,
       );
       state = success;
-      _cacheResult(_cacheKey(queryParams), success);
+      if (items.isNotEmpty) {
+        _cacheResult(_cacheKey(queryParams), success);
+        final quickIdx = _ref.read(quickIndexProvider);
+        if (quickIdx.hasValue && (quickIdx.valueOrNull?.isEmpty ?? false)) {
+          _ref.invalidate(quickIndexProvider);
+        }
+      }
 
       if (_currentQuery.isNotEmpty && items.isNotEmpty) {
         _ref.read(recentSearchesProvider.notifier).addSearch(_currentQuery);
@@ -507,14 +825,18 @@ class SearchNotifier extends StateNotifier<SearchState> {
           gen != _searchGeneration) {
         return;
       }
-      state = SearchError(
-        AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'search results'),
-      );
+      if (!_applyOfflineFallback()) {
+        state = SearchError(
+          AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'search results'),
+        );
+      }
     } catch (e) {
       if (!mounted || gen != _searchGeneration) return;
-      state = SearchError(
-        AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'search results'),
-      );
+      if (!_applyOfflineFallback()) {
+        state = SearchError(
+          AppErrorFormatter.friendlyMessage(e, fallbackSubject: 'search results'),
+        );
+      }
     }
   }
 
@@ -556,14 +878,17 @@ class SearchNotifier extends StateNotifier<SearchState> {
       final hasNext = (raw['has_next'] as bool?) ?? (rawItems.length >= 25);
       final newItems = rawItems
           .map((e) => AnimeModel.fromJson(e as Map<String, dynamic>))
+          .where((a) => !_filter18Plus || !a.is18Plus)
           .toList();
 
       final existingIds = latest.items.map((e) => e.id).toSet();
       final filteredNew =
           newItems.where((e) => !existingIds.contains(e.id)).toList();
 
+      final combined = dedupeAnimeResults([...latest.items, ...filteredNew]);
+
       state = latest.copyWith(
-        items: [...latest.items, ...filteredNew],
+        items: combined,
         page: nextPage,
         hasMore: hasNext && newItems.isNotEmpty,
         isLoadingMore: false,
@@ -587,30 +912,47 @@ class SearchNotifier extends StateNotifier<SearchState> {
   @override
   void dispose() {
     _debounce?.cancel();
+    _bgSyncTimer?.cancel();
     _activeCancelToken?.cancel('Disposed');
     super.dispose();
   }
 }
 
 final searchProvider = StateNotifierProvider<SearchNotifier, SearchState>((ref) {
-  return SearchNotifier(ref, ref.watch(dioProvider));
+  final notifier = SearchNotifier(ref, ref.watch(dioProvider));
+  ref.listen<int>(bgSyncHintSignalProvider, (prev, next) {
+    if (prev != null && next != prev) {
+      notifier.scheduleBgSyncRefresh();
+    }
+  });
+  ref.listen<bool>(userPreferencesProvider.select((p) => p.filter18Plus), (prev, next) {
+    if (prev != null && next != prev) {
+      notifier.resetForPreferenceChange();
+    }
+  });
+  return notifier;
 });
 
 final quickIndexProvider = FutureProvider<List<AnimeModel>>((ref) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
 
   return cache.fetchWithTimestampCache<List<AnimeModel>>(
     domain: CacheDomain.catalog,
-    key: 'search_quick_index',
+    key: 'search_quick_index_f18_$filter18Plus',
     networkFetch: () async {
-      final res = await dio.get('/search/quick-index', queryParameters: {'limit': 1200});
+      final res = await dio.get(
+        '/search/quick-index',
+        queryParameters: {'limit': 1200, 'filter_18_plus': filter18Plus},
+      );
       return res.data as Map<String, dynamic>;
     },
     parser: (raw) {
       final items = ((raw as Map<String, dynamic>)['items'] as List<dynamic>? ?? []);
       return items
           .map((e) => AnimeModel.fromJson(Map<String, dynamic>.from(e as Map)))
+          .where((a) => !filter18Plus || !a.is18Plus)
           .toList();
     },
     isValidCache: (items) => items.isNotEmpty,
@@ -624,12 +966,13 @@ final suggestionsProvider =
   if (clean.length < 2) return [];
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
   return cache.fetchWithTimestampCache<List<String>>(
     domain: CacheDomain.catalog,
-    key: 'search_suggestions_${clean.toLowerCase()}',
+    key: 'search_suggestions_f18_${filter18Plus}_${clean.toLowerCase()}',
     networkFetch: () async {
       final res = await dio.get('/search/suggestions',
-          queryParameters: {'q': clean, 'limit': 6});
+          queryParameters: {'q': clean, 'limit': 6, 'filter_18_plus': filter18Plus});
       return res.data as List<dynamic>;
     },
     parser: (raw) => (raw as List<dynamic>)
@@ -638,7 +981,27 @@ final suggestionsProvider =
         .toList(),
     isValidCache: (items) => items.isNotEmpty,
     shouldCacheNetworkJson: (raw) => raw is List && raw.isNotEmpty,
-    offlineFallback: () => [],
+    offlineFallback: () {
+      final quickIndex = ref.read(quickIndexProvider).valueOrNull ?? const <AnimeModel>[];
+      final local = <AnimeModel>[...quickIndex];
+      try {
+        for (final raw in cache.readCachedAnimeMaps()) {
+          local.add(AnimeModel.fromJson(raw));
+        }
+      } catch (_) {}
+      final deduped = SearchNotifier.dedupeAnimeResults(local)
+          .where((a) => !filter18Plus || !a.is18Plus);
+      final q = clean.toLowerCase();
+      return deduped
+          .where((a) =>
+              a.titleRomaji.toLowerCase().contains(q) ||
+              (a.titleEnglish?.toLowerCase().contains(q) ?? false) ||
+              (a.titleNative?.toLowerCase().contains(q) ?? false))
+          .map((a) => a.titleRomaji)
+          .where((s) => s.isNotEmpty)
+          .take(6)
+          .toList();
+    },
   );
 });
 
@@ -712,11 +1075,15 @@ class SearchDiscoveryMetadata {
 final searchDiscoveryProvider = FutureProvider<SearchDiscoveryMetadata>((ref) async {
   final dio = ref.watch(dioProvider);
   final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
   return cache.fetchWithTimestampCache<SearchDiscoveryMetadata>(
     domain: CacheDomain.catalog,
-    key: 'search_discovery_metadata',
+    key: 'search_discovery_metadata_f18_$filter18Plus',
     networkFetch: () async {
-      final res = await dio.get('/search/discovery');
+      final res = await dio.get(
+        '/search/discovery',
+        queryParameters: {'filter_18_plus': filter18Plus},
+      );
       return res.data as Map<String, dynamic>;
     },
     parser: (raw) => SearchDiscoveryMetadata.fromJson(raw as Map<String, dynamic>),

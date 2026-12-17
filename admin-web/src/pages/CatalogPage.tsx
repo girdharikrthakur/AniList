@@ -21,7 +21,7 @@ import {
   IconArrowUp,
   IconRefresh,
 } from '../components/MinimalistIcons';
-import { adminApi } from '../lib/api';
+import { adminApi, resolveMediaUrl } from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { CustomSelect } from '../components/CustomDropdown';
@@ -77,6 +77,12 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
     currentUserRole === 'admin' ||
     currentUserRole === 'catalog_editor';
   const canDelete = currentUserRole === 'admin' || currentUserRole === 'super_admin';
+
+  const integritySummaryQuery = useQuery({
+    queryKey: ['admin-catalog-integrity-summary'],
+    queryFn: () => adminApi.getCatalogIntegritySummary(),
+    staleTime: 30_000,
+  });
 
   const syncTagsMutation = useMutation({
     mutationFn: () => adminApi.syncCatalogTags(),
@@ -352,7 +358,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
             <div className="flex items-center gap-3 min-w-[240px]">
               {row.cover_image_large ? (
                 <img
-                  src={row.cover_image_large}
+                  src={resolveMediaUrl(row.cover_image_large)}
                   alt={row.title_romaji}
                   className="h-10 w-8 rounded object-cover shrink-0 border border-slate-200 dark:border-white/10"
                   loading="lazy"
@@ -366,9 +372,13 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                 </div>
               )}
               <div className="min-w-0">
-                <div className="font-semibold text-slate-900 dark:text-slate-100 truncate text-xs">
+                <button
+                  type="button"
+                  onClick={() => onInspectAnime(row.id)}
+                  className="text-left font-semibold text-slate-900 dark:text-slate-100 hover:text-orange-600 dark:hover:text-orange-400 hover:underline focus:underline truncate text-xs cursor-pointer block max-w-full"
+                >
                   {row.title_english || row.title_romaji}
-                </div>
+                </button>
                 {row.title_english && row.title_english !== row.title_romaji && (
                   <div className="text-[11px] text-slate-400 truncate font-mono">
                     {row.title_romaji}
@@ -524,12 +534,34 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
       {/* Sticky Header & Filter Controls Area */}
       <div className="glass-surface-overlay sticky top-14 z-20 -mt-3 sm:-mt-4 lg:-mt-6 -mx-3 sm:-mx-4 lg:-mx-6 px-3 sm:px-4 lg:px-6 pt-3 sm:pt-4 lg:pt-4 pb-3 space-y-3 border-b border-slate-200/70 dark:border-white/[0.08] transition-colors">
         {/* Toolbar Header (Title & Main Action Buttons) */}
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 min-w-0">
+          <div className="min-w-0 space-y-1.5">
             <h2 className="text-xl font-bold tracking-tight">Catalog Data Grid</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Click any title to open the Slide-Over Inspector Drawer (metadata, episodes, streaming links).
             </p>
+            {integritySummaryQuery.data && (
+              <button
+                type="button"
+                onClick={onRepairAssets}
+                className="inline-flex max-w-full flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-slate-200/80 dark:border-white/10 bg-white/70 dark:bg-white/[0.03] px-2.5 py-1 text-[11px] font-medium text-slate-700 dark:text-slate-300 hover:border-orange-500/40 transition cursor-pointer"
+              >
+                <span className="font-bold text-orange-600 dark:text-orange-400 tabular-nums">
+                  {integritySummaryQuery.data.average_completeness_score.toFixed(1)}% Completeness
+                </span>
+                <span className="text-emerald-600 dark:text-emerald-400 tabular-nums">
+                  {integritySummaryQuery.data.healthy_count} Healthy
+                </span>
+                {integritySummaryQuery.data.needs_repair_count > 0 && (
+                  <span className="text-amber-600 dark:text-amber-400 tabular-nums">
+                    {integritySummaryQuery.data.needs_repair_count} Needs Repair
+                  </span>
+                )}
+                <span className="text-slate-400 tabular-nums">
+                  {integritySummaryQuery.data.storage_verified_count}/{integritySummaryQuery.data.total_active_anime} Storage OK
+                </span>
+              </button>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 items-center gap-2 w-full sm:w-auto">
@@ -779,8 +811,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                   return (
                     <div
                       key={anime.id}
-                      onClick={() => onInspectAnime(anime.id)}
-                      className={`group relative flex flex-col rounded-xl overflow-hidden border cursor-pointer transition duration-150 bg-slate-50 dark:bg-white/[0.02] hover:border-orange-500/50 hover:shadow-md ${
+                      className={`group relative flex flex-col rounded-xl overflow-hidden border transition duration-150 bg-slate-50 dark:bg-white/[0.02] hover:border-orange-500/50 hover:shadow-md ${
                         isSelected
                           ? 'border-orange-500 ring-2 ring-orange-500/30'
                           : 'border-slate-200 dark:border-white/10'
@@ -788,38 +819,41 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                     >
                       {/* Poster Image (3:4 ratio) */}
                       <div className="relative aspect-[3/4] w-full overflow-hidden bg-slate-200 dark:bg-white/5">
-                        {hasCover ? (
-                          <img
-                            src={anime.cover_image_large!}
-                            alt={title}
-                            loading="lazy"
-                            onError={(e) => {
-                              (e.target as HTMLElement).style.display = 'none';
-                            }}
-                            className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
-                          />
-                        ) : (
-                          <div className="flex h-full w-full items-center justify-center text-slate-400">
-                            <IconImageOff className="h-8 w-8 stroke-1" />
-                          </div>
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => onInspectAnime(anime.id)}
+                          aria-label={`Inspect ${title}`}
+                          className="block w-full h-full cursor-pointer"
+                        >
+                          {hasCover ? (
+                            <img
+                              src={resolveMediaUrl(anime.cover_image_large)}
+                              alt={title}
+                              loading="lazy"
+                              onError={(e) => {
+                                (e.target as HTMLElement).style.display = 'none';
+                              }}
+                              className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                            />
+                          ) : (
+                            <div className="flex h-full w-full items-center justify-center text-slate-400">
+                              <IconImageOff className="h-8 w-8 stroke-1" />
+                            </div>
+                          )}
+                        </button>
 
                         {/* Top Badges & Checkbox Overlay */}
                         <div className="absolute top-1.5 inset-x-1.5 flex items-center justify-between gap-1 z-10 pointer-events-none">
-                          <div
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              toggleRow(anime.id);
-                            }}
-                            className="pointer-events-auto h-5 w-5 rounded bg-black/60 backdrop-blur-xs flex items-center justify-center cursor-pointer border border-white/20 hover:border-orange-400 transition"
-                          >
+                          <label className="pointer-events-auto h-5 w-5 rounded bg-black/60 backdrop-blur-xs flex items-center justify-center cursor-pointer border border-white/20 hover:border-orange-400 transition">
                             <input
                               type="checkbox"
                               checked={isSelected}
-                              onChange={() => {}}
+                              onClick={(e) => e.stopPropagation()}
+                              onChange={() => toggleRow(anime.id)}
+                              aria-label={`Select ${title}`}
                               className="accent-orange-600 h-3 w-3 rounded cursor-pointer"
                             />
-                          </div>
+                          </label>
 
                           <div className="flex items-center gap-1">
                             {anime.is_custom && (
@@ -854,12 +888,14 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                       {/* Meta info */}
                       <div className="p-2 flex-1 flex flex-col justify-between">
                         <div>
-                          <div
+                          <button
+                            type="button"
+                            onClick={() => onInspectAnime(anime.id)}
                             title={title}
-                            className="text-[11px] font-semibold line-clamp-2 text-slate-900 dark:text-slate-100 group-hover:text-orange-600 dark:group-hover:text-orange-400 transition leading-snug"
+                            className="text-left text-[11px] font-semibold line-clamp-2 text-slate-900 dark:text-slate-100 group-hover:text-orange-600 dark:group-hover:text-orange-400 hover:underline focus:underline transition leading-snug cursor-pointer"
                           >
                             {title}
-                          </div>
+                          </button>
                           <div className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5 truncate">
                             {anime.season_year ? `${anime.season_year} · ` : ''}
                             {anime.episodes ? `${anime.episodes} eps` : anime.status?.toLowerCase().replace('_', ' ') || 'unknown'}
@@ -1020,8 +1056,7 @@ export const CatalogPage: React.FC<CatalogPageProps> = ({
                   table.getRowModel().rows.map((row) => (
                     <tr
                       key={row.id}
-                      onClick={() => onInspectAnime(row.original.id)}
-                      className="cursor-pointer hover:bg-slate-50 dark:hover:bg-white/[0.03] transition"
+                      className="hover:bg-slate-50 dark:hover:bg-white/[0.03] transition"
                     >
                       {row.getVisibleCells().map((cell) => (
                         <td key={cell.id} className="px-4 py-2.5 align-middle">

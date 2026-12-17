@@ -1,14 +1,14 @@
 import React, { useState } from 'react';
 import {
-  AlertCircle,
-  Eye,
-  EyeOff,
-  Copy,
-  Check,
-  ExternalLink,
-  ChevronRight,
-} from 'lucide-react';
+  IconAlertCircle,
+  IconCheck,
+  IconCopy,
+  IconExternalLink,
+  IconEyeOff,
+} from '../MinimalistIcons';
 import { BlockDocument, BlockNode, ViewportMode, normalizeToBlockDocument } from '../../types/blockEditor';
+import { sanitizeSafeUrl as sanitizeUrlSafe } from '../../lib/urlSafety';
+import { copyTextToClipboard } from '../../lib/clipboard';
 
 interface ArticleViewerProps {
   documentOrBlocks: BlockDocument | any[];
@@ -25,18 +25,7 @@ interface ArticleViewerProps {
 }
 
 const sanitizeSafeUrl = (raw?: string | null): string => {
-  if (!raw) return '#';
-  const trimmed = raw.trim();
-  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return trimmed;
-    }
-  } catch {
-    // Reject malformed or non-HTTP(S) schemes such as javascript:, data:, vbscript:
-  }
-  return '#';
+  return sanitizeUrlSafe(raw) ?? (raw?.trim().startsWith('/') && !raw?.trim().startsWith('//') ? raw.trim() : '#');
 };
 
 export const ArticleViewer: React.FC<ArticleViewerProps> = ({
@@ -58,9 +47,12 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
   const doc: BlockDocument = normalizeToBlockDocument(documentOrBlocks);
 
   const handleCopyCode = (text: string, key: string) => {
-    navigator.clipboard.writeText(text);
-    setCopiedCodeKey(key);
-    setTimeout(() => setCopiedCodeKey(null), 2000);
+    void copyTextToClipboard(text, {
+      onSuccess: () => {
+        setCopiedCodeKey(key);
+        setTimeout(() => setCopiedCodeKey(null), 2000);
+      },
+    });
   };
 
   const renderInlineMarkdown = (text: string, prefixKey: string): React.ReactNode => {
@@ -109,7 +101,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
         return (
           <a
             key={key}
-            href={linkMatch[2]}
+            href={sanitizeSafeUrl(linkMatch[2])}
             target="_blank"
             rel="noopener noreferrer"
             className="text-orange-500 underline underline-offset-2 hover:text-orange-600 dark:hover:text-orange-400"
@@ -215,7 +207,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
           >
             {node.attributes?.title && (
               <div className="flex items-center gap-2 font-bold text-sm mb-1">
-                <AlertCircle className="w-4 h-4 shrink-0" />
+                <IconAlertCircle className="w-4 h-4 shrink-0" />
                 <span>{node.attributes.title}</span>
               </div>
             )}
@@ -245,12 +237,12 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
               >
                 {copiedCodeKey === node.id ? (
                   <>
-                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                    <IconCheck className="w-3.5 h-3.5 text-emerald-400" />
                     <span className="text-emerald-400">Copied</span>
                   </>
                 ) : (
                   <>
-                    <Copy className="w-3.5 h-3.5" />
+                    <IconCopy className="w-3.5 h-3.5" />
                     <span>Copy</span>
                   </>
                 )}
@@ -300,7 +292,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
           >
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-2 text-xs font-bold text-amber-600 dark:text-amber-400">
-                <EyeOff className="w-4 h-4" />
+                <IconEyeOff className="w-4 h-4" />
                 <span>{node.attributes?.warning || 'Plot Spoiler Protection'}</span>
               </div>
               <button
@@ -319,14 +311,15 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
                 {renderInlineMarkdown(node.content || '', node.id)}
               </div>
             ) : (
-              <div
+              <button
+                type="button"
                 onClick={() =>
                   setRevealedSpoilers((prev) => ({ ...prev, [node.id]: true }))
                 }
-                className="py-6 rounded-xl bg-slate-900/10 dark:bg-white/5 border border-dashed border-amber-500/30 text-center cursor-pointer select-none text-xs text-amber-700 dark:text-amber-300 font-medium hover:bg-amber-500/10 transition"
+                className="w-full py-6 rounded-xl bg-slate-900/10 dark:bg-white/5 border border-dashed border-amber-500/30 text-center cursor-pointer select-none text-xs text-amber-700 dark:text-amber-300 font-medium hover:bg-amber-500/10 transition"
               >
                 Click to reveal hidden spoiler section
-              </div>
+              </button>
             )}
           </div>
         );
@@ -347,14 +340,15 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
       }
 
       case 'image': {
-        const url = node.attributes?.url;
-        if (!url) return null;
+        const rawUrl = node.attributes?.url;
+        const safeImgUrl = sanitizeSafeUrl(rawUrl);
+        if (!rawUrl || safeImgUrl === '#') return null;
 
         return (
           <figure key={node.id} className="my-6">
             <div className="rounded-2xl overflow-hidden border border-slate-200 dark:border-white/10 bg-slate-950 shadow-md">
               <img
-                src={url}
+                src={safeImgUrl}
                 alt={node.attributes?.alt || node.attributes?.caption || title || 'Post image'}
                 loading="lazy"
                 className="w-full h-auto max-h-[600px] object-contain mx-auto"
@@ -370,15 +364,15 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
       }
 
       case 'youtube': {
-        const videoId = node.attributes?.video_id;
-        if (!videoId) return null;
+        const rawVideoId = String(node.attributes?.video_id ?? '').trim();
+        if (!/^[A-Za-z0-9_-]{6,32}$/.test(rawVideoId)) return null;
 
         return (
           <div key={node.id} className="my-6">
             <div className="relative aspect-video rounded-2xl overflow-hidden border border-slate-800 bg-black shadow-lg">
               <iframe
                 title="Embedded YouTube Video"
-                src={`https://www.youtube.com/embed/${videoId}?rel=0`}
+                src={`https://www.youtube.com/embed/${encodeURIComponent(rawVideoId)}?rel=0`}
                 allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture"
                 allowFullScreen
                 className="w-full h-full border-none"
@@ -636,7 +630,7 @@ export const ArticleViewer: React.FC<ArticleViewerProps> = ({
               }`}
             >
               <span>{text}</span>
-              <ExternalLink className="w-3.5 h-3.5" />
+              <IconExternalLink className="w-3.5 h-3.5" />
             </a>
           </div>
         );

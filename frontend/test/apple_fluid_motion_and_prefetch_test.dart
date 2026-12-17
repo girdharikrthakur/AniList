@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anitrack/core/services/app_background_manager.dart';
@@ -5,14 +7,29 @@ import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/main.dart';
 
 void main() {
-  test('AppScrollBehavior returns Apple BouncingScrollPhysics universally', () {
+  test('AppScrollBehavior adapts scroll physics via PlatformGuard (Clamping on Android, Bouncing on iOS/Desktop)', () {
     const behavior = AppScrollBehavior();
     final BuildContext context = _MockBuildContext();
-    final physics = behavior.getScrollPhysics(context);
 
-    expect(physics, isA<BouncingScrollPhysics>());
-    expect((physics as BouncingScrollPhysics).parent,
-        isA<AlwaysScrollableScrollPhysics>());
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    try {
+      final androidPhysics = behavior.getScrollPhysics(context);
+      expect(androidPhysics, isA<ClampingScrollPhysics>());
+      expect((androidPhysics as ClampingScrollPhysics).parent,
+          isA<AlwaysScrollableScrollPhysics>());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
+
+    debugDefaultTargetPlatformOverride = TargetPlatform.iOS;
+    try {
+      final iosPhysics = behavior.getScrollPhysics(context);
+      expect(iosPhysics, isA<BouncingScrollPhysics>());
+      expect((iosPhysics as BouncingScrollPhysics).parent,
+          isA<AlwaysScrollableScrollPhysics>());
+    } finally {
+      debugDefaultTargetPlatformOverride = null;
+    }
   });
 
   test('AppBackgroundManager handles moveToBackground gracefully without throw',

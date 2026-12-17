@@ -15,6 +15,7 @@ import time
 from typing import Any, Dict, List, Optional
 import httpx
 from pydantic import BaseModel, Field
+from app.services.sync.http_pool import build_ssl_context
 
 logger = logging.getLogger("anitrack.content_studio.llm_client")
 
@@ -168,7 +169,9 @@ class LLMClient:
         t0 = time.perf_counter()
 
         try:
-            async with httpx.AsyncClient(timeout=8.0, follow_redirects=False) as client:
+            async with httpx.AsyncClient(
+                timeout=8.0, follow_redirects=False, verify=build_ssl_context()
+            ) as client:
                 if provider == "ollama":
                     base_url = (cfg.endpoint or "http://localhost:11434").rstrip("/")
                     resp = await client.get(f"{base_url}/api/tags")
@@ -329,7 +332,7 @@ class LLMClient:
         if provider == "ollama":
             url = endpoint or "http://localhost:11434"
             try:
-                async with httpx.AsyncClient(timeout=3.0) as client:
+                async with httpx.AsyncClient(timeout=3.0, verify=build_ssl_context()) as client:
                     resp = await client.get(f"{url.rstrip('/')}/api/tags")
                     raw = getattr(resp, "text", None)
                     if resp.status_code == 200 and (raw is None or (isinstance(raw, str) and raw.strip())):
@@ -521,7 +524,9 @@ class LLMClient:
         if json_mode:
             payload["format"] = "json"
 
-        async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
+        async with httpx.AsyncClient(
+            timeout=self.config.timeout_seconds, verify=build_ssl_context()
+        ) as client:
             resp = await client.post(f"{base_url}/api/generate", json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -566,7 +571,9 @@ class LLMClient:
             "generationConfig": generation_config,
         }
 
-        async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
+        async with httpx.AsyncClient(
+            timeout=self.config.timeout_seconds, verify=build_ssl_context()
+        ) as client:
             resp = await client.post(url, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -604,7 +611,9 @@ class LLMClient:
         if json_mode:
             payload["response_format"] = {"type": "json_object"}
 
-        async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
+        async with httpx.AsyncClient(
+            timeout=self.config.timeout_seconds, verify=build_ssl_context()
+        ) as client:
             resp = await client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
             if resp.status_code in {400, 422} and "response_format" in payload:
                 payload.pop("response_format", None)
@@ -643,7 +652,9 @@ class LLMClient:
         if sys_text:
             payload["system"] = sys_text
 
-        async with httpx.AsyncClient(timeout=self.config.timeout_seconds) as client:
+        async with httpx.AsyncClient(
+            timeout=self.config.timeout_seconds, verify=build_ssl_context()
+        ) as client:
             resp = await client.post(f"{base_url}/v1/messages", headers=headers, json=payload)
             resp.raise_for_status()
             data = resp.json()
@@ -756,36 +767,36 @@ class LLMClient:
                 "title": "5 Hidden Details You Missed",
                 "hook_slide": {
                     "headline": "Did You Catch These 5 Secrets?",
-                    "subheadline": "Swipe to see the foreshadowing most fans completely missed 👉",
-                    "design_instructions": "Dark gradient background, centered high-res character silhouette, bold white display font with amber accent.",
+                    "subheadline": "Swipe to see the foreshadowing most fans completely missed ->",
+                    "design_notes": "Dark gradient background, centered high-res character silhouette, bold white display font with amber accent.",
                 },
                 "slides": [
                     {
                         "slide_number": 1,
                         "title": "The Ancient Inscription",
                         "body": "The symbols on the protagonist's sword aren't gibberish—they foreshadow the true villain's identity.",
-                        "swipe_cue": "Swipe for secret #2 ➡️",
+                        "swipe_cue": "Swipe for secret #2 ->",
                     },
                     {
                         "slide_number": 2,
                         "title": "Color Palette Symbolism",
                         "body": "Every scene set in the past uses desaturated cyan, signaling an unreliable narrator.",
-                        "swipe_cue": "Next clue is wild ➡️",
+                        "swipe_cue": "Next clue is wild ->",
                     },
                     {
                         "slide_number": 3,
                         "title": "The Manga Contrast",
                         "body": "In the manga, this dialogue happened alone. The anime added witnesses to increase tension.",
-                        "swipe_cue": "Swipe to see the finale clue ➡️",
+                        "swipe_cue": "Swipe to see the finale clue ->",
                     },
                     {
                         "slide_number": 4,
                         "title": "Audio Easter Egg",
                         "body": "The background audio plays the main theme reversed right before the betrayal.",
-                        "swipe_cue": "Save this post for later ➡️",
+                        "swipe_cue": "Save this post for later ->",
                     },
                 ],
-                "caption": "Which of these details blew your mind the most? Drop your thoughts below and save this post so you don't lose it! 🎌\n\n#anime #anitrack #animecommunity #mangalove",
+                "caption": "Which of these details blew your mind the most? Drop your thoughts below and save this post so you don't lose it!\n\n#anime #anitrack #animecommunity #mangalove",
             })
 
         # Generic default JSON response

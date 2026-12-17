@@ -13,6 +13,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.time_utils import ensure_utc, utc_now
 from app.models.content_studio import ContentScheduleItem, GeneratedContentItem
 from app.schemas.content_studio import (
     ContentScheduleFilter,
@@ -37,20 +38,21 @@ class CalendarService:
         if not content_item:
             raise ValueError(f"Content item with id {payload.content_id} not found.")
 
+        now = utc_now()
         item = ContentScheduleItem(
             content_id=payload.content_id,
-            scheduled_for=payload.scheduled_for,
+            scheduled_for=ensure_utc(payload.scheduled_for) or now,
             platform=payload.platform,
             status=payload.status,
             notes=payload.notes,
-            created_at=datetime.utcnow(),
+            created_at=now,
         )
         db.add(item)
 
         # Update content status to scheduled if currently in idea/draft/approved
         if content_item.status in {"idea", "draft", "in_review", "approved"}:
             content_item.status = "scheduled"
-            content_item.updated_at = datetime.utcnow()
+            content_item.updated_at = now
 
         await db.commit()
         # Re-fetch with eager-loaded content_item to avoid MissingGreenlet on async lazy-load
@@ -82,6 +84,8 @@ class CalendarService:
             return None
 
         update_data = payload.model_dump(exclude_unset=True)
+        if "scheduled_for" in update_data and update_data["scheduled_for"] is not None:
+            update_data["scheduled_for"] = ensure_utc(update_data["scheduled_for"])
         for key, val in update_data.items():
             if hasattr(item, key):
                 setattr(item, key, val)
@@ -89,10 +93,10 @@ class CalendarService:
         # If marked as published, sync the content item status
         if payload.status == "published" and item.content_item:
             item.content_item.status = "published"
-            item.content_item.updated_at = datetime.utcnow()
+            item.content_item.updated_at = utc_now()
         elif payload.status == "cancelled" and item.content_item and item.content_item.status == "scheduled":
             item.content_item.status = "approved"
-            item.content_item.updated_at = datetime.utcnow()
+            item.content_item.updated_at = utc_now()
 
         await db.commit()
         await db.refresh(item)
@@ -110,7 +114,7 @@ class CalendarService:
 
         if item.content_item and item.content_item.status == "scheduled":
             item.content_item.status = "approved"
-            item.content_item.updated_at = datetime.utcnow()
+            item.content_item.updated_at = utc_now()
 
         await db.delete(item)
         await db.commit()
@@ -133,9 +137,9 @@ class CalendarService:
         if filter_params.status:
             query = query.where(ContentScheduleItem.status == filter_params.status)
         if filter_params.from_date:
-            query = query.where(ContentScheduleItem.scheduled_for >= filter_params.from_date)
+            query = query.where(ContentScheduleItem.scheduled_for >= ensure_utc(filter_params.from_date))
         if filter_params.to_date:
-            query = query.where(ContentScheduleItem.scheduled_for <= filter_params.to_date)
+            query = query.where(ContentScheduleItem.scheduled_for <= ensure_utc(filter_params.to_date))
 
         query = (
             query.order_by(ContentScheduleItem.scheduled_for.asc())

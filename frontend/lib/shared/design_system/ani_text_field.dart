@@ -1,6 +1,79 @@
+import 'dart:ui' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
+
+/// Shared non-bouncing clamping scroll physics for all [TextField] and
+/// [TextFormField] inputs so short text cannot be dragged into overscroll and
+/// long text clamps without rubber-band spring oscillation.
+const ScrollPhysics aniInputScrollPhysics = ClampingScrollPhysics();
+
+class _AniInputScrollBehavior extends MaterialScrollBehavior {
+  const _AniInputScrollBehavior();
+
+  @override
+  ScrollPhysics getScrollPhysics(BuildContext context) => aniInputScrollPhysics;
+
+  @override
+  Set<PointerDeviceKind> get dragDevices => const {
+        PointerDeviceKind.touch,
+        PointerDeviceKind.trackpad,
+        PointerDeviceKind.stylus,
+      };
+}
+
+/// Constrains an editable input subtree so mouse drags select text cleanly
+/// instead of grabbing/panning text horizontally, while touch/trackpad scrolls
+/// use [aniInputScrollPhysics] with zero elastic bounce.
+class AniInputScrollGuard extends StatelessWidget {
+  final Widget child;
+
+  const AniInputScrollGuard({super.key, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    return ScrollConfiguration(
+      behavior: const _AniInputScrollBehavior(),
+      child: child,
+    );
+  }
+}
+
+/// Complete borderless [InputDecoration] for container-wrapped inputs,
+/// disabling every theme border state and hover fill cleanly.
+InputDecoration aniBorderlessInputDecoration({
+  String? hintText,
+  TextStyle? hintStyle,
+  EdgeInsetsGeometry contentPadding = EdgeInsets.zero,
+  bool isDense = true,
+  Widget? prefixIcon,
+  Widget? suffixIcon,
+  BoxConstraints? prefixIconConstraints,
+  BoxConstraints? suffixIconConstraints,
+  String? counterText,
+}) {
+  return InputDecoration(
+    isDense: isDense,
+    filled: false,
+    hoverColor: Colors.transparent,
+    contentPadding: contentPadding,
+    hintText: hintText,
+    hintStyle: hintStyle,
+    prefixIcon: prefixIcon,
+    suffixIcon: suffixIcon,
+    prefixIconConstraints: prefixIconConstraints,
+    suffixIconConstraints: suffixIconConstraints,
+    counterText: counterText,
+    border: InputBorder.none,
+    enabledBorder: InputBorder.none,
+    focusedBorder: InputBorder.none,
+    disabledBorder: InputBorder.none,
+    errorBorder: InputBorder.none,
+    focusedErrorBorder: InputBorder.none,
+  );
+}
 
 class AniTextField extends StatefulWidget {
   final TextEditingController? controller;
@@ -107,30 +180,43 @@ class _AniTextFieldState extends State<AniTextField> {
         if (widget.labelText != null) ...[
           Text(
             widget.labelText!,
+            maxLines: 1,
+            softWrap: false,
+            overflow: TextOverflow.ellipsis,
             style: TextStyle(
               fontSize: 11.5,
               fontWeight: FontWeight.w600,
               color: colorScheme.onSurfaceVariant,
             ),
           ),
-          const SizedBox(height: 5),
+          SizedBox(height: context.aniSpacing.xs + 1.0),
         ],
         AnimatedContainer(
-          duration: const Duration(milliseconds: 180),
-          constraints: widget.maxLines == 1 ? BoxConstraints(minHeight: widget.height) : null,
+          duration: AniSurfaceStyle.isReducedMotion(context)
+              ? Duration.zero
+              : const Duration(milliseconds: 180),
+          constraints: widget.maxLines == 1
+              ? BoxConstraints(
+                  minHeight: widget.height == AppDimensions.controlMd
+                      ? context.aniSpacing.controlHeightMd
+                      : widget.height,
+                )
+              : null,
           decoration: BoxDecoration(
             color: bgColor,
-            borderRadius: BorderRadius.circular(widget.borderRadius ?? AppRadius.input),
+            borderRadius: BorderRadius.circular(
+              widget.borderRadius ?? AniSurfaceStyle.inputRadiusOf(context),
+            ),
             border: Border.all(color: borderColor, width: 1),
             boxShadow: _isFocused
-                ? [
-                    BoxShadow(
-                      color: colorScheme.primary.withValues(alpha: isDark ? 0.25 : 0.16),
-                      blurRadius: 6,
-                      spreadRadius: 0.5,
-                      offset: const Offset(0, 1),
-                    ),
-                  ]
+                ? AppShadows.customGlow(
+                    context,
+                    color: colorScheme.primary,
+                    alpha: isDark ? 0.25 : 0.16,
+                    blurRadius: 6,
+                    spreadRadius: 0.5,
+                    offset: const Offset(0, 1),
+                  )
                 : null,
           ),
           child: Row(
@@ -148,39 +234,40 @@ class _AniTextFieldState extends State<AniTextField> {
               ] else
                 const SizedBox(width: 10),
               Expanded(
-                child: TextFormField(
-                  controller: _effectiveController,
-                  focusNode: _effectiveFocusNode,
-                  autofocus: widget.autofocus,
-                  readOnly: widget.readOnly,
-                  obscureText: widget.isPassword && !_isPasswordVisible,
-                  keyboardType: widget.keyboardType,
-                  onChanged: widget.onChanged,
-                  onFieldSubmitted: widget.onSubmitted,
-                  validator: widget.validator,
-                  maxLines: widget.maxLines,
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    color: colorScheme.onSurface,
-                  ),
-                  decoration: InputDecoration(
-                    isDense: true,
-                    contentPadding: const EdgeInsets.symmetric(vertical: 7, horizontal: 0),
-                    hintText: widget.hintText,
-                    hintStyle: TextStyle(
-                      fontSize: 12,
-                      color: colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
+                child: AniInputScrollGuard(
+                  child: TextFormField(
+                    controller: _effectiveController,
+                    focusNode: _effectiveFocusNode,
+                    autofocus: widget.autofocus,
+                    readOnly: widget.readOnly,
+                    obscureText: widget.isPassword && !_isPasswordVisible,
+                    keyboardType: widget.keyboardType,
+                    scrollPhysics: aniInputScrollPhysics,
+                    onChanged: widget.onChanged,
+                    onFieldSubmitted: widget.onSubmitted,
+                    validator: widget.validator,
+                    maxLines: widget.maxLines,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: colorScheme.onSurface,
                     ),
-                    border: InputBorder.none,
-                    enabledBorder: InputBorder.none,
-                    focusedBorder: InputBorder.none,
-                    errorBorder: InputBorder.none,
-                    focusedErrorBorder: InputBorder.none,
+                    decoration: aniBorderlessInputDecoration(
+                      contentPadding: EdgeInsets.symmetric(
+                        vertical: context.aniSpacing.sm - 1.0,
+                        horizontal: 0,
+                      ),
+                      hintText: widget.hintText,
+                      hintStyle: TextStyle(
+                        fontSize: 12,
+                        color: colorScheme.onSurfaceVariant.withValues(alpha: 0.65),
+                      ),
+                    ),
                   ),
                 ),
               ),
               if (widget.showClearButton && _hasText)
                 IconButton(
+                  tooltip: 'Clear text',
                   visualDensity: VisualDensity.compact,
                   icon: const Icon(Symbols.close, size: 16),
                   onPressed: () {
@@ -190,6 +277,7 @@ class _AniTextFieldState extends State<AniTextField> {
                 ),
               if (widget.isPassword)
                 IconButton(
+                  tooltip: _isPasswordVisible ? 'Hide password' : 'Show password',
                   visualDensity: VisualDensity.compact,
                   icon: Icon(
                     _isPasswordVisible ? Symbols.visibility_off : Symbols.visibility,

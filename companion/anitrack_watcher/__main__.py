@@ -1,10 +1,54 @@
 import argparse
+from contextlib import contextmanager
 import os
+from pathlib import Path
 import sys
 import time
+from typing import Iterator
 
 from companion.anitrack_watcher.players import MpvIpcPlayerSource, VlcHttpPlayerSource
 from companion.anitrack_watcher.watcher import DesktopScrobbleClient, run_once
+
+
+@contextmanager
+def _single_watcher_lock(lock_path: Path) -> Iterator[bool]:
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    fh = open(lock_path, "a+")
+    locked = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                locked = True
+            except OSError:
+                locked = False
+        else:
+            import fcntl
+
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except OSError:
+                locked = False
+        yield locked
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    fh.seek(0)
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
 
 
 def main() -> int:
@@ -22,26 +66,32 @@ def main() -> int:
         print("Error: --token or ANITRACK_SCROBBLE_TOKEN is required.", file=sys.stderr)
         return 1
 
-    client = DesktopScrobbleClient(
-        api_base_url=args.api_url,
-        scrobble_token=args.token,
-        threshold_percent=args.threshold,
-    )
-    sources = [
-        MpvIpcPlayerSource(),
-        VlcHttpPlayerSource(port=args.vlc_port, password=args.vlc_password),
-    ]
+    lock_path = Path.home() / ".anitrack_watcher" / "watcher.lock"
+    with _single_watcher_lock(lock_path) as acquired:
+        if not acquired:
+            print("Error: AniTrack Desktop Media Watcher is already running.", file=sys.stderr)
+            return 2
 
-    if args.once:
-        run_once(sources, client)
-        return 0
+        client = DesktopScrobbleClient(
+            api_base_url=args.api_url,
+            scrobble_token=args.token,
+            threshold_percent=args.threshold,
+        )
+        sources = [
+            MpvIpcPlayerSource(),
+            VlcHttpPlayerSource(port=args.vlc_port, password=args.vlc_password),
+        ]
 
-    try:
-        while True:
+        if args.once:
             run_once(sources, client)
-            time.sleep(max(1.0, args.interval))
-    except KeyboardInterrupt:
-        return 0
+            return 0
+
+        try:
+            while True:
+                run_once(sources, client)
+                time.sleep(max(1.0, args.interval))
+        except KeyboardInterrupt:
+            return 0
 
 
 if __name__ == "__main__":

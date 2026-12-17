@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.time_utils import utc_now
+from app.db.query_utils import escape_like
 from app.models.content_studio import GeneratedContentItem
 from app.schemas.content_studio import (
     GeneratedContentFilter,
@@ -55,8 +56,8 @@ class LibraryService:
             status=payload.status,
             version=payload.version,
             parent_id=payload.parent_id,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=utc_now(),
+            updated_at=utc_now(),
         )
         db.add(item)
         await db.commit()
@@ -102,7 +103,7 @@ class LibraryService:
             if hasattr(item, key):
                 setattr(item, key, val)
 
-        item.updated_at = datetime.utcnow()
+        item.updated_at = utc_now()
         await db.commit()
         await db.refresh(item)
         return item
@@ -135,12 +136,12 @@ class LibraryService:
             base_query = base_query.where(GeneratedContentItem.anime_id == filter_params.anime_id)
         if filter_params.character_id:
             base_query = base_query.where(GeneratedContentItem.character_id == filter_params.character_id)
-        if filter_params.search:
-            search_pat = f"%{filter_params.search}%"
+        if filter_params.search and filter_params.search.strip():
+            search_pat = f"%{escape_like(filter_params.search.strip())}%"
             base_query = base_query.where(
-                (GeneratedContentItem.title.ilike(search_pat))
-                | (GeneratedContentItem.topic.ilike(search_pat))
-                | (GeneratedContentItem.script_body.ilike(search_pat))
+                (GeneratedContentItem.title.ilike(search_pat, escape="\\"))
+                | (GeneratedContentItem.topic.ilike(search_pat, escape="\\"))
+                | (GeneratedContentItem.script_body.ilike(search_pat, escape="\\"))
             )
 
         # Count total
@@ -213,8 +214,8 @@ class LibraryService:
             status="draft",
             version=next_version,
             parent_id=root_id,
-            created_at=datetime.utcnow(),
-            updated_at=datetime.utcnow(),
+            created_at=utc_now(),
+            updated_at=utc_now(),
         )
 
         if updates:

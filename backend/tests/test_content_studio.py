@@ -813,3 +813,196 @@ async def test_fastapi_content_studio_endpoints(test_auth_users):
                 assert expected_first in p_json["models_available"]
                 if prov == "gemini":
                     assert "text-embedding-004" not in p_json["models_available"]
+
+
+async def test_content_studio_regression_fixes():
+    """Regression coverage for Carousel payload extraction, research scaling/extraction, and editor RBAC."""
+    import uuid
+    from unittest.mock import patch
+    import httpx
+    from httpx import ASGITransport, AsyncClient
+    from app.auth.jwt import create_access_token
+    from app.models.user import User
+    from tests.conftest import fastapi_app, test_session_factory
+
+    suffix = uuid.uuid4().hex[:8]
+    async with test_session_factory() as session:
+        super_user = User(
+            email=f"cs_super_{suffix}@example.com",
+            username=f"cs_super_{suffix}",
+            role="super_admin",
+            is_verified=True,
+            is_active=True,
+        )
+        editor_user = User(
+            email=f"cs_editor_{suffix}@example.com",
+            username=f"cs_editor_{suffix}",
+            role="catalog_editor",
+            is_verified=True,
+            is_active=True,
+        )
+        session.add_all([super_user, editor_user])
+        await session.commit()
+        await session.refresh(super_user)
+        await session.refresh(editor_user)
+
+        super_token = create_access_token({"sub": str(super_user.id), "role": super_user.role})
+        editor_token = create_access_token({"sub": str(editor_user.id), "role": editor_user.role})
+
+    super_headers = {"Authorization": f"Bearer {super_token}"}
+    editor_headers = {"Authorization": f"Bearer {editor_token}"}
+
+    async with AsyncClient(transport=ASGITransport(app=fastapi_app), base_url="http://test") as client:
+        # 1. RBAC on Content Studio settings
+        r_set = await client.patch(
+            "/api/v1/content-studio/settings",
+            headers=super_headers,
+            json={
+                "llm_provider": "ollama",
+                "llm_endpoint": "http://127.0.0.1:19999",
+                "llm_model": "llama3.3:latest",
+                "llm_api_key": "sk-test-regression-secret",
+            },
+        )
+        assert r_set.status_code == 200
+
+        try:
+            r_editor_get = await client.get("/api/v1/content-studio/settings", headers=editor_headers)
+            assert r_editor_get.status_code == 200
+            editor_settings = r_editor_get.json()
+            assert editor_settings["has_api_key"] is False
+            assert editor_settings["api_key_masked"] is None
+
+            r_super_get = await client.get("/api/v1/content-studio/settings", headers=super_headers)
+            assert r_super_get.status_code == 200
+            assert r_super_get.json()["has_api_key"] is True
+            assert bool(r_super_get.json()["api_key_masked"])
+
+            r_editor_patch = await client.patch(
+                "/api/v1/content-studio/settings",
+                headers=editor_headers,
+                json={"llm_model": "unauthorized-edit"},
+            )
+            assert r_editor_patch.status_code == 403
+
+            orig_post = httpx.AsyncClient.post
+
+            async def _offline_post(self_client, url, *args, **kwargs):
+                url_str = str(url)
+                if url_str.startswith("/") or url_str.startswith("http://test"):
+                    return await orig_post(self_client, url, *args, **kwargs)
+                raise httpx.ConnectError("mock offline")
+
+            with patch("httpx.AsyncClient.post", new=_offline_post):
+                # 2. Invalid platform must reject with 422
+                r_invalid = await client.post(
+                    "/api/v1/content-studio/generate",
+                    headers=editor_headers,
+                    json={
+                        "topic": "Frieren Season 2",
+                        "platform": "invalid_channel",
+                        "tone": "engaging",
+                    },
+                )
+                assert r_invalid.status_code == 422
+
+                # 3. Carousel generation on unified /generate endpoint (slides_breakdown + hook + hashtags)
+                r_car = await client.post(
+                    "/api/v1/content-studio/generate",
+                    headers=editor_headers,
+                    json={
+                        "topic": "Frieren Beyond Journey's End",
+                        "platform": "carousel",
+                        "tone": "engaging",
+                        "target_audience": "lore",
+                        "include_spoilers": True,
+                    },
+                )
+                assert r_car.status_code == 200
+                car_data = r_car.json()
+                assert car_data["platform"] == "carousel"
+                assert isinstance(car_data.get("slides_breakdown"), list)
+                assert len(car_data["slides_breakdown"]) > 0
+                assert any(
+                    isinstance(s, dict) and s.get("header") and s.get("body")
+                    for s in car_data["slides_breakdown"]
+                )
+                assert isinstance(car_data.get("hashtags"), list) and len(car_data["hashtags"]) > 0
+                assert bool(car_data.get("hook"))
+
+                # Save generated carousel draft to Library before repurposing
+                r_save_car = await client.post(
+                    "/api/v1/content-studio/library",
+                    headers=editor_headers,
+                    json={
+                        "title": car_data["title"],
+                        "platform": "carousel",
+                        "format": car_data["format"],
+                        "topic": car_data["topic"],
+                        "script_body": car_data.get("script_body"),
+                        "description": car_data.get("description"),
+                        "hook": car_data.get("hook"),
+                        "hashtags": car_data.get("hashtags"),
+                        "visual_concept": car_data.get("visual_concept"),
+                        "status": "draft",
+                    },
+                )
+                assert r_save_car.status_code == 200
+                item_id = r_save_car.json()["id"]
+                assert item_id > 0
+
+                # 4. Repurpose carousel + multi-platform fan-out without hook_slide AttributeError
+                r_rep = await client.post(
+                    f"/api/v1/content-studio/content/{item_id}/repurpose",
+                    headers=editor_headers,
+                    json={
+                        "target_platforms": ["shorts", "carousel", "x_thread", "facebook"],
+                        "tone": "engaging",
+                        "include_spoilers": False,
+                    },
+                )
+                assert r_rep.status_code == 200
+
+                r_list = await client.get("/api/v1/content-studio/library?limit=20", headers=editor_headers)
+                assert r_list.status_code == 200
+                repurposed_platforms = {
+                    item["platform"]
+                    for item in r_list.json().get("items", [])
+                    if item.get("parent_id") == item_id or item.get("topic") == car_data["topic"]
+                }
+                assert {"shorts", "carousel", "x_thread", "facebook"}.issubset(repurposed_platforms)
+
+                # 5. Research persistence (0-100 reliability scale) & extract ("statement" -> "claim")
+                r_query = f"Frieren Mage Exam Arc timeline {suffix}"
+                r_res = await client.post(
+                    "/api/v1/content-studio/research",
+                    headers=editor_headers,
+                    json={
+                        "query": r_query,
+                        "source_names": ["AniList", "Studio Madhouse"],
+                        "save": True,
+                    },
+                )
+                assert r_res.status_code == 200
+
+                r_res_list = await client.get("/api/v1/content-studio/research?limit=20", headers=editor_headers)
+                assert r_res_list.status_code == 200
+                matching_records = [rec for rec in r_res_list.json() if rec.get("query") == r_query]
+                assert len(matching_records) == 1
+                rec = matching_records[0]
+                assert 1.0 < rec["reliability_score"] <= 100.0
+
+                r_extract = await client.post(
+                    f"/api/v1/content-studio/research/{rec['id']}/extract",
+                    headers=editor_headers,
+                )
+                assert r_extract.status_code == 200
+                extracted = r_extract.json()
+                assert isinstance(extracted, list) and len(extracted) > 0
+                assert all(isinstance(f.get("claim"), str) and len(f["claim"].strip()) > 0 for f in extracted)
+        finally:
+            await client.patch(
+                "/api/v1/content-studio/settings",
+                headers=super_headers,
+                json={"clear_api_key": True, "llm_endpoint": "http://localhost:11434"},
+            )

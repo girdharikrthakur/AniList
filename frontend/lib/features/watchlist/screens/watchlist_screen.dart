@@ -1,28 +1,28 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/constants/app_breakpoints.dart';
-import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/l10n/anime_l10n_mapper.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/providers/shell_top_bar_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/ambient_glass_background.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/ani_scroll_controller.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
+import 'package:anitrack/core/widgets/ani_shell_top_bar.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
-import 'package:anitrack/features/scrobble/providers/scrobble_provider.dart';
-import 'package:anitrack/features/scrobble/widgets/scrobble_activity_sheet.dart';
 import 'package:anitrack/features/watchlist/models/watchlist_model.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
 import 'package:anitrack/features/watchlist/widgets/empty_watchlist_shelf.dart';
 import 'package:anitrack/features/watchlist/widgets/watchlist_entry_editor_sheet.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
+import 'package:anitrack/shared/widgets/anime_card.dart';
 import 'package:anitrack/shared/widgets/anime_card_compact.dart';
+import 'package:anitrack/shared/widgets/anime_grid_delegate.dart';
 import 'package:anitrack/shared/widgets/anime_quick_peek_modal.dart';
-import 'package:anitrack/shared/widgets/anime_reminder_bell.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
@@ -43,77 +43,11 @@ enum _WatchlistSort {
 class WatchlistScreen extends ConsumerStatefulWidget {
   const WatchlistScreen({super.key});
 
-  @override
-  ConsumerState<WatchlistScreen> createState() => _WatchlistScreenState();
-}
-
-class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
-    with SingleTickerProviderStateMixin {
-  late final TabController _tabController;
-  final TextEditingController _listFilterController = TextEditingController();
-  String _listFilterText = '';
-  bool _isSearching = false;
-  bool _isPosterGrid = false;
-  _WatchlistSort _sortBy = _WatchlistSort.defaultOrder;
-  int _activeTabIndex = 0;
-
-  static const List<String> _statusKeys = [
-    'ALL',
-    'WATCHING',
-    'PLAN_TO_WATCH',
-    'COMPLETED',
-    'PAUSED',
-    'DROPPED',
-  ];
-
-  @override
-  void initState() {
-    super.initState();
-    _tabController = TabController(length: _statusKeys.length, vsync: this);
-    _tabController.addListener(_onTabChanged);
-  }
-
-  void _onTabChanged() {
-    if (_tabController.index != _activeTabIndex) {
-      setState(() => _activeTabIndex = _tabController.index);
-      final key = _statusKeys[_activeTabIndex];
-      final tint = key == 'ALL' ? null : _statusColor(key);
-      if (ref.read(ambientWatchlistTintProvider) != tint) {
-        ref.read(ambientWatchlistTintProvider.notifier).state = tint;
-      }
-    }
-  }
-
-  @override
-  void dispose() {
-    _tabController.removeListener(_onTabChanged);
-    _tabController.dispose();
-    _listFilterController.dispose();
-    super.dispose();
-  }
-
-  String _normalizeStatus(String raw) {
-    final upper = raw.trim().toUpperCase();
-    return upper == 'ON_HOLD' ? 'PAUSED' : upper;
-  }
-
-  Color _statusColor(String rawStatus) {
-    return switch (_normalizeStatus(rawStatus)) {
-      'WATCHING' => AppColors.watching,
-      'PLAN_TO_WATCH' => AppColors.planToWatch,
-      'COMPLETED' => AppColors.completed,
-      'PAUSED' => AppColors.paused,
-      'DROPPED' => AppColors.dropped,
-      _ => AppColors.planToWatch,
-    };
-  }
-
-  String _tabLabelFor(BuildContext context, String statusKey) {
-    if (statusKey == 'ALL') return context.l10n.searchChipAll;
-    return AnimeL10nMapper.watchlistStatus(context.l10n, statusKey);
-  }
-
-  Future<void> _triggerAniListSync(BuildContext context) async {
+  /// Runs bidirectional AniList watchlist sync with interactive conflict resolution.
+  static Future<void> triggerAniListSync(
+    BuildContext context,
+    WidgetRef ref,
+  ) async {
     InAppNotification.refreshing(context, 'Synchronizing with AniList...');
     try {
       final result = await ref
@@ -130,7 +64,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
               constraints: const BoxConstraints(maxWidth: 440),
               child: GlassContainer(
                 padding: const EdgeInsets.all(20),
-                borderRadius: BorderRadius.circular(16),
+                borderRadius: AniSurfaceStyle.dialogBorderRadiusOf(dCtx),
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -194,6 +128,77 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
     }
   }
 
+  @override
+  ConsumerState<WatchlistScreen> createState() => _WatchlistScreenState();
+}
+
+class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
+    with SingleTickerProviderStateMixin {
+  late final TabController _tabController;
+  final TextEditingController _listFilterController = TextEditingController();
+  String _listFilterText = '';
+  bool _isPosterGrid = false;
+  _WatchlistSort _sortBy = _WatchlistSort.defaultOrder;
+  int _activeTabIndex = 0;
+
+  static const List<String> _statusKeys = [
+    'ALL',
+    'WATCHING',
+    'REWATCHING',
+    'PLAN_TO_WATCH',
+    'COMPLETED',
+    'PAUSED',
+    'DROPPED',
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _tabController = TabController(length: _statusKeys.length, vsync: this);
+    _tabController.addListener(_onTabChanged);
+  }
+
+  void _onTabChanged() {
+    if (_tabController.index != _activeTabIndex) {
+      setState(() => _activeTabIndex = _tabController.index);
+      final key = _statusKeys[_activeTabIndex];
+      final tint = key == 'ALL' ? null : _statusColor(key);
+      if (ref.read(ambientWatchlistTintProvider) != tint) {
+        ref.read(ambientWatchlistTintProvider.notifier).state = tint;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _tabController.removeListener(_onTabChanged);
+    _tabController.dispose();
+    _listFilterController.dispose();
+    super.dispose();
+  }
+
+  String _normalizeStatus(String raw) {
+    final upper = raw.trim().toUpperCase();
+    return upper == 'ON_HOLD' ? 'PAUSED' : upper;
+  }
+
+  Color _statusColor(String rawStatus) {
+    return switch (_normalizeStatus(rawStatus)) {
+      'WATCHING' => AppColors.watching,
+      'REWATCHING' => AppColors.rewatching,
+      'PLAN_TO_WATCH' => AppColors.planToWatch,
+      'COMPLETED' => AppColors.completed,
+      'PAUSED' => AppColors.paused,
+      'DROPPED' => AppColors.dropped,
+      _ => AppColors.planToWatch,
+    };
+  }
+
+  String _tabLabelFor(BuildContext context, String statusKey) {
+    if (statusKey == 'ALL') return context.l10n.searchChipAll;
+    return AnimeL10nMapper.watchlistStatus(context.l10n, statusKey);
+  }
+
   List<WatchlistEntryModel> _applySortAndFilter(
     List<WatchlistEntryModel> source,
     String queryLower,
@@ -255,7 +260,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
         decoration: BoxDecoration(
           color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(10),
+          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
           border: Border.all(
             color: colorScheme.outlineVariant.withValues(alpha: 0.25),
             width: 1,
@@ -346,87 +351,35 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
     final meanScore = userScoreCount == 0
         ? '—'
         : (userScoreSum / userScoreCount).toStringAsFixed(1);
+    final isInlineSearching = ref.watch(watchlistInlineSearchVisibleProvider);
+    ref.listen<bool>(watchlistInlineSearchVisibleProvider, (prev, next) {
+      if (prev == true && !next && _listFilterText.isNotEmpty) {
+        _listFilterController.clear();
+        setState(() => _listFilterText = '');
+      }
+    });
+
     final queryLower = _listFilterText.trim().toLowerCase();
+    final topClearance = AniShellTopBarScope.clearanceOf(context);
 
     return Scaffold(
-      appBar: AppBar(
-        title: Text(l10n.watchlistTitle),
-        actions: [
-          IconButton(
-            icon: Icon(_isSearching ? Symbols.close : Symbols.search),
-            tooltip: _isSearching
-                ? l10n.watchlistCloseSearch
-                : l10n.watchlistFilterTooltip,
-            onPressed: () {
-              setState(() {
-                _isSearching = !_isSearching;
-                if (!_isSearching) {
-                  _listFilterController.clear();
-                  _listFilterText = '';
-                }
-              });
-            },
-          ),
-          if (!isAuthenticated)
-            Padding(
-              padding: const EdgeInsets.only(right: 4),
-              child: AniButton.ghost(
-                size: AniButtonSize.small,
-                icon: Symbols.login,
-                label: l10n.watchlistSignIn,
-                onPressed: () => context.push(AppRoutes.login),
-              ),
-            )
-          else ...[
-            Builder(
-              builder: (ctx) {
-                final pendingCount = ref.watch(
-                  scrobbleProvider.select((s) => s.pendingCount),
-                );
-                return IconButton(
-                  icon: Badge(
-                    isLabelVisible: pendingCount > 0,
-                    label: Text('$pendingCount'),
-                    child: const Icon(Symbols.podcasts),
-                  ),
-                  tooltip: 'Auto-Tracking Activity',
-                  onPressed: () => ScrobbleActivitySheet.show(ctx),
-                );
-              },
-            ),
-            Consumer(
-              builder: (ctx, innerRef, _) {
-                final alLinked = innerRef.watch(anilistLinkStatusProvider).valueOrNull?.linked == true;
-                if (!alLinked) return const SizedBox.shrink();
-                return IconButton(
-                  icon: const Icon(Symbols.cloud_sync),
-                  tooltip: 'Two-Way Sync with AniList',
-                  onPressed: () => _triggerAniListSync(ctx),
-                );
-              },
-            ),
-            const NotificationInboxBellButton(),
-            IconButton(
-              icon: const Icon(Symbols.refresh),
-              tooltip: l10n.watchlistRefresh,
-              onPressed: () =>
-                  ref.read(watchlistProvider.notifier).fetchWatchlist(force: true),
-            ),
-          ],
-        ],
-      ),
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
+          constraints: BoxConstraints(maxWidth: AniSurfaceStyle.maxContentWidthOf(context)),
           child: Column(
             children: [
               // 1. Stats Bar Hero Card
               Padding(
-                padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+                padding: EdgeInsets.fromLTRB(
+                  context.aniSpacing.pagePadH,
+                  context.aniSpacing.md + topClearance,
+                  context.aniSpacing.pagePadH,
+                  context.aniSpacing.sm + 2.0,
+                ),
                 child: GlassContainer(
-                  padding: const EdgeInsets.all(12),
-                  borderRadius: BorderRadius.circular(14),
+                  enableBlur: PlatformGuard.allowInScrollBackdropBlur,
+                  padding: EdgeInsets.all(context.aniSpacing.cardPad),
                   child: Row(
                     children: [
                       _buildStatItem(
@@ -465,13 +418,17 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                 ),
               ),
 
-              if (_isSearching)
+              if (isInlineSearching)
                 Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                  padding: EdgeInsets.fromLTRB(
+                    context.aniSpacing.pagePadH,
+                    0,
+                    context.aniSpacing.pagePadH,
+                    context.aniSpacing.sm + 2.0,
+                  ),
                   child: AniTextField(
                     controller: _listFilterController,
                     autofocus: true,
-                    height: 36,
                     hintText: l10n.watchlistFilterHint,
                     prefixIcon: Symbols.filter_list,
                     showClearButton: true,
@@ -489,7 +446,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                       decoration: BoxDecoration(
                         color: AppColors.adaptAccent(ctx, Colors.amber).withValues(alpha: 0.14),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(ctx),
                         border: Border.all(
                           color: AppColors.adaptAccent(ctx, Colors.amber).withValues(alpha: 0.4),
                         ),
@@ -560,7 +517,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                               ? colorScheme.primary
                               : colorScheme.surfaceContainerHighest.withValues(alpha: isDark ? 0.5 : 0.7),
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(9),
+                            borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                             side: BorderSide(
                               color: isSelected
                                   ? colorScheme.primary
@@ -568,7 +525,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                               width: 1,
                             ),
                           ),
-                          clipBehavior: Clip.antiAlias,
+                          clipBehavior: PlatformGuard.cardClipBehavior,
                           child: InkWell(
                             onTap: () => _tabController.animateTo(idx),
                             child: Padding(
@@ -596,7 +553,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                                       color: isSelected
                                           ? colorScheme.onPrimary.withValues(alpha: 0.22)
                                           : colorScheme.surface.withValues(alpha: isDark ? 0.55 : 0.8),
-                                      borderRadius: BorderRadius.circular(7),
+                                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                     ),
                                     child: Text(
                                       '$count',
@@ -672,7 +629,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                         decoration: BoxDecoration(
                           color: colorScheme.surfaceContainerHighest
                               .withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(8),
+                          borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                           border: Border.all(
                             color: colorScheme.outlineVariant
                                 .withValues(alpha: 0.3),
@@ -720,7 +677,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
               Expanded(
                 child: watchlistState is WatchlistLoading &&
                         watchlistState.cachedData == null
-                    ? const ShimmerCompactAnimeGrid()
+                    ? ShimmerCompactAnimeGrid(isPosterGrid: _isPosterGrid)
                     : watchlistState is WatchlistError &&
                             watchlistState.cachedData == null
                         ? ErrorStateWidget(
@@ -768,39 +725,48 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                                     final w = constraints.maxWidth;
 
                                     if (_isPosterGrid) {
-                                      final cols = w < 820
-                                          ? 3
-                                          : (w / 185).floor().clamp(4, 6);
-                                      final spacing = w < 520 ? 8.0 : 12.0;
-                                      final padH = w < 520 ? 12.0 : 16.0;
-                                      final cardW = ((w -
-                                                  (padH * 2) -
-                                                  ((cols - 1) * spacing)) /
-                                              cols)
-                                          .clamp(72.0, 260.0);
-                                      final isCompactCard = cardW < 130.0;
-                                      final posterHeight = cardW * 1.38;
-                                      final footerHeight = (isCompactCard ? 82.0 : 98.0) *
+                                      final sp = context.aniSpacing;
+                                      final padH = MediaQuery.sizeOf(context).width < 760.0
+                                          ? 8.0
+                                          : sp.pagePadH;
+                                      final gridLayout = AnimeGridDelegate.computeLayout(
+                                        context: context,
+                                        maxWidth: w,
+                                        horizontalPadding: padH * 2,
+                                      );
+                                      final cardW = gridLayout.cardWidth;
+                                      final isCompactCard = cardW < 145.0;
+                                      final extraFooter = (isCompactCard ? 80.0 : 94.0) *
                                           textScale.clamp(1.0, 1.35);
                                       final posterTileHeight =
-                                          posterHeight + footerHeight;
+                                          AnimeCard.computeHeight(
+                                            cardWidth: cardW,
+                                            textScale: textScale,
+                                            coverOnly: true,
+                                          ) +
+                                          extraFooter;
 
-                                      return GridView.builder(
+                                      return AniScrollControllerBuilder(
+                                        builder: (context, gridController) =>
+                                            GridView.builder(
                                         key: PageStorageKey<String>(
                                           'watchlist_${statusKey}_poster',
                                         ),
-                                        scrollCacheExtent:
-                                            const ScrollCacheExtent.viewport(2.0),
+                                        controller: gridController,
+                                        scrollCacheExtent: adaptiveScrollCacheExtent(
+                                          mobileViewportFactor: 0.75,
+                                          desktopViewportFactor: 1.5,
+                                        ),
                                         padding: EdgeInsets.symmetric(
                                           horizontal: padH,
-                                          vertical: 12,
+                                          vertical: sp.md,
                                         ),
                                         gridDelegate:
                                             SliverGridDelegateWithFixedCrossAxisCount(
-                                          crossAxisCount: cols,
+                                          crossAxisCount: gridLayout.crossAxisCount,
                                           mainAxisExtent: posterTileHeight,
-                                          mainAxisSpacing: w < 520 ? 12 : 14,
-                                          crossAxisSpacing: spacing,
+                                          mainAxisSpacing: gridLayout.mainAxisSpacing,
+                                          crossAxisSpacing: gridLayout.crossAxisSpacing,
                                         ),
                                         itemCount: filtered.length,
                                         itemBuilder: (context, index) =>
@@ -810,60 +776,110 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                                           compact: isCompactCard,
                                           showStatusBadge: statusKey == 'ALL',
                                         ),
+                                      ),
                                       );
                                     }
 
                                     // Compact list on mobile (< 640px)
+                                    final listSize = AniSurfaceStyle.listCardSizeOf(context);
                                     if (w < 640) {
-                                      return ListView.separated(
-                                        key: PageStorageKey<String>(
-                                          'watchlist_${statusKey}_mobile',
+                                      return AniScrollControllerBuilder(
+                                        builder: (context, mobileListController) =>
+                                            ListView.separated(
+                                          key: PageStorageKey<String>(
+                                            'watchlist_${statusKey}_mobile',
+                                          ),
+                                          controller: mobileListController,
+                                          scrollCacheExtent: adaptiveScrollCacheExtent(
+                                            mobileViewportFactor: 0.75,
+                                            desktopViewportFactor: 1.5,
+                                          ),
+                                          padding: const EdgeInsets.fromLTRB(
+                                            16,
+                                            12,
+                                            18,
+                                            12,
+                                          ),
+                                          itemCount: filtered.length,
+                                          separatorBuilder: (_, _) => SizedBox(
+                                            height: listSize == 'compact'
+                                                ? 8
+                                                : (listSize == 'large' ? 12 : 10),
+                                          ),
+                                          itemBuilder: (context, index) =>
+                                              _buildEntryCard(
+                                            context,
+                                            filtered[index],
+                                            showStatusBadge: statusKey == 'ALL',
+                                          ),
                                         ),
-                                        scrollCacheExtent:
-                                            const ScrollCacheExtent.viewport(2.0),
+                                      );
+                                    }
+
+                                    // Tablet & desktop multi-column compact tiles
+                                    final cols = switch (listSize) {
+                                      'compact' =>
+                                        w < 900 ? 2 : (w / 320).floor().clamp(3, 6),
+                                      'large' =>
+                                        w < 1060 ? 2 : (w / 420).floor().clamp(2, 4),
+                                      _ => w < 1020 ? 2 : (w / 360).floor().clamp(3, 5),
+                                    };
+                                    final gridSpacing =
+                                        listSize == 'compact' ? 10.0 : 12.0;
+                                    final colWidth =
+                                        (w - 32.0 - ((cols - 1) * gridSpacing)) /
+                                            cols;
+                                    final thumbReserve = switch (listSize) {
+                                      'compact' => 88.0,
+                                      'large' => 136.0,
+                                      _ => 114.0,
+                                    };
+                                    final innerColW = colWidth - thumbReserve;
+                                    final needsStackedExtent =
+                                        innerColW < 290 ||
+                                        (innerColW < 360 && textScale > 1.3);
+                                    final stackExtra =
+                                        needsStackedExtent ? 30.0 : 0.0;
+                                    final listExtent = switch (listSize) {
+                                      'compact' =>
+                                        ((116 + stackExtra) * textScale)
+                                            .clamp(116.0, 210.0),
+                                      'large' =>
+                                        ((174 + stackExtra) * textScale)
+                                            .clamp(174.0, 296.0),
+                                      _ =>
+                                        ((144 + stackExtra) * textScale)
+                                            .clamp(144.0, 252.0),
+                                    };
+                                    return AniScrollControllerBuilder(
+                                      builder: (context, desktopGridController) =>
+                                          GridView.builder(
+                                        key: PageStorageKey<String>(
+                                          'watchlist_${statusKey}_grid',
+                                        ),
+                                        controller: desktopGridController,
+                                        scrollCacheExtent: adaptiveScrollCacheExtent(
+                                          mobileViewportFactor: 0.75,
+                                          desktopViewportFactor: 1.5,
+                                        ),
                                         padding: const EdgeInsets.symmetric(
                                           horizontal: 16,
                                           vertical: 12,
                                         ),
+                                        gridDelegate:
+                                            SliverGridDelegateWithFixedCrossAxisCount(
+                                          crossAxisCount: cols,
+                                          mainAxisExtent: listExtent,
+                                          mainAxisSpacing: gridSpacing,
+                                          crossAxisSpacing: gridSpacing,
+                                        ),
                                         itemCount: filtered.length,
-                                        separatorBuilder: (_, _) =>
-                                            const SizedBox(height: 10),
                                         itemBuilder: (context, index) =>
                                             _buildEntryCard(
                                           context,
                                           filtered[index],
                                           showStatusBadge: statusKey == 'ALL',
                                         ),
-                                      );
-                                    }
-
-                                    // Tablet & desktop multi-column compact tiles
-                                    final cols = w < 1020
-                                        ? 2
-                                        : (w / 360).floor().clamp(3, 5);
-                                    return GridView.builder(
-                                      key: PageStorageKey<String>(
-                                        'watchlist_${statusKey}_grid',
-                                      ),
-                                      scrollCacheExtent:
-                                          const ScrollCacheExtent.viewport(2.0),
-                                      padding: const EdgeInsets.symmetric(
-                                        horizontal: 16,
-                                        vertical: 12,
-                                      ),
-                                      gridDelegate:
-                                          SliverGridDelegateWithFixedCrossAxisCount(
-                                        crossAxisCount: cols,
-                                        mainAxisExtent: (144 * textScale).clamp(144.0, 232.0),
-                                        mainAxisSpacing: 12,
-                                        crossAxisSpacing: 12,
-                                      ),
-                                      itemCount: filtered.length,
-                                      itemBuilder: (context, index) =>
-                                          _buildEntryCard(
-                                        context,
-                                        filtered[index],
-                                        showStatusBadge: statusKey == 'ALL',
                                       ),
                                     );
                                   },
@@ -888,14 +904,15 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
     required VoidCallback onTap,
   }) {
     final colorScheme = Theme.of(context).colorScheme;
+    final segmentRadius = AniSurfaceStyle.chipBorderRadiusOf(context);
     return Material(
       key: key,
       color: selected
           ? colorScheme.primary.withValues(alpha: 0.18)
           : Colors.transparent,
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: segmentRadius,
       child: InkWell(
-        borderRadius: BorderRadius.circular(6),
+        borderRadius: segmentRadius,
         onTap: onTap,
         child: Padding(
           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
@@ -958,14 +975,13 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
 
     final coverUrl = anime.coverImageLarge ?? anime.coverImageMedium;
     final posterImage = coverUrl != null
-        ? CachedNetworkImage(
+        ? AniNetworkImage(
             imageUrl: coverUrl,
             memCacheWidth: 360,
-            memCacheHeight: 540,
             fit: BoxFit.cover,
-            placeholder: (_, _) =>
-                Container(color: colorScheme.surfaceContainerHighest),
-            errorWidget: (_, _, _) => Container(
+            showRetryOnError: false,
+            placeholder: Container(color: colorScheme.surfaceContainerHighest),
+            errorWidget: Container(
               color: colorScheme.surfaceContainerHighest,
               child: const Icon(Symbols.movie, size: 26),
             ),
@@ -985,12 +1001,9 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
       onLongPress: () => AnimeQuickPeekModal.show(context, anime: anime),
       onSecondaryTap: () => AnimeQuickPeekModal.show(context, anime: anime),
       child: GlassContainer(
-        borderRadius: AppRadius.cardRadius,
         padding: EdgeInsets.zero,
         enableBlur: false,
-        child: ClipRRect(
-          borderRadius: AppRadius.cardRadius,
-          child: Column(
+        child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               // Edge-to-edge top cover framed inside the card
@@ -1026,7 +1039,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                           ),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.65),
-                            borderRadius: BorderRadius.circular(5),
+                            borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                             border: Border.all(
                               color: Colors.white.withValues(alpha: 0.14),
                               width: 0.6,
@@ -1046,25 +1059,32 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                       Positioned(
                         top: compact ? 5 : 7,
                         right: compact ? 5 : 7,
-                        child: Container(
-                          padding: EdgeInsets.symmetric(
-                            horizontal: compact ? 4.5 : 6,
-                            vertical: compact ? 1.5 : 2,
+                        child: ConstrainedBox(
+                          constraints: BoxConstraints(
+                            maxWidth: compact ? 64 : 112,
                           ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.7),
-                            borderRadius: BorderRadius.circular(5),
-                            border: Border.all(
-                              color: statusAccent.withValues(alpha: 0.55),
-                              width: 0.8,
+                          child: Container(
+                            padding: EdgeInsets.symmetric(
+                              horizontal: compact ? 4.5 : 6,
+                              vertical: compact ? 1.5 : 2,
                             ),
-                          ),
-                          child: Text(
-                            _tabLabelFor(context, normStatus),
-                            style: TextStyle(
-                              fontSize: compact ? 8 : 9.5,
-                              fontWeight: FontWeight.w700,
-                              color: statusAccent,
+                            decoration: BoxDecoration(
+                              color: Colors.black.withValues(alpha: 0.7),
+                              borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                              border: Border.all(
+                                color: statusAccent.withValues(alpha: 0.55),
+                                width: 0.8,
+                              ),
+                            ),
+                            child: Text(
+                              _tabLabelFor(context, normStatus),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: compact ? 8 : 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: statusAccent,
+                              ),
                             ),
                           ),
                         ),
@@ -1080,7 +1100,7 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
                           ),
                           decoration: BoxDecoration(
                             color: Colors.black.withValues(alpha: 0.65),
-                            borderRadius: BorderRadius.circular(5),
+                            borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                           ),
                           child: Text(
                             '$totalEps eps',
@@ -1190,7 +1210,6 @@ class _WatchlistScreenState extends ConsumerState<WatchlistScreen>
               ),
             ],
           ),
-        ),
       ),
     );
   }

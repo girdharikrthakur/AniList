@@ -1372,7 +1372,7 @@ class HindiDubService:
     @classmethod
     async def enrich_all_in_db(cls, db: AsyncSession) -> int:
         """Scan and enrich all matching anime in the database."""
-        stmt = select(Anime)
+        stmt = select(Anime).where(Anime.is_deleted.is_(False))
         res = await db.execute(stmt)
         all_anime = res.scalars().all()
 

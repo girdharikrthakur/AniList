@@ -1,7 +1,6 @@
 from datetime import datetime
 from typing import TYPE_CHECKING, List, Optional
 from sqlalchemy import (
-    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -10,7 +9,9 @@ from sqlalchemy import (
     Text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.core.time_utils import utc_now
 from app.db.database import Base
+from app.models.base import UTCDateTime
 
 if TYPE_CHECKING:
     from app.models.anime import Anime
@@ -47,9 +48,9 @@ class ContentOpportunity(Base):
 
     # Status & Timestamps
     status: Mapped[str] = mapped_column(String(50), default="discovered", index=True, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False
     )
 
     # Relationships
@@ -85,8 +86,8 @@ class ContentResearchRecord(Base):
     verification_status: Mapped[str] = mapped_column(
         String(50), default="verified_fact", index=True, nullable=False
     )  # 'verified_fact', 'speculation', 'theory'
-    publication_date: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    publication_date: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
 
     # Relationships
     opportunity: Mapped[Optional["ContentOpportunity"]] = relationship(
@@ -137,9 +138,9 @@ class GeneratedContentItem(Base):
     parent_id: Mapped[Optional[int]] = mapped_column(
         Integer, ForeignKey("generated_content_items.id", ondelete="SET NULL"), index=True, nullable=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False
+        UTCDateTime, default=utc_now, onupdate=utc_now, nullable=False
     )
 
     # Relationships
@@ -176,11 +177,11 @@ class ContentScheduleItem(Base):
     content_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("generated_content_items.id", ondelete="CASCADE"), index=True, nullable=False
     )
-    scheduled_for: Mapped[datetime] = mapped_column(DateTime, index=True, nullable=False)
+    scheduled_for: Mapped[datetime] = mapped_column(UTCDateTime, index=True, nullable=False)
     platform: Mapped[str] = mapped_column(String(50), nullable=False)
     status: Mapped[str] = mapped_column(String(50), default="scheduled", index=True, nullable=False)
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
 
     # Relationships
     content_item: Mapped["GeneratedContentItem"] = relationship(
@@ -220,7 +221,7 @@ class ContentPerformanceMetric(Base):
     impressions: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     ctr: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
     engagement_rate: Mapped[float] = mapped_column(Float, default=0.0, nullable=False)
-    recorded_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True, nullable=False)
+    recorded_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, index=True, nullable=False)
 
     # Relationships
     content_item: Mapped["GeneratedContentItem"] = relationship(

@@ -3,10 +3,16 @@ import path from 'node:path';
 import vm from 'node:vm';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  DEFAULT_API_BASE_URL,
+  fetchWithTimeout,
   flushPendingQueue,
   isAllowedApiOrigin,
   sendOrEnqueueScrobble,
 } from '../src/background/scrobble_queue';
+import {
+  isTrustedExtensionSender,
+  isValidScrobblePayload,
+} from '../src/background/service_worker';
 import { PlaybackWatchAccumulator } from '../src/content/video_monitor';
 
 function createMemoryStorage(initial: Record<string, unknown> = {}): chrome.storage.StorageArea {
@@ -175,6 +181,102 @@ describe('Scrobble queue, offline retry & security checks', () => {
       expect(text).not.toMatch(/\beval\s*\(/);
       expect(text).not.toMatch(/\bnew\s+Function\b/);
       expect(text).not.toMatch(/\.innerHTML\s*=/);
+    }
+  });
+
+  it('rejects untrusted senders and malformed SCROBBLE_EVENT payloads', () => {
+    expect(isTrustedExtensionSender({ id: 'ext_self_123' }, 'ext_self_123')).toBe(true);
+    expect(isTrustedExtensionSender({ id: 'evil_ext_999' }, 'ext_self_123')).toBe(false);
+    expect(isTrustedExtensionSender(undefined, 'ext_self_123')).toBe(false);
+
+    const valid = {
+      provider: 'crunchyroll',
+      provider_series_id: 'frieren',
+      provider_url: 'https://www.crunchyroll.com/watch/1',
+      raw_title: 'Frieren',
+      episode_number: 5,
+      progress_percent: 85,
+      watched_seconds: 900,
+      duration_seconds: 1440,
+      idempotency_key: 'cr_frieren_ep5',
+      event_type: 'progress',
+    };
+    expect(isValidScrobblePayload(valid)).toBe(true);
+    expect(isValidScrobblePayload({ ...valid, provider: 'evil_site' })).toBe(false);
+    expect(isValidScrobblePayload({ ...valid, provider_url: 'javascript:alert(1)' })).toBe(false);
+    expect(isValidScrobblePayload({ ...valid, progress_percent: 150 })).toBe(false);
+    expect(isValidScrobblePayload({ ...valid, raw_title: '' })).toBe(false);
+    expect(isValidScrobblePayload({ ...valid, event_type: 'admin_hack' })).toBe(false);
+  });
+
+  it('enforces fetch AbortController timeout and falls back to retry queue on hang', async () => {
+    await expect(
+      fetchWithTimeout(
+        ((_u: string, init?: RequestInit) =>
+          new Promise<Response>((_res, rej) => {
+            init?.signal?.addEventListener('abort', () =>
+              rej(new DOMException('Timed out', 'AbortError'))
+            );
+          })) as unknown as typeof fetch,
+        'https://api.anitrack.example/ping',
+        { method: 'GET' },
+        15
+      )
+    ).rejects.toThrow();
+
+    const storage = createMemoryStorage({
+      apiBaseUrl: 'https://api.anitrack.example/api/v1',
+      scrobbleToken: 'at_scr_timeout_test',
+      scrobbleEnabled: true,
+    });
+
+    const hangingFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('Aborted', 'AbortError'));
+          });
+        })
+    );
+
+    const res = await sendOrEnqueueScrobble({
+      payload: {
+        provider: 'netflix',
+        provider_series_id: 'dungeon_meshi',
+        provider_url: 'https://www.netflix.com/watch/1',
+        raw_title: 'Delicious in Dungeon',
+        episode_number: 2,
+        progress_percent: 82,
+        watched_seconds: 950,
+        duration_seconds: 1440,
+        idempotency_key: 'nf_dm_2',
+        event_type: 'progress',
+      },
+      storageArea: storage,
+      fetchImpl: hangingFetch as unknown as typeof fetch,
+      timeoutMs: 25,
+    });
+
+    expect(res.delivered).toBe(false);
+    expect(res.status).toBe('QUEUED_RETRY');
+    expect(hangingFetch).toHaveBeenCalledTimes(1);
+    const queued = await storage.get('pendingQueue');
+    expect((queued.pendingQueue as unknown[]).length).toBe(1);
+  });
+
+  it('keeps popup token input empty (masked status) and builds prod manifest without localhost wildcards', () => {
+    expect(DEFAULT_API_BASE_URL.startsWith('https://')).toBe(true);
+
+    const popupSrc = fs.readFileSync(path.resolve('src/popup/popup.ts'), 'utf-8');
+    expect(popupSrc).not.toMatch(/tokenInput\.value\s*=\s*cfg\.scrobbleToken/);
+    expect(popupSrc).toContain('updateMaskedTokenState');
+    expect(popupSrc).toContain('clearTokenBtn');
+
+    const builtManifestPath = path.resolve('dist/manifest.json');
+    if (fs.existsSync(builtManifestPath)) {
+      const builtManifest = JSON.parse(fs.readFileSync(builtManifestPath, 'utf-8'));
+      const hosts: string[] = builtManifest.host_permissions || [];
+      expect(hosts.some((h) => h.includes('localhost') || h.includes('127.0.0.1'))).toBe(false);
     }
   });
 });

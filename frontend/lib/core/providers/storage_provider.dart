@@ -1,5 +1,6 @@
 import 'dart:developer' as developer;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
@@ -9,7 +10,8 @@ final secureStorageProvider = Provider<FlutterSecureStorage>((ref) {
 });
 
 /// Resilient wrapper around [FlutterSecureStorage] with in-memory caching and
-/// safe recovery from platform KeyStore / Keychain read errors.
+/// safe recovery from platform KeyStore / Keychain read errors without deleting
+/// valid tokens on transient locks or non-HTTPS WebCrypto restrictions.
 class TokenStorage {
   static const String _trustedDeviceKey = 'anitrack_trusted_device_token';
   final FlutterSecureStorage _storage;
@@ -22,16 +24,34 @@ class TokenStorage {
 
   TokenStorage(this._storage);
 
-  Future<String?> _safeRead(String key) async {
+  static bool _isCryptoCorruptionError(Object error) {
+    final msg = error.toString().toLowerCase();
+    return msg.contains('badpadding') ||
+        msg.contains('aeadbadtag') ||
+        msg.contains('invalidciphertext') ||
+        msg.contains('decryption failed') ||
+        msg.contains('bad decrypt') ||
+        msg.contains('mac check') ||
+        msg.contains('corrupt');
+  }
+
+  Future<({String? value, bool readFailed})> _safeReadDetailed(String key) async {
     try {
-      return await _storage.read(key: key);
+      return (value: await _storage.read(key: key), readFailed: false);
     } catch (e) {
-      developer.log(
-        'SecureStorage read failed for $key, clearing corrupted entry: $e',
-        name: 'AniTrack.Storage',
-      );
-      await _safeDelete(key);
-      return null;
+      if (_isCryptoCorruptionError(e)) {
+        developer.log(
+          'SecureStorage entry corrupted for $key, deleting unreadable key: $e',
+          name: 'AniTrack.Storage',
+        );
+        await _safeDelete(key);
+      } else {
+        developer.log(
+          'Transient SecureStorage read error for $key (preserving entry): $e',
+          name: 'AniTrack.Storage',
+        );
+      }
+      return (value: null, readFailed: true);
     }
   }
 
@@ -69,16 +89,28 @@ class TokenStorage {
   }
 
   Future<String?> getAccessToken() async {
-    if (_accessTokenLoaded) return _cachedAccessToken;
-    _cachedAccessToken = await _safeRead(AppConstants.tokenKey);
-    _accessTokenLoaded = true;
+    if (_accessTokenLoaded && !kIsWeb) return _cachedAccessToken;
+    final res = await _safeReadDetailed(AppConstants.tokenKey);
+    if (res.readFailed && _accessTokenLoaded) {
+      return _cachedAccessToken;
+    }
+    if (!res.readFailed || !_accessTokenLoaded) {
+      _cachedAccessToken = res.value;
+      _accessTokenLoaded = true;
+    }
     return _cachedAccessToken;
   }
 
   Future<String?> getRefreshToken() async {
-    if (_refreshTokenLoaded) return _cachedRefreshToken;
-    _cachedRefreshToken = await _safeRead(AppConstants.refreshTokenKey);
-    _refreshTokenLoaded = true;
+    if (_refreshTokenLoaded && !kIsWeb) return _cachedRefreshToken;
+    final res = await _safeReadDetailed(AppConstants.refreshTokenKey);
+    if (res.readFailed && _refreshTokenLoaded) {
+      return _cachedRefreshToken;
+    }
+    if (!res.readFailed || !_refreshTokenLoaded) {
+      _cachedRefreshToken = res.value;
+      _refreshTokenLoaded = true;
+    }
     return _cachedRefreshToken;
   }
 
@@ -98,9 +130,15 @@ class TokenStorage {
   }
 
   Future<String?> getTrustedDeviceToken() async {
-    if (_trustedDeviceLoaded) return _cachedTrustedDeviceToken;
-    _cachedTrustedDeviceToken = await _safeRead(_trustedDeviceKey);
-    _trustedDeviceLoaded = true;
+    if (_trustedDeviceLoaded && !kIsWeb) return _cachedTrustedDeviceToken;
+    final res = await _safeReadDetailed(_trustedDeviceKey);
+    if (res.readFailed && _trustedDeviceLoaded) {
+      return _cachedTrustedDeviceToken;
+    }
+    if (!res.readFailed || !_trustedDeviceLoaded) {
+      _cachedTrustedDeviceToken = res.value;
+      _trustedDeviceLoaded = true;
+    }
     return _cachedTrustedDeviceToken;
   }
 

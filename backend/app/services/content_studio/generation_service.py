@@ -135,6 +135,35 @@ class GenerationService:
         self.research = research_service or default_research_service
         self.title_engine = title_engine or default_title_engine
 
+    def _normalize_audience(self, audience: Optional[str]) -> str:
+        """Normalizes UI/API audience aliases into descriptive prompt labels."""
+        mapping = {
+            "general": "casual_fans",
+            "lore": "lore_enthusiasts_and_manga_readers",
+            "hardcore": "hardcore_power_scalers_and_critics",
+            "industry": "animation_sakuga_and_studio_craft_fans",
+        }
+        raw = (audience or "casual_fans").strip().lower()
+        return mapping.get(raw, raw)
+
+    def _normalize_hook_slide(self, raw_slide: Any, topic: str) -> Dict[str, str]:
+        """Normalizes CarouselPayload.hook_slide keys safely across LLM and fallback payloads."""
+        if not isinstance(raw_slide, dict):
+            return {
+                "headline": f"Did You Miss This in {topic}?",
+                "subheadline": "Swipe to see the hidden details",
+                "design_notes": "High-contrast dark minimalist background with bold typography.",
+            }
+        return {
+            "headline": str(raw_slide.get("headline") or f"Did You Miss This in {topic}?"),
+            "subheadline": str(raw_slide.get("subheadline") or "Swipe to see the hidden details"),
+            "design_notes": str(
+                raw_slide.get("design_notes")
+                or raw_slide.get("design_instructions")
+                or "High-contrast dark minimalist background with bold typography."
+            ),
+        }
+
     async def _ensure_research(
         self,
         topic: str,
@@ -200,7 +229,8 @@ class GenerationService:
         research_context: Optional[Dict[str, Any]] = None,
     ) -> YouTubeLongformPayload:
         research = await self._ensure_research(topic, research_context)
-        facts_prompt = self._format_facts_for_prompt(research)
+        facts_prompt = self._format_facts_for_prompt(research, include_spoilers=include_spoilers)
+        norm_audience = self._normalize_audience(target_audience)
 
         system_instruction = (
             "You are a premier anime documentary creator, video essayist, and YouTube director. "
@@ -223,7 +253,7 @@ class GenerationService:
         prompt = (
             f"Topic: {topic}\n"
             f"Tone: {tone}\n"
-            f"Target Audience: {target_audience}\n"
+            f"Target Audience: {norm_audience}\n"
             f"Include Spoilers: {'Yes (warn viewers)' if include_spoilers else 'No (strictly spoiler-free)'}\n\n"
             f"{facts_prompt}\n\n"
             "Produce the complete long-form YouTube package now."
@@ -233,7 +263,11 @@ class GenerationService:
             data = await self.llm.generate_json(prompt, system_instruction=system_instruction)
             if isinstance(data, dict) and "full_script" in data:
                 # Generate and rank titles using TitleEngine
-                title_res = await self.title_engine.generate_9_styles(topic=topic)
+                title_res = await self.title_engine.generate_9_styles(
+                    topic=topic,
+                    platform="youtube",
+                    audience=norm_audience,
+                )
                 top_titles = [
                     {"title": t.title, "style": t.style, "score": t.score.composite_score}
                     for t in title_res.titles[:5]
@@ -271,10 +305,13 @@ class GenerationService:
         platform: str = "shorts",
         tone: str = "hype",
         duration_seconds: int = 45,
+        include_spoilers: bool = False,
+        target_audience: str = "casual_fans",
         research_context: Optional[Dict[str, Any]] = None,
     ) -> ShortFormPayload:
         research = await self._ensure_research(topic, research_context)
-        facts_prompt = self._format_facts_for_prompt(research)
+        facts_prompt = self._format_facts_for_prompt(research, include_spoilers=include_spoilers)
+        norm_audience = self._normalize_audience(target_audience)
 
         system_instruction = (
             "You are a viral short-form anime producer for YouTube Shorts, Instagram Reels, and TikTok. "
@@ -298,7 +335,9 @@ class GenerationService:
             f"Topic: {topic}\n"
             f"Platform: {platform}\n"
             f"Target Duration: {duration_seconds} seconds\n"
-            f"Tone: {tone}\n\n"
+            f"Tone: {tone}\n"
+            f"Target Audience: {norm_audience}\n"
+            f"Include Spoilers: {'Yes (warn viewers)' if include_spoilers else 'No (strictly spoiler-free)'}\n\n"
             f"{facts_prompt}\n\n"
             "Produce the complete short-form script breakdown."
         )
@@ -335,10 +374,13 @@ class GenerationService:
         self,
         topic: str,
         tone: str = "educational",
+        include_spoilers: bool = False,
+        target_audience: str = "casual_fans",
         research_context: Optional[Dict[str, Any]] = None,
     ) -> CarouselPayload:
         research = await self._ensure_research(topic, research_context)
-        facts_prompt = self._format_facts_for_prompt(research)
+        facts_prompt = self._format_facts_for_prompt(research, include_spoilers=include_spoilers)
+        norm_audience = self._normalize_audience(target_audience)
 
         system_instruction = (
             "You are a professional social media designer and anime curator for Instagram carousels. "
@@ -351,7 +393,7 @@ class GenerationService:
             "  \"title\": \"Carousel Title\",\n"
             "  \"hook_slide\": {\"headline\": \"...\", \"subheadline\": \"...\", \"design_notes\": \"...\"},\n"
             "  \"slides\": [\n"
-            "    {\"slide_number\": 1, \"title\": \"...\", \"body\": \"...\", \"swipe_cue\": \"👉 Swipe for secret #2\", \"design_notes\": \"...\"}\n"
+            "    {\"slide_number\": 1, \"title\": \"...\", \"body\": \"...\", \"swipe_cue\": \"Swipe for secret #2 ->\", \"design_notes\": \"...\"}\n"
             "  ],\n"
             "  \"caption\": \"Complete Instagram caption with discussion question\",\n"
             "  \"hashtags\": [\"#anime\", ...],\n"
@@ -361,7 +403,9 @@ class GenerationService:
 
         prompt = (
             f"Topic: {topic}\n"
-            f"Tone: {tone}\n\n"
+            f"Tone: {tone}\n"
+            f"Target Audience: {norm_audience}\n"
+            f"Include Spoilers: {'Yes (warn viewers)' if include_spoilers else 'No (strictly spoiler-free)'}\n\n"
             f"{facts_prompt}\n\n"
             "Produce the complete Instagram carousel specification."
         )
@@ -376,16 +420,12 @@ class GenerationService:
                             slide_number=int(s.get("slide_number", len(slides) + 1)),
                             title=s.get("title", "Insight"),
                             body=s.get("body", ""),
-                            swipe_cue=s.get("swipe_cue", "Swipe ➡️"),
-                            design_notes=s.get("design_notes"),
+                            swipe_cue=s.get("swipe_cue", "Swipe ->"),
+                            design_notes=s.get("design_notes") or s.get("design_instructions"),
                         ))
                 return CarouselPayload(
                     title=data.get("title", f"5 Secrets in {topic}"),
-                    hook_slide=data.get("hook_slide", {
-                        "headline": f"Did You Miss This in {topic}?",
-                        "subheadline": "Swipe to see the hidden details ➡️",
-                        "design_notes": "High-contrast dark minimalist background with bold typography.",
-                    }),
+                    hook_slide=self._normalize_hook_slide(data.get("hook_slide"), topic),
                     slides=slides,
                     caption=data.get("caption", f"Save this post to revisit these {topic} details!"),
                     hashtags=data.get("hashtags", ["#anime", "#animelore", "#anitrack"]),
@@ -401,10 +441,13 @@ class GenerationService:
         self,
         topic: str,
         tone: str = "analytical",
+        include_spoilers: bool = False,
+        target_audience: str = "casual_fans",
         research_context: Optional[Dict[str, Any]] = None,
     ) -> XFacebookPayload:
         research = await self._ensure_research(topic, research_context)
-        facts_prompt = self._format_facts_for_prompt(research)
+        facts_prompt = self._format_facts_for_prompt(research, include_spoilers=include_spoilers)
+        norm_audience = self._normalize_audience(target_audience)
 
         system_instruction = (
             "You are a community engagement strategist managing anime presence on X (Twitter) and Facebook. "
@@ -424,7 +467,9 @@ class GenerationService:
 
         prompt = (
             f"Topic: {topic}\n"
-            f"Tone: {tone}\n\n"
+            f"Tone: {tone}\n"
+            f"Target Audience: {norm_audience}\n"
+            f"Include Spoilers: {'Yes (warn viewers)' if include_spoilers else 'No (strictly spoiler-free)'}\n\n"
             f"{facts_prompt}\n\n"
             "Produce the complete X thread and Facebook discussion bundle."
         )
@@ -476,16 +521,19 @@ class GenerationService:
             topic=topic,
             platform="shorts",
             tone="hype",
+            include_spoilers=include_spoilers,
             research_context=r_dict,
         )
         carousel = await self.generate_carousel(
             topic=topic,
             tone=tone,
+            include_spoilers=include_spoilers,
             research_context=r_dict,
         )
         x_fb = await self.generate_x_and_facebook(
             topic=topic,
             tone=tone,
+            include_spoilers=include_spoilers,
             research_context=r_dict,
         )
 
@@ -582,7 +630,7 @@ class GenerationService:
             title=f"5 Things You Missed in {topic}",
             hook_slide={
                 "headline": f"Did You Catch These 5 Secrets in {topic}?",
-                "subheadline": "Swipe to see the foreshadowing most fans missed 👉",
+                "subheadline": "Swipe to see the foreshadowing most fans missed ->",
                 "design_notes": "Deep navy background, centered high-contrast typography, amber highlight accents.",
             },
             slides=[
@@ -590,25 +638,25 @@ class GenerationService:
                     slide_number=1,
                     title="The Ancient Emblem",
                     body="The insignia shown in the background is the crest of the fallen clan, foreshadowing the finale.",
-                    swipe_cue="Next clue is even bigger 👉",
+                    swipe_cue="Next clue is even bigger ->",
                 ),
                 CarouselSlide(
                     slide_number=2,
                     title="Color Inversion Symbolism",
                     body="Every time the protagonist doubts their resolve, the lighting temperature shifts from warm amber to cold blue.",
-                    swipe_cue="Swipe for detail #3 👉",
+                    swipe_cue="Swipe for detail #3 ->",
                 ),
                 CarouselSlide(
                     slide_number=3,
                     title="Manga Divergence",
                     body="The anime added two lines of internal monologue that clarify the true stakes of the conflict.",
-                    swipe_cue="Swipe for the audio clue 👉",
+                    swipe_cue="Swipe for the audio clue ->",
                 ),
                 CarouselSlide(
                     slide_number=4,
                     title="Action Choreography",
                     body="Each strike in the duel mirrors the martial forms established in episode 1.",
-                    swipe_cue="Save this post for later 👉",
+                    swipe_cue="Save this post for later ->",
                 ),
             ],
             caption=(
@@ -623,7 +671,7 @@ class GenerationService:
         return XFacebookPayload(
             title=f"Why {topic} Is a Masterclass in Anime Storytelling",
             thread_posts=[
-                f"1/6 The storytelling in {topic} is operating on another level, and most viewers only caught the surface. Here is why it works: 🧵",
+                f"1/6 The storytelling in {topic} is operating on another level, and most viewers only caught the surface. Here is why it works:",
                 f"2/6 Notice how every narrative confrontation directly tests the protagonist's core philosophy rather than just their physical strength.",
                 f"3/6 The studio's visual direction uses frame composition to reinforce isolation before every turning point.",
                 f"4/6 In the manga, this moment carried heavy exposition. The adaptation transformed it into pure visual cinema.",

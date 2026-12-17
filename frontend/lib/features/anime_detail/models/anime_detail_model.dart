@@ -21,6 +21,13 @@ class VoiceActorModel {
       language: (json['language'] as String?) ?? 'Japanese',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name_full': nameFull,
+        'image_url': imageUrl,
+        'language': language,
+      };
 }
 
 class CharacterModel {
@@ -54,6 +61,16 @@ class CharacterModel {
       voiceActors: rawVas.map((e) => VoiceActorModel.fromJson(e as Map<String, dynamic>)).toList(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'name_full': nameFull,
+        'name_native': nameNative,
+        'image_url': imageUrl,
+        'role': role,
+        'favorites': favorites,
+        'voice_actors': voiceActors.map((v) => v.toJson()).toList(),
+      };
 }
 
 class StreamingLinkModel {
@@ -147,6 +164,18 @@ class StreamingLinkModel {
       audioLanguages: rawAudio.map((e) => e.toString()).toList(),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'site': site,
+        'url': url,
+        'icon_url': iconUrl,
+        'color': color,
+        'type': type,
+        'region_codes': regionCodes,
+        'is_free_with_ads': isFreeWithAds,
+        'audio_languages': audioLanguages,
+      };
 }
 
 class AudioTrackModel {
@@ -173,6 +202,14 @@ class AudioTrackModel {
       verifiedSource: (json['verified_source'] as String?) ?? 'anilist_va',
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'language': language,
+        'dub_status': dubStatus,
+        'platform': platform,
+        'verified_source': verifiedSource,
+      };
 }
 
 class EpisodeItemModel {
@@ -217,6 +254,18 @@ class EpisodeItemModel {
       thumbnailUrl: resolveMediaUrl(json['thumbnail_url']),
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'number': number,
+        'title': title,
+        'air_date': airDate,
+        'is_filler': isFiller,
+        'is_recap': isRecap,
+        'canon_type': canonType,
+        'synopsis': synopsis,
+        'thumbnail_url': thumbnailUrl,
+      };
 }
 
 class CanonBreakdownModel {
@@ -250,6 +299,16 @@ class CanonBreakdownModel {
       fillerPercentage: (json['filler_percentage'] as num?)?.toDouble() ?? 0.0,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'total_episodes': totalEpisodes,
+        'canon_count': canonEpisodes,
+        'mixed_canon_count': mixedCanonEpisodes,
+        'anime_canon_count': animeCanonEpisodes,
+        'filler_count': fillerEpisodes,
+        'recap_count': recapEpisodes,
+        'filler_percentage': fillerPercentage,
+      };
 }
 
 class StudioModel {
@@ -274,6 +333,15 @@ class StudioModel {
       isMain: (json['is_main'] as bool?) ?? false,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'studio': {
+          'id': id,
+          'name': name,
+          'is_animation_studio': isAnimationStudio,
+        },
+        'is_main': isMain,
+      };
 }
 
 class AnimeRelationModel {
@@ -311,11 +379,24 @@ class AnimeRelationModel {
     this.isCanon,
   });
 
-  bool get isMangaOrNovel =>
-      mediaType?.toUpperCase() == 'MANGA' ||
-      type?.toUpperCase() == 'MANGA' ||
-      type?.toUpperCase() == 'NOVEL' ||
-      type?.toUpperCase() == 'ONE_SHOT';
+  static const Set<String> _printMediaTypes = {
+    'MANGA',
+    'NOVEL',
+    'LIGHT NOVEL',
+    'LIGHT_NOVEL',
+    'ONE_SHOT',
+    'ONE-SHOT',
+    'MANHWA',
+    'MANHUA',
+    'DOUJINSHI',
+  };
+
+  bool get isMangaOrNovel {
+    final normalizedMedia = mediaType?.toUpperCase().trim();
+    final normalizedType = type?.toUpperCase().trim();
+    return (normalizedMedia != null && _printMediaTypes.contains(normalizedMedia)) ||
+        (normalizedType != null && _printMediaTypes.contains(normalizedType));
+  }
 
   factory AnimeRelationModel.fromJson(Map<String, dynamic> json) {
     return AnimeRelationModel(
@@ -336,6 +417,24 @@ class AnimeRelationModel {
       isCanon: json['is_canon'] as bool?,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'anime_id': animeId,
+        'relation': relation,
+        'title': title,
+        'anilist_id': anilistId,
+        'mal_id': malId,
+        'type': type,
+        'media_type': mediaType,
+        'status': status,
+        'season_year': seasonYear,
+        'episodes': episodes,
+        'avg_score': avgScore,
+        'cover_image': coverImage,
+        'url': url,
+        'story_order_weight': storyOrderWeight,
+        'is_canon': isCanon,
+      };
 }
 
 class NextAiringEpisodeModel {
@@ -356,6 +455,12 @@ class NextAiringEpisodeModel {
       timeUntilAiring: json['time_until_airing'] as int? ?? 0,
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'episode': episode,
+        'airing_at': airingAt,
+        'time_until_airing': timeUntilAiring,
+      };
 }
 
 class ThemeSongsModel {
@@ -373,6 +478,83 @@ class ThemeSongsModel {
       endings: (json['endings'] as List<dynamic>?)?.map((e) => e.toString()).toList() ?? [],
     );
   }
+
+  Map<String, dynamic> toJson() => {
+        'openings': openings,
+        'endings': endings,
+      };
+}
+
+class AnimeStaffMemberModel {
+  final int? anilistId;
+  final String name;
+  final String? nativeName;
+  final String? role;
+  final String? imageUrl;
+
+  const AnimeStaffMemberModel({
+    this.anilistId,
+    required this.name,
+    this.nativeName,
+    this.role,
+    this.imageUrl,
+  });
+
+  factory AnimeStaffMemberModel.fromJson(Map<String, dynamic> json) {
+    return AnimeStaffMemberModel(
+      anilistId: (json['anilist_id'] as num?)?.toInt() ?? (json['id'] as num?)?.toInt(),
+      name: (json['name'] as String?) ?? 'Unknown',
+      nativeName: json['native_name'] as String?,
+      role: json['role'] as String?,
+      imageUrl: resolveMediaUrl(json['image'] ?? json['image_url']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'anilist_id': anilistId,
+        'name': name,
+        'native_name': nativeName,
+        'role': role,
+        'image': imageUrl,
+      };
+}
+
+class AnimeGalleryImageModel {
+  final int? id;
+  final String imageUrl;
+  final String imageType;
+  final String source;
+  final String? caption;
+  final bool isCustom;
+
+  const AnimeGalleryImageModel({
+    this.id,
+    required this.imageUrl,
+    this.imageType = 'screenshot',
+    this.source = 'external',
+    this.caption,
+    this.isCustom = false,
+  });
+
+  factory AnimeGalleryImageModel.fromJson(Map<String, dynamic> json) {
+    return AnimeGalleryImageModel(
+      id: (json['id'] as num?)?.toInt(),
+      imageUrl: resolveMediaUrl(json['image_url']) ?? '',
+      imageType: (json['image_type'] as String?) ?? 'screenshot',
+      source: (json['source'] as String?) ?? 'external',
+      caption: json['caption'] as String?,
+      isCustom: (json['is_custom'] as bool?) ?? false,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'image_url': imageUrl,
+        'image_type': imageType,
+        'source': source,
+        'caption': caption,
+        'is_custom': isCustom,
+      };
 }
 
 class AnimeDetailModel extends AnimeModel {
@@ -380,16 +562,28 @@ class AnimeDetailModel extends AnimeModel {
   final List<StreamingLinkModel> streamingLinks;
   final List<EpisodeItemModel> episodesList;
   final List<String> screenshots;
+  final List<AnimeGalleryImageModel> galleryImages;
   final List<AudioTrackModel> audioTracks;
   final List<StudioModel> studios;
   final List<AnimeRelationModel> relations;
   final String? trailerUrl;
+  final String? trailerSite;
+  final String? trailerThumbnail;
   final String? imdbId;
   final double? imdbRating;
   final String? imdbVotes;
   final String? ageRating;
   final String? ageRatingGuide;
+  final String? countryOfOrigin;
+  final String? originalSource;
+  final int? trending;
+  final List<String> synonyms;
+  final List<AnimeStaffMemberModel> staff;
+  final String? broadcastDay;
+  final String? broadcastTime;
   final String? source;
+  final String? dataSource;
+  final bool isCacheHit;
   final bool isCustom;
   final DateTime? fetchedAt;
   final List<String> tags;
@@ -407,12 +601,24 @@ class AnimeDetailModel extends AnimeModel {
   final String? continuationStatus;
   final CanonBreakdownModel? canonBreakdown;
 
+  static const Set<String> _printSourceOrigins = {
+    'MANGA',
+    'LIGHT_NOVEL',
+    'NOVEL',
+    'WEB_NOVEL',
+    'ONE_SHOT',
+  };
+
   bool get hasMangaBridge =>
       (mangaStartChapter != null && mangaStartChapter!.isNotEmpty) ||
+      (mangaStartVolume != null && mangaStartVolume!.isNotEmpty) ||
       (mangaAdaptedRange != null && mangaAdaptedRange!.isNotEmpty) ||
       (mangaAdaptationNotes != null && mangaAdaptationNotes!.isNotEmpty) ||
       (mangaSkippedNotes != null && mangaSkippedNotes!.isNotEmpty) ||
-      (mangaReadUrl != null && mangaReadUrl!.isNotEmpty);
+      (mangaReadUrl != null && mangaReadUrl!.isNotEmpty) ||
+      (mangaSourceType != null && mangaSourceType!.isNotEmpty) ||
+      (originalSource != null &&
+          _printSourceOrigins.contains(originalSource!.toUpperCase()));
 
   bool get isContinuationVerified =>
       mangaVerificationSource == 'admin_verified' ||
@@ -434,6 +640,7 @@ class AnimeDetailModel extends AnimeModel {
     super.status,
     super.format,
     super.episodes,
+    super.availableEpisodes,
     super.duration,
     super.season,
     super.seasonYear,
@@ -447,18 +654,30 @@ class AnimeDetailModel extends AnimeModel {
     this.streamingLinks = const [],
     this.episodesList = const [],
     this.screenshots = const [],
+    this.galleryImages = const [],
     super.availableLanguages = const [],
     super.watchPlatforms = const [],
     this.audioTracks = const [],
     this.studios = const [],
     this.relations = const [],
     this.trailerUrl,
+    this.trailerSite,
+    this.trailerThumbnail,
     this.imdbId,
     this.imdbRating,
     this.imdbVotes,
     this.ageRating,
     this.ageRatingGuide,
+    this.countryOfOrigin,
+    this.originalSource,
+    this.trending,
+    this.synonyms = const [],
+    this.staff = const [],
+    this.broadcastDay,
+    this.broadcastTime,
     this.source,
+    this.dataSource,
+    this.isCacheHit = true,
     this.isCustom = false,
     this.fetchedAt,
     this.tags = const [],
@@ -483,13 +702,13 @@ class AnimeDetailModel extends AnimeModel {
     final hasDeadCover = coverImageLarge?.contains('lawMgsuXDxIC') ?? false;
     final missingDesc = description == null || description!.trim().isEmpty;
     final missingCover = coverImageLarge == null || coverImageLarge!.trim().isEmpty;
-    return hasDeadCover ||
-        missingDesc ||
-        missingCover ||
-        genres.isEmpty ||
-        studios.isEmpty ||
-        characters.isEmpty;
+    final missingSource = originalSource == null || originalSource!.trim().isEmpty;
+    return hasDeadCover || missingDesc || missingCover || genres.isEmpty || missingSource;
   }
+
+  /// Watchable anime-only relations for Franchise Watch Order (excludes manga/novel print sources).
+  List<AnimeRelationModel> get animeWatchOrderRelations =>
+      relations.where((r) => !r.isMangaOrNovel).toList(growable: false);
 
   String? get mainStudioName {
     if (studios.isEmpty) return null;
@@ -505,10 +724,13 @@ class AnimeDetailModel extends AnimeModel {
     final rawStreams = (json['streaming_links'] as List<dynamic>?) ?? [];
     final rawEps = (json['episodes_list'] as List<dynamic>?) ?? [];
     final rawScreenshots = (json['screenshots'] as List<dynamic>?) ?? [];
+    final rawGallery = (json['gallery_images'] as List<dynamic>?) ?? [];
     final rawAudioTracks = (json['audio_tracks'] as List<dynamic>?) ?? [];
     final rawStudios = (json['studios'] as List<dynamic>?) ?? [];
     final rawRelations = (json['relations'] as List<dynamic>?) ?? [];
     final rawTags = (json['tags'] as List<dynamic>?) ?? [];
+    final rawSynonyms = (json['synonyms'] as List<dynamic>?) ?? [];
+    final rawStaff = (json['staff'] as List<dynamic>?) ?? [];
 
     return AnimeDetailModel(
       id: base.id,
@@ -525,6 +747,7 @@ class AnimeDetailModel extends AnimeModel {
       status: base.status,
       format: base.format,
       episodes: base.episodes,
+      availableEpisodes: base.availableEpisodes,
       duration: base.duration,
       season: base.season,
       seasonYear: base.seasonYear,
@@ -541,6 +764,11 @@ class AnimeDetailModel extends AnimeModel {
           .map((e) => resolveMediaUrl(e) ?? e.toString())
           .where((e) => e.isNotEmpty)
           .toList(),
+      galleryImages: rawGallery
+          .whereType<Map>()
+          .map((e) => AnimeGalleryImageModel.fromJson(Map<String, dynamic>.from(e)))
+          .where((g) => g.imageUrl.isNotEmpty)
+          .toList(),
       availableLanguages: base.availableLanguages,
       watchPlatforms: base.watchPlatforms,
       audioTracks: rawAudioTracks
@@ -550,12 +778,29 @@ class AnimeDetailModel extends AnimeModel {
       studios: rawStudios.map((e) => StudioModel.fromJson(e as Map<String, dynamic>)).toList(),
       relations: rawRelations.map((e) => AnimeRelationModel.fromJson(e as Map<String, dynamic>)).toList(),
       trailerUrl: json['trailer_url'] as String?,
+      trailerSite: json['trailer_site'] as String?,
+      trailerThumbnail: resolveMediaUrl(json['trailer_thumbnail']),
       imdbId: json['imdb_id'] as String?,
       imdbRating: (json['imdb_rating'] as num?)?.toDouble(),
       imdbVotes: json['imdb_votes'] as String?,
       ageRating: json['age_rating'] as String?,
       ageRatingGuide: json['age_rating_guide'] as String?,
+      countryOfOrigin: json['country_of_origin'] as String?,
+      originalSource: json['original_source'] as String?,
+      trending: (json['trending'] as num?)?.toInt(),
+      synonyms: rawSynonyms
+          .map((e) => e.toString().trim())
+          .where((e) => e.isNotEmpty)
+          .toList(),
+      staff: rawStaff
+          .whereType<Map>()
+          .map((e) => AnimeStaffMemberModel.fromJson(Map<String, dynamic>.from(e)))
+          .toList(),
+      broadcastDay: json['broadcast_day'] as String?,
+      broadcastTime: json['broadcast_time'] as String?,
       source: json['source'] as String?,
+      dataSource: json['data_source'] as String?,
+      isCacheHit: (json['is_cache_hit'] as bool?) ?? true,
       isCustom: (json['is_custom'] as bool?) ?? (json['source'] == 'custom'),
       fetchedAt: json['fetched_at'] is String
           ? DateTime.tryParse(json['fetched_at'] as String)
@@ -584,4 +829,51 @@ class AnimeDetailModel extends AnimeModel {
           : null,
     );
   }
+
+  @override
+  Map<String, dynamic> toJson() => {
+        ...super.toJson(),
+        'characters': characters.map((c) => c.toJson()).toList(),
+        'streaming_links': streamingLinks.map((s) => s.toJson()).toList(),
+        'episodes_list': episodesList.map((e) => e.toJson()).toList(),
+        'screenshots': screenshots,
+        'gallery_images': galleryImages.map((g) => g.toJson()).toList(),
+        'audio_tracks': audioTracks.map((t) => t.toJson()).toList(),
+        'studios': studios.map((s) => s.toJson()).toList(),
+        'relations': relations.map((r) => r.toJson()).toList(),
+        'trailer_url': trailerUrl,
+        'trailer_site': trailerSite,
+        'trailer_thumbnail': trailerThumbnail,
+        'imdb_id': imdbId,
+        'imdb_rating': imdbRating,
+        'imdb_votes': imdbVotes,
+        'age_rating': ageRating,
+        'age_rating_guide': ageRatingGuide,
+        'country_of_origin': countryOfOrigin,
+        'original_source': originalSource,
+        'trending': trending,
+        'synonyms': synonyms,
+        'staff': staff.map((s) => s.toJson()).toList(),
+        'broadcast_day': broadcastDay,
+        'broadcast_time': broadcastTime,
+        'source': source,
+        'data_source': dataSource,
+        'is_cache_hit': isCacheHit,
+        'is_custom': isCustom,
+        'fetched_at': fetchedAt?.toIso8601String(),
+        'tags': tags,
+        'next_airing_episode': nextAiringEpisode?.toJson(),
+        'themes': themes?.toJson(),
+        'manga_source_type': mangaSourceType,
+        'manga_start_chapter': mangaStartChapter,
+        'manga_start_volume': mangaStartVolume,
+        'manga_adapted_range': mangaAdaptedRange,
+        'manga_skipped_notes': mangaSkippedNotes,
+        'manga_adaptation_notes': mangaAdaptationNotes,
+        'manga_read_url': mangaReadUrl,
+        'manga_source_anilist_id': mangaSourceAnilistId,
+        'manga_verification_source': mangaVerificationSource,
+        'continuation_status': continuationStatus,
+        'canon_breakdown': canonBreakdown?.toJson(),
+      };
 }

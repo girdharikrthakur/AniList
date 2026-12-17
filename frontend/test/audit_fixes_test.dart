@@ -1,12 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
-import 'package:anitrack/features/admin/models/admin_models.dart';
-import 'package:anitrack/features/admin/providers/admin_provider.dart';
-import 'package:anitrack/features/admin/screens/admin_dashboard_screen.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
-import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/search/providers/search_provider.dart';
 import 'package:anitrack/shared/design_system/ani_dialog.dart';
 
@@ -138,55 +133,5 @@ void main() {
     expect(defaultSort.hasFilters, isFalse);
     expect(customSort.hasFilters, isTrue);
     expect(withGenre.hasFilters, isTrue);
-  });
-
-  testWidgets('AdminDashboardScreen hides Users tab and catalog write actions for analyst role',
-      (tester) async {
-    tester.view.physicalSize = const Size(1280, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-
-    const overview = AdminAnalyticsOverviewModel(
-      stats: AdminDashboardModel(
-        totalAnime: 120,
-        customAnime: 4,
-        totalUsers: 40,
-        lastSyncStatus: 'SUCCESS',
-        apiHealth: {'anilist': 'ONLINE'},
-      ),
-      formatBreakdown: [],
-      topGenres: [],
-      zeroResultSearches: [],
-    );
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          currentUserProvider.overrideWithValue(
-            const UserModel(
-              id: 2,
-              email: 'analyst@anitrack.local',
-              username: 'analyst_user',
-              role: 'analyst',
-            ),
-          ),
-          adminAnalyticsProvider.overrideWith((ref) async => overview),
-          adminBehaviorAnalyticsProvider.overrideWith(
-            (ref) async => const BehaviorAnalyticsSummaryModel(),
-          ),
-        ],
-        child: const MaterialApp(
-          home: AdminDashboardScreen(),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    expect(find.text('Executive Overview'), findsWidgets);
-    expect(find.text('Analytics & BI'), findsOneWidget);
-    expect(find.text('Catalog Grid'), findsNothing);
-    expect(find.text('Users & Permissions'), findsNothing);
-    expect(find.text('Create Anime'), findsNothing);
-    expect(find.byTooltip('Add Custom Anime'), findsNothing);
   });
 }

@@ -10,6 +10,8 @@ class WatchlistEntryModel {
   final double? score;
   final String? notes;
   final bool isPrivate;
+  final DateTime? startedAt;
+  final DateTime? completedAt;
   final int? anilistEntryId;
   final String syncStatus;
   final AnimeModel anime;
@@ -24,6 +26,8 @@ class WatchlistEntryModel {
     this.score,
     this.notes,
     this.isPrivate = false,
+    this.startedAt,
+    this.completedAt,
     this.anilistEntryId,
     this.syncStatus = 'LOCAL_ONLY',
     required this.anime,
@@ -37,6 +41,10 @@ class WatchlistEntryModel {
     String? notes,
     bool? isPrivate,
     int? totalRewatches,
+    DateTime? startedAt,
+    bool clearStartedAt = false,
+    DateTime? completedAt,
+    bool clearCompletedAt = false,
     int? anilistEntryId,
     String? syncStatus,
   }) {
@@ -50,6 +58,8 @@ class WatchlistEntryModel {
       score: clearScore ? null : (score ?? this.score),
       notes: notes ?? this.notes,
       isPrivate: isPrivate ?? this.isPrivate,
+      startedAt: clearStartedAt ? null : (startedAt ?? this.startedAt),
+      completedAt: clearCompletedAt ? null : (completedAt ?? this.completedAt),
       anilistEntryId: anilistEntryId ?? this.anilistEntryId,
       syncStatus: syncStatus ?? this.syncStatus,
       anime: anime,
@@ -57,6 +67,8 @@ class WatchlistEntryModel {
   }
 
   factory WatchlistEntryModel.fromJson(Map<String, dynamic> json) {
+    final rawStarted = json['started_at'] as String?;
+    final rawCompleted = json['completed_at'] as String?;
     return WatchlistEntryModel(
       id: json['id'] as int,
       userId: json['user_id'] as int,
@@ -67,6 +79,8 @@ class WatchlistEntryModel {
       score: (json['score'] as num?)?.toDouble(),
       notes: json['notes'] as String?,
       isPrivate: json['is_private'] as bool? ?? false,
+      startedAt: rawStarted != null ? DateTime.tryParse(rawStarted)?.toUtc() : null,
+      completedAt: rawCompleted != null ? DateTime.tryParse(rawCompleted)?.toUtc() : null,
       anilistEntryId: (json['anilist_entry_id'] as num?)?.toInt(),
       syncStatus: json['sync_status'] as String? ?? 'LOCAL_ONLY',
       anime: AnimeModel.fromJson(json['anime'] as Map<String, dynamic>),
@@ -84,6 +98,8 @@ class WatchlistEntryModel {
       'score': score,
       'notes': notes,
       'is_private': isPrivate,
+      if (startedAt != null) 'started_at': startedAt!.toIso8601String(),
+      if (completedAt != null) 'completed_at': completedAt!.toIso8601String(),
       if (anilistEntryId != null) 'anilist_entry_id': anilistEntryId,
       'sync_status': syncStatus,
       'anime': anime.toJson(),

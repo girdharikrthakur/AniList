@@ -12,6 +12,7 @@ import {
   IconUsers,
 } from '../MinimalistIcons';
 import type { DeviceTelemetryAnalytics, DeviceFleetItem } from '../../types/admin';
+import { copyTextToClipboard } from '../../lib/clipboard';
 
 interface DeviceTelemetryPanelProps {
   telemetry?: DeviceTelemetryAnalytics;
@@ -62,11 +63,14 @@ export const DeviceTelemetryPanel: React.FC<DeviceTelemetryPanelProps> = ({
   const totalAuth = telemetry.total_authenticated_devices ?? (totalUnique - totalGuests);
 
   const handleCopyFingerprint = (fp: string) => {
-    navigator.clipboard.writeText(fp).catch(() => {});
-    setCopiedFp(fp);
-    setTimeout(() => {
-      setCopiedFp((prev) => (prev === fp ? null : prev));
-    }, 2000);
+    void copyTextToClipboard(fp, {
+      onSuccess: () => {
+        setCopiedFp(fp);
+        setTimeout(() => {
+          setCopiedFp((prev) => (prev === fp ? null : prev));
+        }, 2000);
+      },
+    });
   };
 
   const filteredFleet = fleet.filter((item) => {
@@ -221,6 +225,7 @@ export const DeviceTelemetryPanel: React.FC<DeviceTelemetryPanelProps> = ({
               />
               <input
                 type="text"
+                aria-label="Search device telemetry by fingerprint, model, or OS"
                 placeholder="Search fingerprint, model, OS..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}

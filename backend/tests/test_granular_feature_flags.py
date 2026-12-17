@@ -33,6 +33,21 @@ ALL_GRANULAR_FLAG_KEYS = [
     "feature_journey_receipt_enabled",
     "feature_calendar_sync_enabled",
     "feature_launch_ad_enabled",
+    # Detail sections
+    "detail_section_trailer_enabled",
+    "detail_section_ratings_enabled",
+    "detail_section_audio_tracks_enabled",
+    "detail_section_specs_enabled",
+    "detail_section_alt_titles_enabled",
+    "detail_section_synopsis_enabled",
+    "detail_section_tags_enabled",
+    "detail_section_gallery_enabled",
+    "detail_section_streaming_enabled",
+    "detail_section_characters_enabled",
+    "detail_section_episode_guide_enabled",
+    "detail_section_staff_enabled",
+    "detail_section_recommendations_enabled",
+    "detail_section_social_links_enabled",
 ]
 
 

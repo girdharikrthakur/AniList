@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
@@ -96,7 +96,12 @@ class _AniListOAuthCallbackScreenState
     if (result.ok) {
       ref.invalidate(anilistLinkStatusProvider);
       InAppNotification.success(context, 'Signed in with AniList.');
-      context.go(AppRoutes.discover);
+      final user = ref.read(currentUserProvider);
+      if (user != null && !user.profileCompleted) {
+        context.go(AppRoutes.onboarding);
+      } else {
+        context.go(AppRoutes.discover);
+      }
       return;
     }
 
@@ -128,7 +133,6 @@ class _AniListOAuthCallbackScreenState
             padding: const EdgeInsets.all(24),
             child: GlassContainer(
               padding: const EdgeInsets.all(24),
-              borderRadius: AppRadius.cardRadius,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
@@ -142,8 +146,8 @@ class _AniListOAuthCallbackScreenState
                   const SizedBox(height: 16),
                   Text(
                     _processing
-                        ? 'Completing AniList Sign-In'
-                        : 'AniList Connection Issue',
+                        ? context.l10n.anilistCompletingSignIn
+                        : context.l10n.anilistConnectionIssue,
                     style: theme.textTheme.titleMedium?.copyWith(
                       fontWeight: FontWeight.w800,
                     ),
@@ -170,7 +174,7 @@ class _AniListOAuthCallbackScreenState
                     ),
                     const SizedBox(height: 18),
                     AniButton.primary(
-                      label: 'Return to Sign In',
+                      label: context.l10n.anilistReturnToSignIn,
                       icon: Symbols.arrow_back,
                       isFullWidth: true,
                       onPressed: () => context.go(AppRoutes.login),

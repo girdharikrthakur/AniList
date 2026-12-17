@@ -9,6 +9,8 @@ from sqlalchemy import and_, delete, desc, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.time_utils import ensure_utc, format_utc_iso, utc_now
+from app.db.query_utils import escape_like
 from app.models.admin import SearchTelemetry
 from app.models.analytics import BehaviorEvent, UserBehaviorProfile
 from app.models.anime import Anime, AnimeGenre, AnimeRelation, AnimeStudio, Studio
@@ -137,7 +139,8 @@ _DECAY_LAMBDA = math.log(2.0) / _DECAY_HALF_LIFE_DAYS
 
 
 def _utc_now_naive() -> datetime:
-    return datetime.now(timezone.utc).replace(tzinfo=None)
+    # Unified aware-UTC clock matching UTCDateTime DB columns
+    return utc_now()
 
 
 def _loads_dict(raw: Optional[str]) -> Dict[str, float]:
@@ -325,9 +328,7 @@ class AnalyticsService:
 
             valid_anime_id = ev.anime_id if ev.anime_id in existing_anime_map else None
             valid_post_id = ev.post_id if ev.post_id in existing_post_ids else None
-            client_ts = ev.client_timestamp
-            if client_ts is not None and client_ts.tzinfo is not None:
-                client_ts = client_ts.astimezone(timezone.utc).replace(tzinfo=None)
+            client_ts = ensure_utc(ev.client_timestamp)
 
             entity_type = (ev.entity_type.strip()[:32] if ev.entity_type else ("anime" if valid_anime_id else None))
             entity_id = (ev.entity_id.strip()[:64] if ev.entity_id else (str(valid_anime_id) if valid_anime_id else None))
@@ -427,7 +428,7 @@ class AnalyticsService:
         feature_counts = _loads_dict(profile.feature_counts_json)
 
         if profile.last_event_at is not None:
-            days_elapsed = max(0.0, (now - profile.last_event_at).total_seconds() / 86400.0)
+            days_elapsed = max(0.0, (now - ensure_utc(profile.last_event_at)).total_seconds() / 86400.0)
             if days_elapsed > 0.05:
                 decay = math.exp(-_DECAY_LAMBDA * days_elapsed)
                 genre_scores = {k: round(v * decay, 4) for k, v in genre_scores.items() if abs(v * decay) >= 0.02}
@@ -564,11 +565,11 @@ class AnalyticsService:
         if devices:
             preferred_device = max(devices.items(), key=lambda x: x[1])[0]
 
-        now = datetime.utcnow()
+        now = utc_now()
         lifecycle_tier = "New User"
         if profile.total_events > 0:
             if profile.last_event_at:
-                days_since = (now - profile.last_event_at).days
+                days_since = (now - ensure_utc(profile.last_event_at)).days
                 if profile.total_events >= 35 and days_since <= 2:
                     lifecycle_tier = "Power User"
                 elif days_since <= 7:
@@ -925,9 +926,9 @@ class AnalyticsService:
 
         for ev in events:
             actor_key = f"u:{ev.user_id}" if ev.user_id else f"s:{ev.session_id}"
-            if ev.created_at >= since_1d:
+            if ensure_utc(ev.created_at) >= since_1d:
                 dau_actors.add(actor_key)
-            if ev.created_at >= since_7d:
+            if ensure_utc(ev.created_at) >= since_7d:
                 wau_actors.add(actor_key)
 
             session_timestamps[ev.session_id].append(ev.created_at)
@@ -1246,9 +1247,15 @@ class AnalyticsService:
         output = io.StringIO()
         writer = csv.writer(output)
 
+        def _csv_safe(val: Any) -> Any:
+            s = str(val) if val is not None else ""
+            if s and s[0] in ("=", "+", "-", "@", "\t", "\r"):
+                return f"'{s}"
+            return val
+
         # 1. Header
         writer.writerow(["# ANITRACK ENTERPRISE ANALYTICS EXPORT"])
-        writer.writerow(["# Generated At", _utc_now_naive().isoformat()])
+        writer.writerow(["# Generated At", format_utc_iso(utc_now())])
         writer.writerow([])
 
         # 2. Executive Overview
@@ -1290,7 +1297,7 @@ class AnalyticsService:
         writer.writerow(["Search Query", "Search Volume", "Result Clicks", "CTR %", "Avg Click Rank"])
         for sq in summary.search_intelligence:
             writer.writerow([
-                sq.query,
+                _csv_safe(sq.query),
                 sq.searches,
                 sq.clicks,
                 f"{sq.ctr_percent}%",
@@ -1768,15 +1775,15 @@ class AnalyticsService:
         if platform and platform.upper() != "ALL":
             filters.append(BehaviorEvent.platform == platform.lower())
         if q and q.strip():
-            term = f"%{q.strip().lower()}%"
+            term = f"%{escape_like(q.strip().lower())}%"
             filters.append(
                 or_(
-                    BehaviorEvent.event_name.ilike(term),
-                    BehaviorEvent.category.ilike(term),
-                    BehaviorEvent.screen.ilike(term),
-                    BehaviorEvent.properties_json.ilike(term),
-                    User.username.ilike(term),
-                    User.email.ilike(term),
+                    BehaviorEvent.event_name.ilike(term, escape="\\"),
+                    BehaviorEvent.category.ilike(term, escape="\\"),
+                    BehaviorEvent.screen.ilike(term, escape="\\"),
+                    BehaviorEvent.properties_json.ilike(term, escape="\\"),
+                    User.username.ilike(term, escape="\\"),
+                    User.email.ilike(term, escape="\\"),
                 )
             )
 
@@ -3103,7 +3110,7 @@ class AnalyticsService:
         retention_days: int = 90,
     ) -> RetentionPurgeResponse:
         """Purge raw telemetry events and search queries older than the retention threshold."""
-        now = datetime.now(timezone.utc)
+        now = utc_now()
         cutoff = now - timedelta(days=max(1, retention_days))
 
         # 1. Prune BehaviorEvent records older than cutoff

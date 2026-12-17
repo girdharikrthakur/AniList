@@ -2,15 +2,17 @@ import asyncio
 from datetime import datetime, timezone
 import logging
 from typing import Annotated, List, Optional, Tuple
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Query, Request, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.rate_limit import rate_limit_dependency
 from app.db.database import async_session_factory, get_db, get_read_db
 from app.dependencies import (
     get_current_user,
     get_current_user_optional,
     require_permission,
+    require_roles,
 )
 from app.models.user import User
 from app.schemas.analytics import (
@@ -46,6 +48,7 @@ router = APIRouter(tags=["Analytics & Behavior Learning"])
 _analytics_queue: List[Tuple[BehaviorEventBatchRequest, Optional[int]]] = []
 _queue_lock = asyncio.Lock()
 _MAX_QUEUE_BATCH = 50
+_MAX_QUEUE_LIMIT = 10000
 
 
 async def flush_analytics_buffer() -> int:
@@ -74,6 +77,7 @@ async def flush_analytics_buffer() -> int:
     "/analytics/events",
     response_model=BehaviorEventBatchResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(rate_limit_dependency("analytics_events", limit=120, window_seconds=60))],
 )
 async def ingest_behavior_events(
     batch: BehaviorEventBatchRequest,
@@ -83,6 +87,9 @@ async def ingest_behavior_events(
     """Ingest batched user/guest behavioral telemetry respecting analytics opt-out."""
     if settings.ANALYTICS_ASYNC_BUFFER:
         async with _queue_lock:
+            if len(_analytics_queue) >= _MAX_QUEUE_LIMIT:
+                # Drop oldest buffered item cleanly to prevent unbounded RAM growth
+                _analytics_queue.pop(0)
             _analytics_queue.append((batch, current_user.id if current_user else None))
             should_flush = len(_analytics_queue) >= _MAX_QUEUE_BATCH
         if should_flush:
@@ -306,8 +313,8 @@ async def export_admin_analytics(
         summary = await AnalyticsService.get_platform_behavior_analytics(db, window_days=30)
         cohorts = await AnalyticsService.get_cohort_retention(db, weeks=8)
         return {
-            "summary": summary.model_dump(),
-            "cohorts": cohorts.model_dump(),
+            "summary": summary.model_dump(mode="json"),
+            "cohorts": cohorts.model_dump(mode="json"),
         }
 
     csv_data = await AnalyticsService.generate_analytics_csv(db)
@@ -324,10 +331,25 @@ async def export_admin_analytics(
 
 @router.post("/admin/analytics/retention/purge", response_model=RetentionPurgeResponse)
 async def purge_expired_telemetry(
-    _: Annotated[User, Depends(require_permission("analytics:read"))],
+    request: Request,
+    current_user: Annotated[User, Depends(require_roles("admin", "super_admin"))],
     db: Annotated[AsyncSession, Depends(get_db)],
     retention_days: int = Query(90, ge=7, le=365, description="Retention horizon in days. Events older than this will be permanently pruned."),
 ):
-    """Purge raw telemetry events and search queries older than the retention threshold."""
-    return await AnalyticsService.prune_expired_telemetry(db, retention_days=retention_days)
+    """Purge raw telemetry events and search queries older than the retention threshold (admin+ only)."""
+    from app.services.admin_service import AdminService
+    from app.core.network import extract_client_ip
+
+    res = await AnalyticsService.prune_expired_telemetry(db, retention_days=retention_days)
+    await AdminService.record_audit_log(
+        db,
+        actor=current_user,
+        action="analytics.retention_purge",
+        target_type="analytics",
+        target_id=f"older_than_{retention_days}d",
+        summary=f"Purged telemetry older than {retention_days} days",
+        changes={"retention_days": retention_days},
+        ip_address=extract_client_ip(request),
+    )
+    return res
 

@@ -58,7 +58,7 @@ async def test_local_only_skips_online_and_unlimited_enriches_from_online_source
         assert res_local.total == 1
         assert len(res_local.items) == 1
 
-    # 2. Now stub online sources and verify unlimited=True / per_page=0 DOES fetch & merge online data
+    # 2. Now stub online sources and verify bounded per_page=50 DOES fetch & merge online data while per_page=0 is rejected
     online_anilist_id = 900000000 + (abs(hash(uid)) % 1000000)
 
     async def _mock_catalog_page(**kwargs):
@@ -85,7 +85,10 @@ async def test_local_only_skips_online_and_unlimited_enriches_from_online_source
     monkeypatch.setattr(anilist_client, "get_catalog_page", _mock_catalog_page)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
-        resp_unlim = await client.get(f"/api/v1/anime?genre=TestGenre_{uid}&per_page=0")
+        denied_unlim = await client.get(f"/api/v1/anime?genre=TestGenre_{uid}&per_page=0")
+        assert denied_unlim.status_code == 422
+
+        resp_unlim = await client.get(f"/api/v1/anime?genre=TestGenre_{uid}&per_page=50")
         assert resp_unlim.status_code == 200
         payload = resp_unlim.json()
         assert len(anilist_calls) >= 1

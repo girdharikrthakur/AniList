@@ -271,3 +271,62 @@ async def test_upcoming_filter_18_plus_and_list_item_sanitization():
                 if row:
                     await db.delete(row)
                 await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_upcoming_bundle_excludes_soft_deleted_anime():
+    seeded_ids = []
+    async with async_session_factory() as db:
+        deleted_upcoming = Anime(
+            title_romaji="Deleted Upcoming Anime",
+            title_english="Deleted Upcoming Anime",
+            status="NOT_YET_RELEASED",
+            season="SUMMER",
+            season_year=2027,
+            popularity=99999,
+            format="TV",
+            is_deleted=True,
+        )
+        active_upcoming = Anime(
+            title_romaji="Active Upcoming Anime",
+            title_english="Active Upcoming Anime",
+            status="NOT_YET_RELEASED",
+            season="SUMMER",
+            season_year=2027,
+            popularity=50000,
+            format="TV",
+            is_deleted=False,
+        )
+        db.add_all([deleted_upcoming, active_upcoming])
+        await db.commit()
+        seeded_ids = [deleted_upcoming.id, active_upcoming.id]
+
+    try:
+        from app.core.cache import cache_service
+
+        await cache_service.delete("catalog:upcoming_bundle:f18=True")
+        await cache_service.delete("catalog:upcoming_bundle:f18=False")
+
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            res = await client.get(
+                "/api/v1/anime/upcoming",
+                params={"filter_18_plus": True, "force_refresh": False},
+            )
+            assert res.status_code == 200
+            data = res.json()
+            returned_ids = {
+                item["id"]
+                for rail in data["rails"]
+                for item in rail["items"]
+            }
+            assert seeded_ids[0] not in returned_ids
+            assert seeded_ids[1] in returned_ids
+    finally:
+        async with async_session_factory() as db:
+            for s_id in seeded_ids:
+                row = (await db.execute(select(Anime).where(Anime.id == s_id))).scalar_one_or_none()
+                if row:
+                    await db.delete(row)
+                await db.commit()

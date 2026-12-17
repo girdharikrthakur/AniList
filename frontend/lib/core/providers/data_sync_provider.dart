@@ -7,10 +7,11 @@ import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
-import 'package:anitrack/features/admin/providers/admin_provider.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
+import 'package:anitrack/features/goblin_conspiracy/providers/goblin_conspiracy_provider.dart';
+import 'package:anitrack/features/goblin_list/providers/goblin_list_provider.dart';
 import 'package:anitrack/features/search/providers/search_provider.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
 import 'package:anitrack/features/reports/providers/report_provider.dart';
@@ -201,15 +202,18 @@ class DataSyncNotifier extends StateNotifier<DataSyncState> {
       // compares its Hive entry timestamp against the new server timestamp.
       await cache.saveTimestamps(server);
 
-      // Mark affected domain providers dirty.
-      // Riverpod ONLY re-fetches providers actively watched in the foreground UI;
-      // closed screens and unvisited detail pages refresh lazily when opened.
+      // Save new server timestamps first; stale keys automatically re-fetch lazily when opened.
+      // Only wipe Hive envelopes when force=true so offline stale fallback stays intact.
       if (catalogDiff || (globalDiff && !communityDiff && !userDiff)) {
-        await cache.clearDomain(CacheDomain.catalog);
+        if (force) {
+          await cache.invalidateDomainSoft(CacheDomain.catalog);
+        }
         _invalidateCatalogProviders();
       }
       if (communityDiff || (globalDiff && !catalogDiff && !userDiff)) {
-        await cache.clearDomain(CacheDomain.community);
+        if (force) {
+          await cache.invalidateDomainSoft(CacheDomain.community);
+        }
         _invalidateCommunityProviders();
       }
       if (userDiff) {
@@ -250,13 +254,15 @@ class DataSyncNotifier extends StateNotifier<DataSyncState> {
     _ref.invalidate(topRatedAnimeProvider);
     // categoryPagingProvider is deliberately preserved to avoid wiping active infinite scroll sessions
     // AutoDispose family providers (detail, episodes, rating, schedule, podium) are lazily re-evaluated on mount
-    _ref.invalidate(adminHallOfFameProvider);
     _ref.invalidate(availableGenresProvider);
     _ref.invalidate(availableTagsProvider);
     _ref.invalidate(searchDiscoveryProvider);
+    _ref.invalidate(quickIndexProvider);
     _ref.invalidate(suggestionsProvider);
+    _ref.invalidate(goblinListProvider);
+    _ref.invalidate(goblinConspiracyProvider);
     _ref.read(featureFlagsProvider.notifier).schedulePostSyncRefresh();
-    _ref.read(searchProvider.notifier).refreshIfActive();
+    _ref.read(searchProvider.notifier).refreshIfActive(forceRefresh: true);
   }
 
   void _invalidateCommunityProviders() {

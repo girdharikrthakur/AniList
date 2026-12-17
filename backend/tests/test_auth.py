@@ -354,6 +354,78 @@ async def test_user_preferences_persistence_and_cloud_sync():
         assert res_me.json()["preferences"]["theme_preset_id"] == "cyan"
         assert res_me.json()["preferences"]["app_locale"] == "ja"
 
+        # Workspace & Theme Studio preferences persistence + hex normalization
+        res_studio = await client.patch(
+            "/api/v1/auth/preferences",
+            json={
+                "custom_theme_enabled": True,
+                "custom_accent_hex": "#06b6d4",
+                "custom_secondary_hex": "#ffd600",
+                "custom_background_hex": "#0a0a0a",
+                "custom_foreground_hex": "#1e1e1e",
+                "custom_text_hex": "#ffffff",
+                "custom_border_hex": "#334155",
+                "custom_shadow_hex": "#80ff4800",
+                "high_contrast_mode": True,
+                "density_mode": "compact",
+                "corner_style": "sharp",
+                "shadow_mode": "elevated",
+                "font_family_id": "noto_sans_jp",
+                "font_weight_step": 2,
+                "content_width_mode": "full",
+                "default_launch_route": "/social",
+                "tabular_numerals": True,
+                "reduced_motion": True,
+            },
+            headers=headers,
+        )
+        assert res_studio.status_code == 200, res_studio.text
+        studio_prefs = res_studio.json()["preferences"]
+        assert studio_prefs["custom_theme_enabled"] is True
+        assert studio_prefs["custom_accent_hex"] == "#06B6D4"
+        assert studio_prefs["custom_secondary_hex"] == "#FFD600"
+        assert studio_prefs["custom_background_hex"] == "#0A0A0A"
+        assert studio_prefs["custom_foreground_hex"] == "#1E1E1E"
+        assert studio_prefs["custom_text_hex"] == "#FFFFFF"
+        assert studio_prefs["custom_border_hex"] == "#334155"
+        assert studio_prefs["custom_shadow_hex"] == "#80FF4800"
+        assert studio_prefs["high_contrast_mode"] is True
+        assert studio_prefs["density_mode"] == "compact"
+        assert studio_prefs["corner_style"] == "sharp"
+        assert studio_prefs["shadow_mode"] == "elevated"
+        assert studio_prefs["font_family_id"] == "noto_sans_jp"
+        assert studio_prefs["font_weight_step"] == 2
+        assert studio_prefs["content_width_mode"] == "full"
+        assert studio_prefs["default_launch_route"] == "/social"
+        assert studio_prefs["tabular_numerals"] is True
+        assert studio_prefs["reduced_motion"] is True
+
+        # Confirm persisted via subsequent GET /preferences
+        res_get_after = await client.get("/api/v1/auth/preferences", headers=headers)
+        assert res_get_after.status_code == 200
+        after_prefs = res_get_after.json()["preferences"]
+        assert after_prefs["custom_background_hex"] == "#0A0A0A"
+        assert after_prefs["custom_foreground_hex"] == "#1E1E1E"
+        assert after_prefs["shadow_mode"] == "elevated"
+        assert after_prefs["font_weight_step"] == 2
+
+        # Reject invalid hex color or launch route cleanly
+        res_bad_hex = await client.patch(
+            "/api/v1/auth/preferences",
+            json={"custom_accent_hex": "not-a-hex"},
+            headers=headers,
+        )
+        assert res_bad_hex.status_code == 422
+
+        # Clearing custom_accent_hex back to None works
+        res_clear_hex = await client.patch(
+            "/api/v1/auth/preferences",
+            json={"custom_accent_hex": None},
+            headers=headers,
+        )
+        assert res_clear_hex.status_code == 200
+        assert res_clear_hex.json()["preferences"]["custom_accent_hex"] is None
+
 
 @pytest.mark.asyncio
 async def test_availability_checks():
@@ -633,3 +705,149 @@ async def test_unverified_login_otp_and_change_password_revokes_access_token(mon
 
         res_old_me = await client.get("/api/v1/auth/me", headers=headers)
         assert res_old_me.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_avatar_upload_constraints_history_and_violation_cleanup():
+    """Verify avatar min/max resolution, format, history tracking, and deletion on violation."""
+    import io
+    from PIL import Image
+    from app.api.uploads import UPLOADS_DIR
+
+    def _make_img_bytes(w: int, h: int, fmt: str = "PNG") -> bytes:
+        buf = io.BytesIO()
+        Image.new("RGB", (w, h), (40, 120, 200)).save(buf, format=fmt)
+        return buf.getvalue()
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        uid = uuid.uuid4().hex[:8]
+        email = f"avatar_{uid}@example.com"
+        password = "StrongPassword123!"
+        reg_res = await client.post(
+            "/api/v1/auth/register",
+            json={"email": email, "username": f"av_{uid}", "password": password},
+        )
+        assert reg_res.status_code == 201, reg_res.text
+        token = reg_res.json()["access_token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
+        before_files = {p.name for p in UPLOADS_DIR.iterdir() if p.is_file()}
+
+        # 1. Undersized (< 128x128) is rejected, leaves no file on disk, keeps avatar_url None
+        small_res = await client.post(
+            "/api/v1/auth/me/avatar",
+            headers=headers,
+            files={"file": ("tiny.png", _make_img_bytes(64, 64, "PNG"), "image/png")},
+        )
+        assert small_res.status_code == 400
+        assert "128x128" in small_res.json()["detail"]
+        assert {p.name for p in UPLOADS_DIR.iterdir() if p.is_file()} == before_files
+
+        # 2. Oversized (> 2048x2048) is rejected and deleted/not saved
+        huge_res = await client.post(
+            "/api/v1/auth/me/avatar",
+            headers=headers,
+            files={"file": ("huge.png", _make_img_bytes(2200, 2200, "PNG"), "image/png")},
+        )
+        assert huge_res.status_code == 400
+        assert "2048x2048" in huge_res.json()["detail"]
+        assert {p.name for p in UPLOADS_DIR.iterdir() if p.is_file()} == before_files
+
+        # 3. Unsupported extension (.gif) is rejected and leaves no file on disk
+        gif_res = await client.post(
+            "/api/v1/auth/me/avatar",
+            headers=headers,
+            files={"file": ("anim.gif", _make_img_bytes(256, 256, "GIF"), "image/gif")},
+        )
+        assert gif_res.status_code == 400
+        assert {p.name for p in UPLOADS_DIR.iterdir() if p.is_file()} == before_files
+
+        me_after_invalid = await client.get("/api/v1/auth/me", headers=headers)
+        assert me_after_invalid.status_code == 200
+        assert me_after_invalid.json()["avatar_url"] is None
+        assert me_after_invalid.json()["avatar_history"] == []
+
+        # 4. Valid 256x256 PNG succeeds, sets avatar_url, and records avatar_history
+        ok_res = await client.post(
+            "/api/v1/auth/me/avatar",
+            headers=headers,
+            files={"file": ("photo1.png", _make_img_bytes(256, 256, "PNG"), "image/png")},
+        )
+        assert ok_res.status_code == 200, ok_res.text
+        first_url = ok_res.json()["avatar_url"]
+        assert first_url and "/media/uploads/" in first_url
+        assert ok_res.json()["avatar_history"] == [first_url]
+
+        # 5. Preset emblem does not overwrite custom upload history
+        emblem_res = await client.post(
+            "/api/v1/auth/me/avatar",
+            headers=headers,
+            files={"file": ("emblem_torii.png", _make_img_bytes(256, 256, "PNG"), "image/png")},
+        )
+        assert emblem_res.status_code == 200, emblem_res.text
+        emblem_url = emblem_res.json()["avatar_url"]
+        assert emblem_res.json()["avatar_history"] == [first_url]
+
+        # 6. Deleting saved custom avatar removes it from history and disk
+        del_res = await client.delete(
+            "/api/v1/auth/me/avatars",
+            headers=headers,
+            params={"url": first_url},
+        )
+        assert del_res.status_code == 200, del_res.text
+        assert del_res.json()["avatar_history"] == []
+
+        # Cleanup generated test upload files
+        await client.delete("/api/v1/auth/me/avatars", headers=headers, params={"url": emblem_url})
+        first_file = UPLOADS_DIR / first_url.split("/media/uploads/")[-1]
+        assert not first_file.exists()
+
+
+@pytest.mark.asyncio
+async def test_external_oauth_401_isolated_and_refresh_bucket_decoupled(monkeypatch):
+    """External AniList OAuth 401s carry X-Auth-Scope: external_oauth and CORS exposure without tripping client logout."""
+    from fastapi import HTTPException
+    from app.api.auth import _auth_rate_limit, _refresh_rate_limit
+    from app.services.auth_service import AuthService
+
+    assert _auth_rate_limit is not _refresh_rate_limit
+
+    uid = uuid.uuid4().hex[:8]
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        reg_res = await client.post(
+            "/api/v1/auth/register",
+            json={
+                "email": f"oauthscope_{uid}@anitrack.local",
+                "username": f"oauthscope_{uid}",
+                "password": "AnimePassword123!",
+            },
+        )
+        assert reg_res.status_code == 201
+        tok = reg_res.json()["access_token"]
+        user_id = reg_res.json()["user"]["id"]
+
+        async with async_session_factory() as db:
+            with pytest.raises(HTTPException) as exc_info:
+                await AuthService.get_anilist_access_token(db, user_id)
+            assert exc_info.value.status_code == 401
+            assert (exc_info.value.headers or {}).get("X-Auth-Scope") == "external_oauth"
+
+        sync_res = await client.post(
+            "/api/v1/watchlist/sync/anilist",
+            headers={
+                "Authorization": f"Bearer {tok}",
+                "Origin": "http://localhost:8080",
+            },
+        )
+        assert sync_res.status_code == 401
+        assert sync_res.headers.get("x-auth-scope") == "external_oauth"
+        exposed = sync_res.headers.get("access-control-expose-headers", "")
+        assert "x-auth-scope" in exposed.lower()
+
+        # Verify AniTrack session JWT still works right after external OAuth 401
+        me_res = await client.get(
+            "/api/v1/auth/me",
+            headers={"Authorization": f"Bearer {tok}"},
+        )
+        assert me_res.status_code == 200

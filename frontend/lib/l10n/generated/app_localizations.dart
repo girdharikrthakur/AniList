@@ -326,7 +326,7 @@ abstract class AppLocalizations {
   /// No description provided for @settingsCatAppearance.
   ///
   /// In en, this message translates to:
-  /// **'Appearance & Theme'**
+  /// **'Personalization'**
   String get settingsCatAppearance;
 
   /// No description provided for @settingsCatPlayback.
@@ -1923,6 +1923,18 @@ abstract class AppLocalizations {
   /// **'View All Upcoming'**
   String get upcomingViewAll;
 
+  /// No description provided for @upcomingViewAllShort.
+  ///
+  /// In en, this message translates to:
+  /// **'View All'**
+  String get upcomingViewAllShort;
+
+  /// No description provided for @upcomingBackToHome.
+  ///
+  /// In en, this message translates to:
+  /// **'Back to Upcoming Home'**
+  String get upcomingBackToHome;
+
   /// No description provided for @quickPeekCloseTooltip.
   ///
   /// In en, this message translates to:
@@ -3008,6 +3020,246 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Edit Post'**
   String get communityEditPostTitle;
+
+  /// No description provided for @watchlistEditEntryTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit Watchlist Entry'**
+  String get watchlistEditEntryTitle;
+
+  /// No description provided for @watchlistEpisodeProgress.
+  ///
+  /// In en, this message translates to:
+  /// **'Episode Progress'**
+  String get watchlistEpisodeProgress;
+
+  /// No description provided for @watchlistMyScore.
+  ///
+  /// In en, this message translates to:
+  /// **'My Score'**
+  String get watchlistMyScore;
+
+  /// No description provided for @watchlistTotalRewatches.
+  ///
+  /// In en, this message translates to:
+  /// **'Total Rewatches'**
+  String get watchlistTotalRewatches;
+
+  /// No description provided for @watchlistPrivateEntry.
+  ///
+  /// In en, this message translates to:
+  /// **'Private Entry'**
+  String get watchlistPrivateEntry;
+
+  /// No description provided for @watchlistPrivateEntrySub.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide from public profile & activity feeds'**
+  String get watchlistPrivateEntrySub;
+
+  /// No description provided for @watchlistRemove.
+  ///
+  /// In en, this message translates to:
+  /// **'Remove'**
+  String get watchlistRemove;
+
+  /// No description provided for @watchlistSaving.
+  ///
+  /// In en, this message translates to:
+  /// **'Saving...'**
+  String get watchlistSaving;
+
+  /// No description provided for @newEpisodesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'New Episodes Dropped'**
+  String get newEpisodesTitle;
+
+  /// No description provided for @newEpisodesToday.
+  ///
+  /// In en, this message translates to:
+  /// **'Today'**
+  String get newEpisodesToday;
+
+  /// No description provided for @newEpisodesLast3Days.
+  ///
+  /// In en, this message translates to:
+  /// **'Last 3 Days'**
+  String get newEpisodesLast3Days;
+
+  /// No description provided for @newEpisodesThisWeek.
+  ///
+  /// In en, this message translates to:
+  /// **'This Week'**
+  String get newEpisodesThisWeek;
+
+  /// No description provided for @goblinListHeaderTag.
+  ///
+  /// In en, this message translates to:
+  /// **'GOBLIN LIST'**
+  String get goblinListHeaderTag;
+
+  /// No description provided for @goblinListSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Weekly Curated Recommendations'**
+  String get goblinListSubtitle;
+
+  /// No description provided for @goblinViewGrid.
+  ///
+  /// In en, this message translates to:
+  /// **'Grid View'**
+  String get goblinViewGrid;
+
+  /// No description provided for @goblinViewList.
+  ///
+  /// In en, this message translates to:
+  /// **'List View'**
+  String get goblinViewList;
+
+  /// No description provided for @goblinConspiracyTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Goblin Conspiracy'**
+  String get goblinConspiracyTitle;
+
+  /// No description provided for @goblinConspiracyBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'GOBLIN CLUES DETECTIVE GAME'**
+  String get goblinConspiracyBadge;
+
+  /// No description provided for @goblinMysteryOffline.
+  ///
+  /// In en, this message translates to:
+  /// **'Mystery Board Offline'**
+  String get goblinMysteryOffline;
+
+  /// No description provided for @goblinMysteryOfflineSub.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not load Goblin Clues right now.'**
+  String get goblinMysteryOfflineSub;
+
+  /// No description provided for @goblinMysteryBoardTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Mystery Board ({count})'**
+  String goblinMysteryBoardTab(int count);
+
+  /// No description provided for @goblinGossipTab.
+  ///
+  /// In en, this message translates to:
+  /// **'Goblin Gossip ({count})'**
+  String goblinGossipTab(int count);
+
+  /// No description provided for @profilePublicProfilesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Public Profiles'**
+  String get profilePublicProfilesTitle;
+
+  /// No description provided for @profilePublicProfilesDisabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Public Profiles Disabled'**
+  String get profilePublicProfilesDisabled;
+
+  /// No description provided for @profilePublicProfilesDisabledMsg.
+  ///
+  /// In en, this message translates to:
+  /// **'Public user profiles have been temporarily turned off by an administrator.'**
+  String get profilePublicProfilesDisabledMsg;
+
+  /// No description provided for @profileTabPosts.
+  ///
+  /// In en, this message translates to:
+  /// **'Posts'**
+  String get profileTabPosts;
+
+  /// No description provided for @profileTabReplies.
+  ///
+  /// In en, this message translates to:
+  /// **'Replies'**
+  String get profileTabReplies;
+
+  /// No description provided for @profileTabMedia.
+  ///
+  /// In en, this message translates to:
+  /// **'Media'**
+  String get profileTabMedia;
+
+  /// No description provided for @profileTabLikes.
+  ///
+  /// In en, this message translates to:
+  /// **'Likes'**
+  String get profileTabLikes;
+
+  /// No description provided for @profileTabAnimeLists.
+  ///
+  /// In en, this message translates to:
+  /// **'Anime & Lists'**
+  String get profileTabAnimeLists;
+
+  /// No description provided for @voiceActorProfileTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Voice Actor Profile'**
+  String get voiceActorProfileTitle;
+
+  /// No description provided for @voiceActorNoRolesTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'No Recorded Roles'**
+  String get voiceActorNoRolesTitle;
+
+  /// No description provided for @voiceActorNoRolesMsg.
+  ///
+  /// In en, this message translates to:
+  /// **'No voiced roles currently cataloged for this artist.'**
+  String get voiceActorNoRolesMsg;
+
+  /// No description provided for @onboardingPersonalizeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Personalize Your Account'**
+  String get onboardingPersonalizeTitle;
+
+  /// No description provided for @onboardingPersonalizeSubtitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Upload a profile photo, pick your handle, and choose your region to finish setting up AniTrack.'**
+  String get onboardingPersonalizeSubtitle;
+
+  /// No description provided for @onboardingFinishContinue.
+  ///
+  /// In en, this message translates to:
+  /// **'Finish & Continue'**
+  String get onboardingFinishContinue;
+
+  /// No description provided for @onboardingSavingSetup.
+  ///
+  /// In en, this message translates to:
+  /// **'Saving Setup...'**
+  String get onboardingSavingSetup;
+
+  /// No description provided for @anilistCompletingSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Completing AniList Sign-In'**
+  String get anilistCompletingSignIn;
+
+  /// No description provided for @anilistConnectionIssue.
+  ///
+  /// In en, this message translates to:
+  /// **'AniList Connection Issue'**
+  String get anilistConnectionIssue;
+
+  /// No description provided for @anilistReturnToSignIn.
+  ///
+  /// In en, this message translates to:
+  /// **'Return to Sign In'**
+  String get anilistReturnToSignIn;
 }
 
 class _AppLocalizationsDelegate

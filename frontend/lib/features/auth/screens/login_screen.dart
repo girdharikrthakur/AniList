@@ -12,6 +12,7 @@ import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/auth/utils/auth_validators.dart';
 import 'package:anitrack/features/auth/widgets/auth_feedback_widgets.dart';
+import 'package:anitrack/features/settings/widgets/local_backend_section.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
@@ -26,7 +27,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
   final _emailController = TextEditingController();
   final _passwordController = TextEditingController();
+  final _phoneController = TextEditingController();
+  final _smsOtpController = TextEditingController();
   bool _needsEmailVerification = false;
+  bool _useSmsLogin = false;
+  bool _smsOtpSent = false;
+  bool _sendingSmsOtp = false;
+  int _smsCooldownSeconds = 0;
+  String? _smsNotice;
+  Timer? _smsCooldownTimer;
 
   @override
   void initState() {
@@ -40,13 +49,111 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
 
   @override
   void dispose() {
+    _smsCooldownTimer?.cancel();
     _emailController.dispose();
     _passwordController.dispose();
+    _phoneController.dispose();
+    _smsOtpController.dispose();
     super.dispose();
   }
 
-  void _completeLoginNavigation() {
+  void _startSmsCooldown(int seconds) {
+    _smsCooldownTimer?.cancel();
+    setState(() => _smsCooldownSeconds = seconds < 60 ? 60 : seconds);
+    _smsCooldownTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!mounted) {
+        timer.cancel();
+        return;
+      }
+      if (_smsCooldownSeconds <= 1) {
+        timer.cancel();
+        setState(() => _smsCooldownSeconds = 0);
+      } else {
+        setState(() => _smsCooldownSeconds -= 1);
+      }
+    });
+  }
+
+  Future<void> _sendSmsLoginOtp() async {
+    if (_sendingSmsOtp || _smsCooldownSeconds > 0) return;
+    final phone = _phoneController.text.trim();
+    if (phone.length < 7) {
+      InAppNotification.error(
+        context,
+        'Enter a valid phone number including country code (e.g., +15551234567).',
+      );
+      return;
+    }
+
+    setState(() {
+      _sendingSmsOtp = true;
+      _smsNotice = null;
+    });
+    final res = await ref.read(authStateProvider.notifier).sendPhoneLoginOtp(phone);
+    if (!mounted) return;
+    setState(() => _sendingSmsOtp = false);
+
+    if (res.ok) {
+      setState(() => _smsOtpSent = true);
+      _startSmsCooldown(res.cooldownSeconds ?? 60);
+      if (res.deliveryStatus == 'simulated') {
+        setState(() => _smsNotice = res.message ?? 'SMS simulation mode: code logged on backend.');
+        InAppNotification.warning(context, _smsNotice!);
+      } else {
+        InAppNotification.success(context, res.message ?? 'SMS verification code sent.');
+      }
+    } else {
+      if ((res.cooldownSeconds ?? 0) > 0) {
+        _startSmsCooldown(res.cooldownSeconds!);
+      }
+      InAppNotification.error(context, res.error ?? 'Failed to send SMS code.');
+    }
+  }
+
+  Future<void> _verifySmsLoginOtp() async {
+    if (ref.read(authStateProvider) is AuthLoading) return;
+    final phone = _phoneController.text.trim();
+    final code = _smsOtpController.text.trim();
+    if (phone.length < 7) {
+      InAppNotification.error(context, 'Enter a valid phone number.');
+      return;
+    }
+    if (!RegExp(r'^\d{6}$').hasMatch(code)) {
+      InAppNotification.error(context, 'Enter the 6-digit SMS code.');
+      return;
+    }
+
+    final result = await ref.read(authStateProvider.notifier).verifyPhoneLoginOtp(
+          phoneNumber: phone,
+          code: code,
+        );
+    if (!mounted) return;
+    if (result.ok) {
+      _completeLoginNavigation(forceOnboardingCheck: true);
+      return;
+    }
+    final challenge = result.challenge;
+    if (challenge != null) {
+      final verified = await showAniDialog<bool>(
+        context: context,
+        barrierDismissible: false,
+        builder: (_) => _TwoFactorChallengeDialog(challenge: challenge),
+      );
+      if (verified == true && mounted) {
+        _completeLoginNavigation(forceOnboardingCheck: true);
+      }
+    }
+  }
+
+  void _completeLoginNavigation({bool forceOnboardingCheck = false}) {
     InAppNotification.success(context, context.l10n.authSignedInSuccess);
+    final user = ref.read(currentUserProvider);
+    if (user != null &&
+        !user.profileCompleted &&
+        (forceOnboardingCheck || user.isVerified)) {
+      context.go(AppRoutes.onboarding);
+      return;
+    }
     final matches =
         GoRouter.of(context).routerDelegate.currentConfiguration.matches;
     final previousLocation = matches.length >= 2
@@ -97,7 +204,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             constraints: const BoxConstraints(maxWidth: 420),
             child: GlassContainer(
               padding: const EdgeInsets.all(20),
-              borderRadius: AppRadius.cardRadius,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -178,7 +284,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         );
     if (!mounted) return;
     if (result.ok) {
-      _completeLoginNavigation();
+      _completeLoginNavigation(forceOnboardingCheck: true);
       return;
     }
     if (result.challenge != null) {
@@ -188,7 +294,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         builder: (_) => _TwoFactorChallengeDialog(challenge: result.challenge!),
       );
       if (verified == true && mounted) {
-        _completeLoginNavigation();
+        _completeLoginNavigation(forceOnboardingCheck: true);
       }
       return;
     }
@@ -239,7 +345,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
             constraints: const BoxConstraints(maxWidth: 440),
             child: GlassContainer(
               padding: const EdgeInsets.all(20),
-              borderRadius: AppRadius.cardRadius,
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -344,7 +449,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (!mounted) return;
     if (result.ok) {
       ref.invalidate(anilistLinkStatusProvider);
-      _completeLoginNavigation();
+      _completeLoginNavigation(forceOnboardingCheck: true);
       return;
     }
     if (result.challenge != null) {
@@ -355,7 +460,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
       );
       if (verified == true && mounted) {
         ref.invalidate(anilistLinkStatusProvider);
-        _completeLoginNavigation();
+        _completeLoginNavigation(forceOnboardingCheck: true);
       }
       return;
     }
@@ -377,7 +482,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
     if (!mounted || outcome == null) return;
     if (outcome.ok) {
       setState(() => _needsEmailVerification = false);
-      _completeLoginNavigation();
+      _completeLoginNavigation(forceOnboardingCheck: true);
       return;
     }
     final challenge = outcome.challenge;
@@ -389,7 +494,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
         builder: (_) => _TwoFactorChallengeDialog(challenge: challenge),
       );
       if (verified == true && mounted) {
-        _completeLoginNavigation();
+        _completeLoginNavigation(forceOnboardingCheck: true);
       }
     }
   }
@@ -471,7 +576,6 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                     constraints: const BoxConstraints(maxWidth: AppDimensions.authCardMaxWidth),
                     child: GlassContainer(
                       padding: const EdgeInsets.all(AppSpacing.xl),
-                      borderRadius: AppRadius.cardRadius,
                       child: Form(
                           key: _formKey,
                           child: Column(
@@ -533,6 +637,88 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       const SizedBox(height: 16),
                     ],
 
+                    if (caps?.smsOtp.isUsable == true) ...[
+                      SegmentedButton<bool>(
+                        segments: const [
+                          ButtonSegment<bool>(
+                            value: false,
+                            icon: Icon(Symbols.mail, size: 16),
+                            label: Text('Email'),
+                          ),
+                          ButtonSegment<bool>(
+                            value: true,
+                            icon: Icon(Symbols.sms, size: 16),
+                            label: Text('Phone SMS'),
+                          ),
+                        ],
+                        selected: {_useSmsLogin},
+                        onSelectionChanged: (sel) {
+                          ref.read(authStateProvider.notifier).clearError();
+                          setState(() {
+                            _useSmsLogin = sel.first;
+                            _needsEmailVerification = false;
+                          });
+                        },
+                      ),
+                      const SizedBox(height: 16),
+                    ],
+
+                    if (_useSmsLogin) ...[
+                      if (_smsNotice != null) ...[
+                        AuthWarningBanner(
+                          message: _smsNotice!,
+                          tone: AuthBannerTone.warning,
+                        ),
+                        const SizedBox(height: 12),
+                      ],
+                      AniTextField(
+                        controller: _phoneController,
+                        labelText: 'Phone Number',
+                        hintText: '+15551234567',
+                        prefixIcon: Symbols.smartphone,
+                        keyboardType: TextInputType.phone,
+                      ),
+                      const SizedBox(height: 12),
+                      if (_smsOtpSent) ...[
+                        AniTextField(
+                          controller: _smsOtpController,
+                          labelText: '6-Digit SMS Code',
+                          hintText: '000000',
+                          prefixIcon: Symbols.pin,
+                          keyboardType: TextInputType.number,
+                          onSubmitted: (_) => isLoading ? null : _verifySmsLoginOtp(),
+                        ),
+                        const SizedBox(height: 14),
+                        AniButton.primary(
+                          label: 'Verify & Sign In',
+                          icon: Symbols.verified_user,
+                          isLoading: isLoading,
+                          size: AniButtonSize.large,
+                          isFullWidth: true,
+                          onPressed: isLoading ? null : _verifySmsLoginOtp,
+                        ),
+                        const SizedBox(height: 10),
+                        AniButton.ghost(
+                          size: AniButtonSize.small,
+                          isFullWidth: true,
+                          label: _smsCooldownSeconds > 0
+                              ? 'Resend code in ${_smsCooldownSeconds}s'
+                              : 'Resend SMS Code',
+                          onPressed: (_sendingSmsOtp || _smsCooldownSeconds > 0)
+                              ? null
+                              : _sendSmsLoginOtp,
+                        ),
+                      ] else ...[
+                        AniButton.primary(
+                          label: _sendingSmsOtp ? 'Sending Code...' : 'Send SMS OTP',
+                          icon: Symbols.sms,
+                          isLoading: _sendingSmsOtp,
+                          size: AniButtonSize.large,
+                          isFullWidth: true,
+                          onPressed: _sendingSmsOtp ? null : _sendSmsLoginOtp,
+                        ),
+                      ],
+                    ] else ...[
                     // Email
                     AniTextField(
                       controller: _emailController,
@@ -600,6 +786,7 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                       isFullWidth: true,
                       onPressed: isLoading ? null : _submit,
                     ),
+                    ],
 
                     if (enabledOAuthProviders.isNotEmpty) ...[
                       const SizedBox(height: 16),
@@ -670,6 +857,15 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                           },
                         ),
                       ],
+                    ),
+                    const SizedBox(height: 8),
+                    Center(
+                      child: AniButton.ghost(
+                        size: AniButtonSize.small,
+                        icon: Symbols.dns,
+                        label: 'Configure Local Backend Port',
+                        onPressed: () => LocalBackendDialog.show(context),
+                      ),
                     ),
                   ],
                 ),
@@ -829,7 +1025,6 @@ class _TwoFactorChallengeDialogState
         constraints: const BoxConstraints(maxWidth: 420),
         child: GlassContainer(
           padding: const EdgeInsets.all(22),
-          borderRadius: AppRadius.cardRadius,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -840,7 +1035,10 @@ class _TwoFactorChallengeDialogState
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: colorScheme.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                        context,
+                        compact: true,
+                      ),
                     ),
                     child: Icon(
                       Symbols.verified_user,
@@ -923,7 +1121,7 @@ class _TwoFactorChallengeDialogState
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
                     color: colorScheme.errorContainer.withValues(alpha: 0.3),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                     border: Border.all(
                       color: colorScheme.error.withValues(alpha: 0.4),
                     ),
@@ -1106,7 +1304,6 @@ class _UnverifiedEmailOtpDialogState
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 420),
         child: GlassContainer(
-          borderRadius: BorderRadius.circular(18),
           padding: const EdgeInsets.all(20),
           child: Form(
             key: _formKey,
@@ -1141,7 +1338,7 @@ class _UnverifiedEmailOtpDialogState
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: colorScheme.errorContainer.withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                       border: Border.all(
                         color: colorScheme.error.withValues(alpha: 0.4),
                       ),
@@ -1158,7 +1355,7 @@ class _UnverifiedEmailOtpDialogState
                     padding: const EdgeInsets.all(10),
                     decoration: BoxDecoration(
                       color: colorScheme.primaryContainer.withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                     ),
                     child: Text(
                       _statusMessage!,

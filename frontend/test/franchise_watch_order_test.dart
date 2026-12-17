@@ -148,4 +148,71 @@ void main() {
     InAppNotification.dismiss();
     await tester.pump(const Duration(milliseconds: 250));
   });
+
+  testWidgets(
+      'FranchiseTimelineGraph excludes Manga/Novel print sources and hides when no anime relations exist',
+      (tester) async {
+    final dio = Dio();
+    final adapter = _ResolveAdapter();
+    dio.httpClientAdapter = adapter;
+
+    const anime = AnimeDetailModel(
+      id: 42,
+      anilistId: 1000,
+      titleRomaji: 'The Exiled Heavy Knight Knows How to Game the System',
+      format: 'TV',
+      seasonYear: 2026,
+      episodes: 26,
+      relations: [
+        AnimeRelationModel(
+          animeId: null,
+          relation: 'Alternative',
+          title: 'Tsuihou Sareta Tensei Juukishi wa Game Chishiki de Musou suru',
+          anilistId: 149200,
+          mediaType: 'MANGA',
+          type: 'NOVEL',
+          seasonYear: 2021,
+          url: 'https://anilist.co/manga/149200',
+          storyOrderWeight: 4,
+          isCanon: false,
+        ),
+        AnimeRelationModel(
+          animeId: null,
+          relation: 'Adaptation',
+          title: 'The Exiled Heavy Knight Knows How to Game the System (Manga)',
+          anilistId: 149201,
+          mediaType: 'MANGA',
+          type: 'MANGA',
+          seasonYear: 2022,
+          url: 'https://anilist.co/manga/149201',
+          storyOrderWeight: 4,
+          isCanon: false,
+        ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          dioProvider.overrideWithValue(dio),
+          isAuthenticatedProvider.overrideWithValue(false),
+          watchlistProvider.overrideWith(
+            (ref) => _EmptyWatchlistNotifier(dio, DataCacheService(), ref),
+          ),
+        ],
+        child: const MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: FranchiseTimelineGraph(anime: anime),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    expect(find.textContaining('Franchise Watch Order'), findsNothing);
+    expect(find.textContaining('SOURCE ('), findsNothing);
+    expect(adapter.resolvedCalls, 0);
+  });
 }

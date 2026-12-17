@@ -1,5 +1,5 @@
+import 'dart:async';
 import 'dart:convert';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,15 +7,19 @@ import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/providers/community_provider.dart';
+import 'package:anitrack/features/community/services/social_draft_storage.dart';
+import 'package:anitrack/features/community/widgets/og_link_preview_card.dart';
 import 'package:anitrack/features/community/widgets/rich_block_renderer.dart';
 import 'package:anitrack/features/community/widgets/social_composer_view.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/anime_catalog_picker_dialog.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
@@ -54,21 +58,46 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
   final TextEditingController _socialYoutubeCtrl = TextEditingController();
   final TextEditingController _socialSpoilerTitleCtrl = TextEditingController();
   final TextEditingController _socialSpoilerTextCtrl = TextEditingController();
+  final TextEditingController _socialSpoilerLabelCtrl = TextEditingController();
   late String _postType;
   String _categoryTag = 'Discussion';
   PostStyleModel _style = const PostStyleModel();
   int? _linkedAnimeId;
   String? _linkedAnimeTitle;
+  LinkedAnimeSnippetModel? _linkedAnimeSnippet;
   bool _isPinned = false;
 
   final List<ContentBlockModel> _blocks = [];
-  final List<String> _socialImageUrls = [];
+  final List<PostMediaSlide> _socialMediaSlides = [];
+  final List<OgLinkPreviewModel> _socialOgEmbeds = [];
   bool _socialShowYoutubeInput = false;
   bool _socialSpoilerEnabled = false;
+  bool _socialSpoilerShield = false;
+  bool _socialPollEnabled = false;
+  bool _pollAllowMultiple = false;
+  bool _pollBlindUntilVoted = false;
+  final TextEditingController _pollQuestionCtrl = TextEditingController();
+  final List<TextEditingController> _pollOptionCtrls = [
+    TextEditingController(),
+    TextEditingController(),
+  ];
   bool _loadingExisting = false;
   Object? _loadExistingError;
   bool _saving = false;
   bool _mobilePreview = false;
+  bool _unfurlingLink = false;
+  Future<void>? _inflightUnfurlFuture;
+  String? _detectedUrlCandidate;
+  String? _detectedUrlBlockId;
+  String? _scheduledAutoUnfurlUrl;
+  String _lastObservedSocialBody = '';
+  final Set<String> _dismissedUrls = <String>{};
+  final Set<String> _attemptedAutoUnfurlUrls = <String>{};
+  final Map<String, DateTime> _transientUnfurlCooldowns = <String, DateTime>{};
+  final Map<String, Set<String>> _ogSourceUrlsByCanonical = <String, Set<String>>{};
+  SocialComposerDraft? _restorableDraft;
+  Timer? _draftSaveTimer;
+  Timer? _autoUnfurlTimer;
   String _initialSnapshot = '';
 
   String _computeSnapshot() {
@@ -84,11 +113,16 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       'pinned': _isPinned,
       'blocks': _blocks.map((b) => b.toJson()).toList(),
       'socialBody': _socialBodyCtrl.text.trim(),
-      'socialImages': _socialImageUrls,
+      'socialSlides': _socialMediaSlides.map((s) => s.toJson()).toList(),
+      'socialOgEmbeds': _socialOgEmbeds.map((e) => e.url).toList(),
       'socialYoutube': _socialYoutubeCtrl.text.trim(),
       'socialSpoilerEnabled': _socialSpoilerEnabled,
       'socialSpoilerTitle': _socialSpoilerTitleCtrl.text.trim(),
       'socialSpoilerText': _socialSpoilerTextCtrl.text.trim(),
+      'socialSpoilerShield': _socialSpoilerShield,
+      'socialSpoilerLabel': _socialSpoilerLabelCtrl.text.trim(),
+      'socialPollEnabled': _socialPollEnabled,
+      'pollQuestion': _pollQuestionCtrl.text.trim(),
     });
   }
 
@@ -147,17 +181,309 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     });
 
     if (widget.editPostId != null) {
+      _socialBodyCtrl.addListener(_onSocialBodyControllerChanged);
       _loadExistingPost(widget.editPostId!);
     } else {
       final initialBody = widget.initialBody ?? '';
       _socialBodyCtrl.text = initialBody;
+      _lastObservedSocialBody = initialBody;
+      _socialBodyCtrl.addListener(_onSocialBodyControllerChanged);
       _blocks.add(ContentBlockModel(
         id: _newId(),
         type: 'paragraph',
         text: initialBody,
       ));
       _initialSnapshot = _computeSnapshot();
+      _syncLinkDetection(updateState: false);
+      if (_postType != 'news') {
+        _checkRestorableLocalDraft();
+      }
     }
+  }
+
+  Future<void> _checkRestorableLocalDraft() async {
+    final draft = await SocialDraftStorage.loadDraft();
+    if (!mounted || draft == null) return;
+    if (_computeSnapshot() == _initialSnapshot) {
+      setState(() => _restorableDraft = draft);
+    }
+  }
+
+  void _restoreLocalDraft() {
+    final draft = _restorableDraft;
+    if (draft == null) return;
+    _titleCtrl.text = draft.title;
+    _socialBodyCtrl.text = draft.body;
+    _lastObservedSocialBody = draft.body;
+    _socialYoutubeCtrl.text = draft.youtubeUrl;
+    _socialSpoilerTitleCtrl.text = draft.spoilerTitle;
+    _socialSpoilerTextCtrl.text = draft.spoilerText;
+    _socialSpoilerLabelCtrl.text = draft.spoilerLabel;
+    _pollQuestionCtrl.text = draft.pollQuestion;
+    while (_pollOptionCtrls.length < draft.pollOptions.length) {
+      _pollOptionCtrls.add(TextEditingController());
+    }
+    for (int i = 0; i < _pollOptionCtrls.length; i++) {
+      _pollOptionCtrls[i].text = i < draft.pollOptions.length ? draft.pollOptions[i] : '';
+    }
+    setState(() {
+      if (_socialTags.contains(draft.categoryTag)) {
+        _categoryTag = draft.categoryTag;
+      }
+      _linkedAnimeSnippet = draft.linkedAnime;
+      _linkedAnimeId = draft.linkedAnime?.id;
+      _linkedAnimeTitle = draft.linkedAnime?.displayTitle;
+      _socialMediaSlides
+        ..clear()
+        ..addAll(draft.slides.take(10));
+      _socialOgEmbeds
+        ..clear()
+        ..addAll(draft.ogEmbeds.take(3));
+      _socialShowYoutubeInput = draft.youtubeUrl.trim().isNotEmpty;
+      _socialSpoilerEnabled = draft.spoilerEnabled;
+      _socialSpoilerShield = draft.spoilerShield;
+      _socialPollEnabled = draft.pollEnabled;
+      _pollAllowMultiple = draft.pollAllowMultiple;
+      _pollBlindUntilVoted = draft.pollBlindUntilVoted;
+      _restorableDraft = null;
+    });
+    _syncLinkDetection();
+    InAppNotification.success(context, 'Restored your saved local draft.');
+  }
+
+  void _onSocialBodyControllerChanged() {
+    final current = _socialBodyCtrl.text;
+    if (current == _lastObservedSocialBody) return;
+    _lastObservedSocialBody = current;
+    if (_postType == 'news') return;
+    _syncLinkDetection(scheduleDraft: true, forceRebuild: true);
+  }
+
+  void _onSocialChanged() {
+    _lastObservedSocialBody = _socialBodyCtrl.text;
+    _syncLinkDetection(scheduleDraft: true, forceRebuild: true);
+  }
+
+  bool _isAutoUnfurlSuppressed(String url) {
+    if (_dismissedUrls.contains(url) || _attemptedAutoUnfurlUrls.contains(url)) {
+      return true;
+    }
+    final cooldownUntil = _transientUnfurlCooldowns[url];
+    if (cooldownUntil != null) {
+      if (DateTime.now().isBefore(cooldownUntil)) {
+        return true;
+      }
+      _transientUnfurlCooldowns.remove(url);
+    }
+    return false;
+  }
+
+  ({
+    String? bannerUrl,
+    String? bannerBlockId,
+    String? autoUrl,
+    String? autoBlockId,
+  }) _scanDetectedLinkCandidates() {
+    final flags = ref.read(featureFlagsProvider);
+    if (!flags.isCommunityLinkPreviewsEnabled) {
+      return (bannerUrl: null, bannerBlockId: null, autoUrl: null, autoBlockId: null);
+    }
+
+    String? bannerUrl;
+    String? bannerBlockId;
+    String? autoUrl;
+    String? autoBlockId;
+
+    if (_postType == 'news') {
+      final embedCount = _blocks.where((b) => b.type == 'embed').length;
+      if (embedCount >= 3) {
+        return (bannerUrl: null, bannerBlockId: null, autoUrl: null, autoBlockId: null);
+      }
+      for (final b in _blocks) {
+        if (b.type != 'paragraph' && b.type != 'quote') continue;
+        final text = _blockTextCtrls[b.id]?.text ?? b.text ?? '';
+        for (final url in extractPreviewableUrls(text)) {
+          if (_dismissedUrls.contains(url) || _isUrlAlreadyAttachedAsOg(url)) continue;
+          if (bannerUrl == null) {
+            bannerUrl = url;
+            bannerBlockId = b.id;
+          }
+          if (autoUrl == null && !_isAutoUnfurlSuppressed(url)) {
+            autoUrl = url;
+            autoBlockId = b.id;
+            break;
+          }
+        }
+        if (autoUrl != null) break;
+      }
+      return (
+        bannerUrl: autoUrl ?? bannerUrl,
+        bannerBlockId: autoUrl != null ? autoBlockId : bannerBlockId,
+        autoUrl: autoUrl,
+        autoBlockId: autoBlockId,
+      );
+    }
+
+    if (_socialOgEmbeds.length >= 3) {
+      return (bannerUrl: null, bannerBlockId: null, autoUrl: null, autoBlockId: null);
+    }
+    final activeYtId = extractYouTubeId(_socialYoutubeCtrl.text.trim());
+    for (final url in extractPreviewableUrls(_socialBodyCtrl.text)) {
+      final rawYtId = extractYouTubeId(url);
+      if (rawYtId != null && activeYtId != null && rawYtId == activeYtId) continue;
+      if (_dismissedUrls.contains(url) || _isUrlAlreadyAttachedAsOg(url)) continue;
+      bannerUrl ??= url;
+      if (autoUrl == null && !_isAutoUnfurlSuppressed(url)) {
+        autoUrl = url;
+        break;
+      }
+    }
+    return (
+      bannerUrl: autoUrl ?? bannerUrl,
+      bannerBlockId: null,
+      autoUrl: autoUrl,
+      autoBlockId: null,
+    );
+  }
+
+  void _syncLinkDetection({
+    bool updateState = true,
+    bool scheduleDraft = false,
+    bool forceRebuild = false,
+  }) {
+    final scan = _scanDetectedLinkCandidates();
+    final candidateChanged =
+        _detectedUrlCandidate != scan.bannerUrl || _detectedUrlBlockId != scan.bannerBlockId;
+    if (candidateChanged || forceRebuild) {
+      if (updateState && mounted) {
+        setState(() {
+          _detectedUrlCandidate = scan.bannerUrl;
+          _detectedUrlBlockId = scan.bannerBlockId;
+        });
+      } else {
+        _detectedUrlCandidate = scan.bannerUrl;
+        _detectedUrlBlockId = scan.bannerBlockId;
+      }
+    }
+
+    final autoCandidate = scan.autoUrl;
+    if (autoCandidate != null && !_unfurlingLink) {
+      final alreadyScheduled =
+          (_autoUnfurlTimer?.isActive ?? false) && _scheduledAutoUnfurlUrl == autoCandidate;
+      if (!alreadyScheduled) {
+        _autoUnfurlTimer?.cancel();
+        _scheduledAutoUnfurlUrl = autoCandidate;
+        final scheduledBlockId = scan.autoBlockId;
+        _autoUnfurlTimer = Timer(
+          const Duration(milliseconds: 650),
+          () => _autoUnfurlCandidate(autoCandidate, sourceBlockId: scheduledBlockId),
+        );
+      }
+    } else if (autoCandidate == null) {
+      _autoUnfurlTimer?.cancel();
+      _scheduledAutoUnfurlUrl = null;
+    }
+
+    if (scheduleDraft && widget.editPostId == null && _postType != 'news') {
+      _draftSaveTimer?.cancel();
+      _draftSaveTimer = Timer(const Duration(milliseconds: 700), _persistSocialDraft);
+    }
+  }
+
+  bool _isUrlAlreadyAttachedAsOg(String rawUrl) {
+    final normalized = normalizeHttpUrl(rawUrl) ?? rawUrl.trim();
+    final rawYtId = extractYouTubeId(normalized);
+    if (_postType == 'news') {
+      for (final b in _blocks) {
+        if (b.type == 'embed' && (b.url ?? '').trim().isNotEmpty) {
+          final embedUrl = b.url!.trim();
+          if (embedUrl == normalized) return true;
+          if (rawYtId != null && extractYouTubeId(embedUrl) == rawYtId) return true;
+          final tracked = _ogSourceUrlsByCanonical[embedUrl];
+          if (tracked != null && tracked.contains(normalized)) return true;
+        }
+        if (b.type == 'youtube' && rawYtId != null && extractYouTubeId(b.url) == rawYtId) {
+          return true;
+        }
+      }
+      return false;
+    }
+    if (_socialOgEmbeds.any((e) {
+      if (e.url == normalized) return true;
+      if (rawYtId != null && extractYouTubeId(e.url) == rawYtId) return true;
+      return false;
+    })) {
+      return true;
+    }
+    for (final entry in _ogSourceUrlsByCanonical.entries) {
+      if (entry.value.contains(normalized) &&
+          _socialOgEmbeds.any((e) => e.url == entry.key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _editorTextContainsUrl(String normalizedUrl, {String? sourceBlockId}) {
+    if (_postType == 'news') {
+      if (sourceBlockId != null) {
+        final idx = _blocks.indexWhere((b) => b.id == sourceBlockId);
+        if (idx >= 0) {
+          final text = _blockTextCtrls[sourceBlockId]?.text ?? _blocks[idx].text ?? '';
+          if (extractPreviewableUrls(text).contains(normalizedUrl)) return true;
+        }
+      }
+      for (final b in _blocks) {
+        if (b.type != 'paragraph' && b.type != 'quote') continue;
+        final text = _blockTextCtrls[b.id]?.text ?? b.text ?? '';
+        if (extractPreviewableUrls(text).contains(normalizedUrl)) return true;
+      }
+      return false;
+    }
+    return extractPreviewableUrls(_socialBodyCtrl.text).contains(normalizedUrl);
+  }
+
+  Future<void> _autoUnfurlCandidate(String url, {String? sourceBlockId}) async {
+    _scheduledAutoUnfurlUrl = null;
+    if (!mounted) return;
+    final flags = ref.read(featureFlagsProvider);
+    final currentEmbedCount = _postType == 'news'
+        ? _blocks.where((b) => b.type == 'embed').length
+        : _socialOgEmbeds.length;
+    if (!flags.isCommunityLinkPreviewsEnabled || currentEmbedCount >= 3) {
+      return;
+    }
+    if (_dismissedUrls.contains(url) || _isUrlAlreadyAttachedAsOg(url)) return;
+    if (!_editorTextContainsUrl(url, sourceBlockId: sourceBlockId)) return;
+    await _attachSiteLink(
+      url,
+      silentOnFailure: true,
+      insertAfterBlockId: sourceBlockId,
+    );
+  }
+
+  Future<void> _persistSocialDraft() async {
+    final draft = SocialComposerDraft(
+      title: _titleCtrl.text,
+      body: _socialBodyCtrl.text,
+      categoryTag: _categoryTag,
+      linkedAnime: _linkedAnimeSnippet,
+      slides: List<PostMediaSlide>.from(_socialMediaSlides),
+      youtubeUrl: _socialYoutubeCtrl.text,
+      ogEmbeds: List<OgLinkPreviewModel>.from(_socialOgEmbeds),
+      spoilerEnabled: _socialSpoilerEnabled,
+      spoilerTitle: _socialSpoilerTitleCtrl.text,
+      spoilerText: _socialSpoilerTextCtrl.text,
+      spoilerShield: _socialSpoilerShield,
+      spoilerLabel: _socialSpoilerLabelCtrl.text,
+      pollEnabled: _socialPollEnabled,
+      pollQuestion: _pollQuestionCtrl.text,
+      pollOptions: _pollOptionCtrls.map((c) => c.text).toList(),
+      pollAllowMultiple: _pollAllowMultiple,
+      pollBlindUntilVoted: _pollBlindUntilVoted,
+      updatedAtIso: DateTime.now().toIso8601String(),
+    );
+    await SocialDraftStorage.saveDraft(draft);
   }
 
   String _newId() => 'b_${DateTime.now().microsecondsSinceEpoch}_${_blocks.length}';
@@ -174,8 +500,22 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       return existing;
     }
     final ctrl = TextEditingController(text: block.text ?? '');
+    ctrl.addListener(() => _onEditorialBlockControllerChanged(block.id, ctrl));
     _blockTextCtrls[block.id] = ctrl;
     return ctrl;
+  }
+
+  void _onEditorialBlockControllerChanged(String blockId, TextEditingController ctrl) {
+    final idx = _blocks.indexWhere((b) => b.id == blockId);
+    if (idx < 0) return;
+    final block = _blocks[idx];
+    if ((block.text ?? '') == ctrl.text) return;
+    setState(() {
+      _blocks[idx] = block.copyWith(text: ctrl.text);
+    });
+    if (_postType == 'news') {
+      _syncLinkDetection();
+    }
   }
 
   TextEditingController _ctrlForImageUrl(ContentBlockModel block) {
@@ -251,17 +591,30 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
 
   void _populateSocialFieldsFromBlocks(List<ContentBlockModel> sourceBlocks, String fallbackBody) {
     final paragraphs = <String>[];
-    _socialImageUrls.clear();
+    _socialMediaSlides.clear();
+    _socialOgEmbeds.clear();
     String ytUrl = '';
     _socialSpoilerEnabled = false;
     _socialSpoilerTitleCtrl.clear();
     _socialSpoilerTextCtrl.clear();
+    _socialSpoilerShield = _style.spoilerShield;
+    _socialSpoilerLabelCtrl.text = _style.spoilerLabel ?? '';
 
     for (final b in sourceBlocks) {
       if ((b.type == 'paragraph' || b.type == 'quote') && (b.text ?? '').trim().isNotEmpty) {
         paragraphs.add(b.text!.trim());
-      } else if (b.type == 'image' && (b.url ?? '').trim().isNotEmpty && _socialImageUrls.length < 4) {
-        _socialImageUrls.add(b.url!.trim());
+      } else if (b.type == 'gallery' || b.type == 'image' || b.type == 'video') {
+        final extracted = extractMediaSlidesFromBlocks([b]);
+        for (final s in extracted) {
+          if (_socialMediaSlides.length < 10) {
+            _socialMediaSlides.add(s);
+          }
+        }
+      } else if (b.type == 'embed') {
+        final og = OgLinkPreviewModel.fromBlock(b);
+        if (og != null && _socialOgEmbeds.length < 3) {
+          _socialOgEmbeds.add(og);
+        }
       } else if (b.type == 'youtube' && ytUrl.isEmpty && (b.url ?? '').trim().isNotEmpty) {
         ytUrl = b.url!.trim();
       } else if (b.type == 'spoiler' && !_socialSpoilerEnabled) {
@@ -275,8 +628,13 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     } else if (fallbackBody.trim().isNotEmpty) {
       _socialBodyCtrl.text = fallbackBody.trim();
     }
-    if (_socialImageUrls.isEmpty && _coverCtrl.text.trim().isNotEmpty) {
-      _socialImageUrls.add(_coverCtrl.text.trim());
+    if (_socialMediaSlides.isEmpty && _coverCtrl.text.trim().isNotEmpty) {
+      final url = _coverCtrl.text.trim();
+      _socialMediaSlides.add(PostMediaSlide(
+        id: 'cover_slide_0',
+        kind: PostMediaSlide.inferMediaKind(url),
+        url: url,
+      ));
     }
     _socialYoutubeCtrl.text = ytUrl;
     _socialShowYoutubeInput = ytUrl.isNotEmpty;
@@ -288,16 +646,51 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     if (body.isNotEmpty) {
       blocks.add(ContentBlockModel(id: 'social_p_0', type: 'paragraph', text: body));
     }
-    for (int i = 0; i < _socialImageUrls.length && i < 4; i++) {
-      final url = _socialImageUrls[i].trim();
-      if (url.isNotEmpty) {
+    if (_socialMediaSlides.length == 1) {
+      final slide = _socialMediaSlides.first;
+      if (slide.kind == 'video') {
         blocks.add(ContentBlockModel(
-          id: 'social_img_$i',
+          id: slide.id,
+          type: 'video',
+          url: slide.url,
+          caption: slide.caption,
+          attributes: {
+            if (slide.posterUrl != null) 'poster': slide.posterUrl,
+            if (slide.altText != null && slide.altText!.trim().isNotEmpty)
+              'alt_text': slide.altText!.trim(),
+          },
+        ));
+      } else {
+        blocks.add(ContentBlockModel(
+          id: slide.id,
           type: 'image',
-          url: url,
+          url: slide.url,
+          caption: slide.caption,
           aspectRatio: '16:9',
+          attributes: {
+            if (slide.altText != null && slide.altText!.trim().isNotEmpty)
+              'alt_text': slide.altText!.trim(),
+          },
         ));
       }
+    } else if (_socialMediaSlides.length > 1) {
+      blocks.add(ContentBlockModel(
+        id: 'social_gallery_0',
+        type: 'gallery',
+        attributes: {
+          'items': _socialMediaSlides.take(10).map((s) => s.toJson()).toList(),
+        },
+      ));
+    }
+    for (int i = 0; i < _socialOgEmbeds.length && i < 3; i++) {
+      final e = _socialOgEmbeds[i];
+      blocks.add(ContentBlockModel(
+        id: 'social_og_$i',
+        type: 'embed',
+        url: e.url,
+        title: e.title,
+        attributes: e.toBlockAttributes(),
+      ));
     }
     final ytUrl = _socialYoutubeCtrl.text.trim();
     if (ytUrl.isNotEmpty) {
@@ -336,6 +729,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       _postType = post.postType;
       _categoryTag = post.categoryTag;
       _style = post.style;
+      _linkedAnimeSnippet = post.linkedAnime;
       _linkedAnimeId = post.linkedAnime?.id;
       _linkedAnimeTitle = post.linkedAnime?.displayTitle;
       _isPinned = post.isPinned;
@@ -346,7 +740,9 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
         _blocks.add(ContentBlockModel(id: _newId(), type: 'paragraph', text: post.body));
       }
       _populateSocialFieldsFromBlocks(_blocks, post.body);
+      _lastObservedSocialBody = _socialBodyCtrl.text;
       _initialSnapshot = _computeSnapshot();
+      _syncLinkDetection();
     } catch (e) {
       if (!mounted) return;
       setState(() => _loadExistingError = e);
@@ -357,6 +753,9 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
 
   @override
   void dispose() {
+    _socialBodyCtrl.removeListener(_onSocialBodyControllerChanged);
+    _draftSaveTimer?.cancel();
+    _autoUnfurlTimer?.cancel();
     _titleCtrl.dispose();
     _coverCtrl.dispose();
     _sourceCtrl.dispose();
@@ -365,6 +764,11 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     _socialYoutubeCtrl.dispose();
     _socialSpoilerTitleCtrl.dispose();
     _socialSpoilerTextCtrl.dispose();
+    _socialSpoilerLabelCtrl.dispose();
+    _pollQuestionCtrl.dispose();
+    for (final c in _pollOptionCtrls) {
+      c.dispose();
+    }
     for (final c in _blockTextCtrls.values) {
       c.dispose();
     }
@@ -385,7 +789,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       final bytes = file.bytes;
       if (bytes == null) {
         if (mounted) {
-          AniToast.warning(
+          InAppNotification.warning(
             context,
             'Could not read the selected image. Please try another file.',
           );
@@ -396,7 +800,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
           .read(communityActionsProvider.notifier)
           .uploadImage(bytes, file.name);
       if (uploaded == null && mounted) {
-        AniToast.error(
+        InAppNotification.error(
           context,
           'Image upload failed (max 8 MB PNG/JPG/WEBP/GIF).',
         );
@@ -404,7 +808,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       return uploaded;
     } catch (_) {
       if (mounted) {
-        AniToast.error(
+        InAppNotification.error(
           context,
           'Unable to open image picker. Please check media permissions.',
         );
@@ -452,6 +856,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
   Future<void> _addAnimeBlock() async {
     final picked = await _pickAnimeFromCatalog();
     if (picked == null || !mounted) return;
+    final snippet = LinkedAnimeSnippetModel.fromAnime(picked);
     setState(() {
       _blocks.add(ContentBlockModel(
         id: _newId(),
@@ -460,37 +865,187 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
         animeTitle: picked.displayTitle,
         animeCover: picked.coverImageLarge ?? picked.coverImageMedium,
         animeScore: picked.avgScore,
+        attributes: {
+          if (snippet.format != null) 'format': snippet.format,
+          if (snippet.season != null) 'season': snippet.season,
+          if (snippet.seasonYear != null) 'season_year': snippet.seasonYear,
+          if (snippet.episodes != null) 'episodes': snippet.episodes,
+          if (snippet.status != null) 'status': snippet.status,
+          if (snippet.genres.isNotEmpty) 'genres': snippet.genres,
+          if (snippet.shortDescription != null) 'short_description': snippet.shortDescription,
+        },
       ));
     });
   }
 
-  Future<void> _openAddSocialImageDialog() async {
-    if (_socialImageUrls.length >= 4) {
-      AniToast.info(context, 'You can attach up to 4 images per post.');
-      return;
-    }
+  Future<void> _addSiteLinkBlock() async {
     final urlCtrl = TextEditingController();
-    final result = await showAniDialog<String>(
+    final target = await showAniDialog<String>(
       context: context,
       builder: (ctx) => AniDialog(
-        title: 'Attach Photo',
-        icon: Symbols.image,
+        title: 'Attach Site Link Card',
+        icon: Symbols.link,
         actions: [
-          AniButton.ghost(
-            label: 'Cancel',
-            onPressed: () => Navigator.of(ctx).pop(),
-          ),
+          AniButton.ghost(label: 'Cancel', onPressed: () => Navigator.of(ctx).pop()),
           AniButton.primary(
-            label: 'Add',
+            label: 'Fetch Preview',
             onPressed: () {
               final raw = urlCtrl.text.trim();
               if (raw.isEmpty) return;
-              final valid = resolveCommunityMediaUrl(raw);
-              if (valid == null) {
-                AniToast.error(ctx, 'Enter a valid http(s) or /media/ image URL.');
-                return;
-              }
-              Navigator.of(ctx).pop(valid);
+              Navigator.of(ctx).pop(raw);
+            },
+          ),
+        ],
+        child: AniTextField(
+          controller: urlCtrl,
+          hintText: 'https://example.com/article',
+          prefixIcon: Symbols.link,
+        ),
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 200), urlCtrl.dispose);
+    if (target == null || !mounted) return;
+    await _attachSiteLink(target, silentOnFailure: false);
+  }
+
+  Future<void> _attachSocialSiteLink(
+    String url, {
+    bool silentOnFailure = false,
+  }) =>
+      _attachSiteLink(url, silentOnFailure: silentOnFailure);
+
+  Future<void> _attachSiteLink(
+    String rawUrl, {
+    bool silentOnFailure = false,
+    String? insertAfterBlockId,
+  }) async {
+    if (_unfurlingLink) return;
+    final run = _executeAttachSiteLink(
+      rawUrl,
+      silentOnFailure: silentOnFailure,
+      insertAfterBlockId: insertAfterBlockId,
+    );
+    _inflightUnfurlFuture = run;
+    try {
+      await run;
+    } finally {
+      if (identical(_inflightUnfurlFuture, run)) {
+        _inflightUnfurlFuture = null;
+      }
+    }
+  }
+
+  Future<void> _executeAttachSiteLink(
+    String rawUrl, {
+    bool silentOnFailure = false,
+    String? insertAfterBlockId,
+  }) async {
+    final url = normalizeHttpUrl(rawUrl) ?? rawUrl.trim();
+    if (url.isEmpty) return;
+
+    final isEditorial = _postType == 'news';
+    final embedCount = isEditorial
+        ? _blocks.where((b) => b.type == 'embed').length
+        : _socialOgEmbeds.length;
+    if (embedCount >= 3) {
+      if (!silentOnFailure) {
+        InAppNotification.info(context, 'You can attach up to 3 site preview cards per post.');
+      }
+      return;
+    }
+
+    if (!silentOnFailure) {
+      _transientUnfurlCooldowns.remove(url);
+      _dismissedUrls.remove(url);
+    }
+
+    setState(() => _unfurlingLink = true);
+    final actions = ref.read(communityActionsProvider.notifier);
+    OgLinkPreviewModel? og;
+    try {
+      og = await actions.unfurlLink(url);
+      if (!mounted) return;
+      if (og == null) {
+        final code = actions.lastErrorStatusCode;
+        final isPermanentRejection =
+            code == 400 || code == 403 || code == 404 || code == 422;
+        if (isPermanentRejection) {
+          _attemptedAutoUnfurlUrls.add(url);
+        } else {
+          _transientUnfurlCooldowns[url] = DateTime.now().add(const Duration(seconds: 15));
+        }
+        if (!silentOnFailure) {
+          InAppNotification.error(
+            context,
+            actions.lastErrorMessage ?? 'Could not preview that URL.',
+          );
+        }
+        return;
+      }
+
+      _attemptedAutoUnfurlUrls.add(url);
+      _transientUnfurlCooldowns.remove(url);
+      final resolvedOg = og;
+      setState(() {
+        _ogSourceUrlsByCanonical.putIfAbsent(resolvedOg.url, () => <String>{}).add(url);
+        if (isEditorial) {
+          final exists = _blocks.any((b) => b.type == 'embed' && b.url == resolvedOg.url);
+          if (!exists) {
+            final embedBlock = ContentBlockModel(
+              id: _newId(),
+              type: 'embed',
+              url: resolvedOg.url,
+              title: resolvedOg.title,
+              attributes: resolvedOg.toBlockAttributes(),
+            );
+            final anchorIdx = insertAfterBlockId != null
+                ? _blocks.indexWhere((b) => b.id == insertAfterBlockId)
+                : -1;
+            if (anchorIdx >= 0 && anchorIdx < _blocks.length) {
+              _blocks.insert(anchorIdx + 1, embedBlock);
+            } else {
+              _blocks.add(embedBlock);
+            }
+          }
+        } else {
+          if (!_socialOgEmbeds.any((e) => e.url == resolvedOg.url)) {
+            _socialOgEmbeds.add(resolvedOg);
+          }
+        }
+        if (_detectedUrlCandidate == url) {
+          _detectedUrlCandidate = null;
+          _detectedUrlBlockId = null;
+        }
+      });
+    } finally {
+      if (mounted) {
+        if (_unfurlingLink) {
+          setState(() => _unfurlingLink = false);
+        }
+        _syncLinkDetection();
+      }
+    }
+  }
+
+  Future<void> _openAddSocialLinkDialog() async {
+    if (_socialOgEmbeds.length >= 3) {
+      InAppNotification.info(context, 'You can attach up to 3 site preview cards.');
+      return;
+    }
+    final urlCtrl = TextEditingController();
+    final target = await showAniDialog<String>(
+      context: context,
+      builder: (ctx) => AniDialog(
+        title: 'Attach Website Link Preview',
+        icon: Symbols.link,
+        actions: [
+          AniButton.ghost(label: 'Cancel', onPressed: () => Navigator.of(ctx).pop()),
+          AniButton.primary(
+            label: 'Fetch Preview',
+            onPressed: () {
+              final raw = urlCtrl.text.trim();
+              if (raw.isEmpty) return;
+              Navigator.of(ctx).pop(raw);
             },
           ),
         ],
@@ -498,38 +1053,348 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            AniButton.tonal(
-              isFullWidth: true,
-              icon: Symbols.upload,
-              label: 'Upload Image from Device',
-              onPressed: () async {
-                final uploaded = await _pickAndUploadImage();
-                if (uploaded != null && ctx.mounted) {
-                  Navigator.of(ctx).pop(uploaded);
-                }
-              },
+            Text(
+              'Paste any public webpage URL to generate an Open Graph preview card.',
+              style: Theme.of(ctx).textTheme.bodySmall?.copyWith(
+                    color: Theme.of(ctx).colorScheme.onSurfaceVariant,
+                  ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 10),
             AniTextField(
               controller: urlCtrl,
-              hintText: 'Or paste https:// image URL...',
+              hintText: 'https://myanimelist.net/anime/...',
               prefixIcon: Symbols.link,
             ),
           ],
         ),
       ),
     );
-    urlCtrl.dispose();
+    Future.delayed(const Duration(milliseconds: 200), urlCtrl.dispose);
+    if (target == null || target.isEmpty || !mounted) return;
+    await _attachSocialSiteLink(target);
+  }
+
+  Future<void> _openAddSocialVideoDialog() async {
+    if (_socialMediaSlides.length >= 10) {
+      InAppNotification.info(context, 'Carousel limit of 10 media slides reached.');
+      return;
+    }
+    final actions = ref.read(communityActionsProvider.notifier);
+    final urlCtrl = TextEditingController();
+    bool uploading = false;
+
+    final addedUrl = await showAniDialog<String>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) => AniDialog(
+          title: 'Attach Video Clip',
+          icon: Symbols.videocam,
+          actions: [
+            AniButton.ghost(
+              label: 'Cancel',
+              onPressed: () => Navigator.of(modalCtx).pop(),
+            ),
+            AniButton.primary(
+              label: 'Attach URL',
+              onPressed: () {
+                final valid = resolveCommunityMediaUrl(urlCtrl.text.trim());
+                if (valid == null) {
+                  InAppNotification.error(modalCtx, 'Enter a valid https:// or /media/ video URL.');
+                  return;
+                }
+                Navigator.of(modalCtx).pop(valid);
+              },
+            ),
+          ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AniButton.tonal(
+                isFullWidth: true,
+                isLoading: uploading,
+                icon: Symbols.upload,
+                label: 'Upload Video (.mp4 / .webm, max 50 MB)',
+                onPressed: uploading
+                    ? null
+                    : () async {
+                        try {
+                          final picked = await FilePicker.pickFiles(
+                            type: FileType.custom,
+                            allowedExtensions: ['mp4', 'webm'],
+                            withData: true,
+                          );
+                          final file = picked?.files.first;
+                          final bytes = file?.bytes;
+                          if (file == null || bytes == null) return;
+                          setModalState(() => uploading = true);
+                          final res = await actions.uploadMedia(bytes, file.name);
+                          if (!modalCtx.mounted) return;
+                          setModalState(() => uploading = false);
+                          if (res != null) {
+                            Navigator.of(modalCtx).pop(res.url);
+                          } else {
+                            InAppNotification.error(
+                              modalCtx,
+                              actions.lastErrorMessage ?? 'Video upload failed.',
+                            );
+                          }
+                        } catch (_) {
+                          if (modalCtx.mounted) {
+                            setModalState(() => uploading = false);
+                            InAppNotification.error(modalCtx, 'Could not read video file.');
+                          }
+                        }
+                      },
+              ),
+              const SizedBox(height: 12),
+              AniTextField(
+                controller: urlCtrl,
+                hintText: 'Or paste direct .mp4 / .webm video URL...',
+                prefixIcon: Symbols.link,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 200), urlCtrl.dispose);
+    if (addedUrl != null && addedUrl.isNotEmpty && mounted) {
+      setState(() {
+        _socialMediaSlides.add(PostMediaSlide(
+          id: 'vid_${DateTime.now().microsecondsSinceEpoch}',
+          kind: 'video',
+          url: addedUrl,
+        ));
+      });
+      _onSocialChanged();
+    }
+  }
+
+  Future<void> _editSlideCaptionDialog(int index) async {
+    if (index < 0 || index >= _socialMediaSlides.length) return;
+    final slide = _socialMediaSlides[index];
+    final capCtrl = TextEditingController(text: slide.caption ?? '');
+    final altCtrl = TextEditingController(text: slide.altText ?? '');
+    final saved = await showAniDialog<bool>(
+      context: context,
+      builder: (ctx) => AniDialog(
+        title: 'Slide Caption & Alt Text',
+        icon: Symbols.subtitles,
+        actions: [
+          AniButton.ghost(label: 'Cancel', onPressed: () => Navigator.of(ctx).pop(false)),
+          AniButton.primary(label: 'Save', onPressed: () => Navigator.of(ctx).pop(true)),
+        ],
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            AniTextField(
+              controller: capCtrl,
+              labelText: 'Caption (Optional)',
+              hintText: 'Shown below carousel slide...',
+            ),
+            const SizedBox(height: 10),
+            AniTextField(
+              controller: altCtrl,
+              labelText: 'Alt Text (Accessibility)',
+              hintText: 'Describe this image for screen readers...',
+            ),
+          ],
+        ),
+      ),
+    );
+    if (saved == true && mounted) {
+      setState(() {
+        _socialMediaSlides[index] = slide.copyWith(
+          caption: capCtrl.text.trim(),
+          altText: altCtrl.text.trim(),
+        );
+      });
+      _onSocialChanged();
+    }
+    Future.delayed(const Duration(milliseconds: 200), () {
+      capCtrl.dispose();
+      altCtrl.dispose();
+    });
+  }
+
+  Future<void> _openAddSocialImageDialog() async {
+    if (_socialMediaSlides.length >= 10) {
+      InAppNotification.info(context, 'You can attach up to 10 carousel items per post.');
+      return;
+    }
+    final remainingSlots = 10 - _socialMediaSlides.length;
+    final actions = ref.read(communityActionsProvider.notifier);
+    final urlCtrl = TextEditingController();
+    bool uploading = false;
+
+    final result = await showAniDialog<List<String>>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (modalCtx, setModalState) => AniDialog(
+          title: 'Add Photos or Animated GIFs ($remainingSlots left)',
+          icon: Symbols.photo_library,
+          actions: [
+            AniButton.ghost(
+              label: 'Cancel',
+              onPressed: () => Navigator.of(modalCtx).pop(),
+            ),
+            AniButton.primary(
+              label: 'Add URL',
+              onPressed: () {
+                final raw = urlCtrl.text.trim();
+                if (raw.isEmpty) return;
+                final valid = resolveCommunityMediaUrl(raw);
+                if (valid == null) {
+                  InAppNotification.error(modalCtx, 'Enter a valid http(s) or /media/ image URL.');
+                  return;
+                }
+                Navigator.of(modalCtx).pop([valid]);
+              },
+            ),
+          ],
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              AniButton.tonal(
+                isFullWidth: true,
+                isLoading: uploading,
+                icon: Symbols.upload,
+                label: 'Select Photos / GIFs from Device (Multi-Select)',
+                onPressed: uploading
+                    ? null
+                    : () async {
+                        try {
+                          final picked = await FilePicker.pickFiles(
+                            type: FileType.custom,
+                            allowedExtensions: ['png', 'jpg', 'jpeg', 'webp', 'gif'],
+                            allowMultiple: true,
+                            withData: true,
+                          );
+                          if (picked == null || picked.files.isEmpty) return;
+                          setModalState(() => uploading = true);
+                          final uploadedUrls = <String>[];
+                          for (final f in picked.files.take(remainingSlots)) {
+                            final bytes = f.bytes;
+                            if (bytes == null) continue;
+                            final u = await actions.uploadImage(bytes, f.name);
+                            if (u != null && u.isNotEmpty) {
+                              uploadedUrls.add(u);
+                            }
+                          }
+                          if (!modalCtx.mounted) return;
+                          setModalState(() => uploading = false);
+                          if (uploadedUrls.isNotEmpty) {
+                            Navigator.of(modalCtx).pop(uploadedUrls);
+                          } else {
+                            InAppNotification.error(
+                              modalCtx,
+                              actions.lastErrorMessage ??
+                                  'Upload failed (max 10 MB PNG/JPG/WEBP/GIF).',
+                            );
+                          }
+                        } catch (_) {
+                          if (modalCtx.mounted) {
+                            setModalState(() => uploading = false);
+                            InAppNotification.error(modalCtx, 'Unable to read selected images.');
+                          }
+                        }
+                      },
+              ),
+              const SizedBox(height: 12),
+              AniTextField(
+                controller: urlCtrl,
+                hintText: 'Or paste https:// image or .gif URL...',
+                prefixIcon: Symbols.link,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    Future.delayed(const Duration(milliseconds: 200), urlCtrl.dispose);
     if (result != null && result.isNotEmpty && mounted) {
       setState(() {
-        if (_socialImageUrls.length < 4) {
-          _socialImageUrls.add(result);
+        for (final u in result) {
+          if (_socialMediaSlides.length < 10) {
+            _socialMediaSlides.add(PostMediaSlide(
+              id: 'slide_${DateTime.now().microsecondsSinceEpoch}_${_socialMediaSlides.length}',
+              kind: PostMediaSlide.inferMediaKind(u),
+              url: u,
+            ));
+          }
         }
       });
+      _onSocialChanged();
     }
   }
 
   Future<void> _submit({required String status, required bool isEditorialMode}) async {
+    if (!isEditorialMode) {
+      final ytUrl = _socialYoutubeCtrl.text.trim();
+      if (ytUrl.isNotEmpty && extractYouTubeId(ytUrl) == null) {
+        InAppNotification.error(
+          context,
+          'Enter a valid YouTube link (watch, shorts, or youtu.be).',
+        );
+        return;
+      }
+      final hasText = _titleCtrl.text.trim().isNotEmpty || _socialBodyCtrl.text.trim().isNotEmpty;
+      final hasMedia =
+          _socialMediaSlides.isNotEmpty || _socialOgEmbeds.isNotEmpty || ytUrl.isNotEmpty;
+      final hasSpoiler = _socialSpoilerEnabled && _socialSpoilerTextCtrl.text.trim().isNotEmpty;
+      final cleanPollOpts = _pollOptionCtrls
+          .map((c) => c.text.trim())
+          .where((s) => s.isNotEmpty)
+          .toList();
+      if (_socialPollEnabled && widget.editPostId == null) {
+        if (_pollQuestionCtrl.text.trim().length < 2 || cleanPollOpts.length < 2) {
+          InAppNotification.warning(
+            context,
+            'Polls require a question and at least 2 options.',
+          );
+          return;
+        }
+      }
+      if (!hasText && !hasMedia && !hasSpoiler && !_socialPollEnabled) {
+        InAppNotification.warning(
+          context,
+          'Write something or attach a photo, poll, YouTube clip, or spoiler note first.',
+        );
+        return;
+      }
+    } else {
+      final hasTitle = _titleCtrl.text.trim().isNotEmpty;
+      final hasContent = _blocks.any(
+        (b) =>
+            (b.text ?? '').trim().isNotEmpty ||
+            (b.url ?? '').trim().isNotEmpty ||
+            b.animeId != null ||
+            (b.scores?.isNotEmpty ?? false),
+      );
+      if (!hasTitle && !hasContent) {
+        InAppNotification.warning(context, 'Add a headline or at least one text/media block first.');
+        return;
+      }
+    }
+
+    _autoUnfurlTimer?.cancel();
+    _scheduledAutoUnfurlUrl = null;
+    if (_inflightUnfurlFuture != null) {
+      await _inflightUnfurlFuture;
+      if (!mounted) return;
+    }
+    final pendingScan = _scanDetectedLinkCandidates();
+    if (pendingScan.autoUrl != null) {
+      await _attachSiteLink(
+        pendingScan.autoUrl!,
+        silentOnFailure: true,
+        insertAfterBlockId: pendingScan.autoBlockId,
+      );
+      if (!mounted) return;
+    }
+
     final effectiveBlocks = isEditorialMode ? _blocks : _buildSocialBlocks();
     final payload = isEditorialMode
         ? <String, dynamic>{
@@ -551,8 +1416,25 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
             'title': _titleCtrl.text.trim().isEmpty ? null : _titleCtrl.text.trim(),
             'body': _socialBodyCtrl.text.trim(),
             'content_blocks': effectiveBlocks.map((b) => b.toJson()).toList(),
+            'style': _style
+                .copyWith(
+                  spoilerShield: _socialSpoilerShield,
+                  spoilerLabel: _socialSpoilerLabelCtrl.text.trim(),
+                )
+                .toJson(),
             'category_tag': _socialTags.contains(_categoryTag) ? _categoryTag : 'Discussion',
             'linked_anime_id': _linkedAnimeId,
+            if (widget.editPostId == null && _socialPollEnabled)
+              'poll': {
+                'question': _pollQuestionCtrl.text.trim(),
+                'allow_multiple': _pollAllowMultiple,
+                'blind_until_voted': _pollBlindUntilVoted,
+                'options': _pollOptionCtrls
+                    .map((c) => c.text.trim())
+                    .where((s) => s.isNotEmpty)
+                    .map((label) => {'label': label})
+                    .toList(),
+              },
           };
 
     setState(() => _saving = true);
@@ -564,11 +1446,12 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     setState(() => _saving = false);
 
     if (saved == null) {
-      AniToast.error(
+      InAppNotification.error(
         context,
-        isEditorialMode
-            ? 'Could not save post. Add a title or at least one text/media block.'
-            : 'Could not save post. Write something or attach an image/video.',
+        notifier.lastErrorMessage ??
+            (isEditorialMode
+                ? 'Could not save post. Add a title or at least one text/media block.'
+                : 'Could not save post. Write something or attach an image/video.'),
       );
       return;
     }
@@ -587,13 +1470,17 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
     }
 
     _initialSnapshot = _computeSnapshot();
+    if (widget.editPostId == null && !isEditorialMode) {
+      await SocialDraftStorage.clearDraft();
+      if (!mounted) return;
+    }
 
     final feedbackMsg = saved.status == 'draft'
         ? 'Draft saved!'
         : saved.status == 'pending_review'
             ? 'Submitted for moderator review.'
             : (widget.editPostId != null ? 'Post updated!' : 'Post published!');
-    AniToast.success(context, feedbackMsg);
+    InAppNotification.success(context, feedbackMsg);
     if (widget.editPostId != null && context.canPop()) {
       context.pop(true);
     } else {
@@ -626,6 +1513,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
           title: Text(context.l10n.communityEditPostTitle),
           leading: IconButton(
             icon: const Icon(Symbols.arrow_back),
+            tooltip: 'Back',
             onPressed: () {
               if (context.canPop()) {
                 context.pop();
@@ -761,31 +1649,137 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
               youtubeController: _socialYoutubeCtrl,
               spoilerTitleController: _socialSpoilerTitleCtrl,
               spoilerTextController: _socialSpoilerTextCtrl,
+              spoilerLabelController: _socialSpoilerLabelCtrl,
               categoryTag: _socialTags.contains(_categoryTag) ? _categoryTag : 'Discussion',
               tags: _socialTags,
-              onCategoryChanged: (v) => setState(() => _categoryTag = v),
-              imageUrls: _socialImageUrls,
+              onCategoryChanged: (v) {
+                setState(() => _categoryTag = v);
+                _onSocialChanged();
+              },
+              mediaSlides: _socialMediaSlides,
               onAddImagePressed: _openAddSocialImageDialog,
-              onRemoveImage: (idx) => setState(() {
-                if (idx >= 0 && idx < _socialImageUrls.length) {
-                  _socialImageUrls.removeAt(idx);
+              showVideoButton:
+                  ref.watch(featureFlagsProvider.select((f) => f.isCommunityVideoPostsEnabled)),
+              onAddVideoPressed: _openAddSocialVideoDialog,
+              onRemoveMediaSlide: (idx) {
+                setState(() {
+                  if (idx >= 0 && idx < _socialMediaSlides.length) {
+                    _socialMediaSlides.removeAt(idx);
+                  }
+                });
+                _onSocialChanged();
+              },
+              onMoveMediaSlide: (from, to) {
+                if (from < 0 ||
+                    from >= _socialMediaSlides.length ||
+                    to < 0 ||
+                    to >= _socialMediaSlides.length) {
+                  return;
                 }
-              }),
+                setState(() {
+                  final item = _socialMediaSlides.removeAt(from);
+                  _socialMediaSlides.insert(to, item);
+                });
+                _onSocialChanged();
+              },
+              onEditSlideCaption: _editSlideCaptionDialog,
               showYoutubeInput: _socialShowYoutubeInput,
-              onToggleYoutubeInput: () =>
-                  setState(() => _socialShowYoutubeInput = !_socialShowYoutubeInput),
-              onClearYoutube: () => setState(() {
-                _socialYoutubeCtrl.clear();
-                _socialShowYoutubeInput = false;
-              }),
+              onToggleYoutubeInput: () {
+                setState(() => _socialShowYoutubeInput = !_socialShowYoutubeInput);
+                _onSocialChanged();
+              },
+              onClearYoutube: () {
+                setState(() {
+                  _socialYoutubeCtrl.clear();
+                  _socialShowYoutubeInput = false;
+                });
+                _onSocialChanged();
+              },
+              showLinkPreviewButton:
+                  ref.watch(featureFlagsProvider.select((f) => f.isCommunityLinkPreviewsEnabled)),
+              unfurlingLink: _unfurlingLink,
+              ogEmbeds: _socialOgEmbeds,
+              onAddLinkPressed: _openAddSocialLinkDialog,
+              onRemoveOgEmbed: (idx) {
+                setState(() {
+                  if (idx >= 0 && idx < _socialOgEmbeds.length) {
+                    final removed = _socialOgEmbeds.removeAt(idx);
+                    _dismissedUrls.add(removed.url);
+                    final sources = _ogSourceUrlsByCanonical.remove(removed.url);
+                    if (sources != null) {
+                      _dismissedUrls.addAll(sources);
+                    }
+                  }
+                });
+                _onSocialChanged();
+              },
+              detectedUrlCandidate: _detectedUrlCandidate,
+              onAttachDetectedUrl: _detectedUrlCandidate == null
+                  ? null
+                  : () => _attachSocialSiteLink(_detectedUrlCandidate!),
+              onDismissDetectedUrl: _detectedUrlCandidate == null
+                  ? null
+                  : () {
+                      setState(() {
+                        _dismissedUrls.add(_detectedUrlCandidate!);
+                        _detectedUrlCandidate = null;
+                        _detectedUrlBlockId = null;
+                      });
+                      _syncLinkDetection();
+                    },
               spoilerEnabled: _socialSpoilerEnabled,
-              onToggleSpoiler: () => setState(() {
-                _socialSpoilerEnabled = !_socialSpoilerEnabled;
-                if (!_socialSpoilerEnabled) {
-                  _socialSpoilerTitleCtrl.clear();
-                  _socialSpoilerTextCtrl.clear();
+              onToggleSpoiler: () {
+                setState(() {
+                  _socialSpoilerEnabled = !_socialSpoilerEnabled;
+                  if (!_socialSpoilerEnabled) {
+                    _socialSpoilerTitleCtrl.clear();
+                    _socialSpoilerTextCtrl.clear();
+                  }
+                });
+                _onSocialChanged();
+              },
+              spoilerShieldEnabled: _socialSpoilerShield,
+              onSpoilerShieldChanged: (v) {
+                setState(() => _socialSpoilerShield = v);
+                _onSocialChanged();
+              },
+              showPollButton: widget.editPostId == null &&
+                  ref.watch(featureFlagsProvider.select((f) => f.isCommunityPollsEnabled)),
+              pollEnabled: _socialPollEnabled,
+              onTogglePoll: () {
+                setState(() {
+                  _socialPollEnabled = !_socialPollEnabled;
+                });
+                _onSocialChanged();
+              },
+              pollQuestionController: _pollQuestionCtrl,
+              pollOptionControllers: _pollOptionCtrls,
+              onAddPollOption: () {
+                if (_pollOptionCtrls.length < 6) {
+                  setState(() => _pollOptionCtrls.add(TextEditingController()));
+                  _onSocialChanged();
                 }
-              }),
+              },
+              onRemovePollOption: (idx) {
+                if (_pollOptionCtrls.length > 2 && idx >= 0 && idx < _pollOptionCtrls.length) {
+                  setState(() {
+                    final removed = _pollOptionCtrls.removeAt(idx);
+                    removed.dispose();
+                  });
+                  _onSocialChanged();
+                }
+              },
+              pollAllowMultiple: _pollAllowMultiple,
+              onPollAllowMultipleChanged: (v) {
+                setState(() => _pollAllowMultiple = v);
+                _onSocialChanged();
+              },
+              pollBlindUntilVoted: _pollBlindUntilVoted,
+              onPollBlindChanged: (v) {
+                setState(() => _pollBlindUntilVoted = v);
+                _onSocialChanged();
+              },
+              linkedAnime: _linkedAnimeSnippet,
               linkedAnimeTitle: _linkedAnimeTitle,
               onPickAnime: () async {
                 final picked = await _pickAnimeFromCatalog();
@@ -794,14 +1788,26 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                   setState(() {
                     _linkedAnimeId = picked.id;
                     _linkedAnimeTitle = picked.displayTitle;
+                    _linkedAnimeSnippet = LinkedAnimeSnippetModel.fromAnime(picked);
                   });
+                  _onSocialChanged();
                 }
               },
-              onClearAnime: () => setState(() {
-                _linkedAnimeId = null;
-                _linkedAnimeTitle = null;
-              }),
-              onChanged: () => setState(() {}),
+              onClearAnime: () {
+                setState(() {
+                  _linkedAnimeId = null;
+                  _linkedAnimeTitle = null;
+                  _linkedAnimeSnippet = null;
+                });
+                _onSocialChanged();
+              },
+              restorableDraft: _restorableDraft,
+              onRestoreDraft: _restoreLocalDraft,
+              onDismissRestorableDraft: () {
+                setState(() => _restorableDraft = null);
+                SocialDraftStorage.clearDraft();
+              },
+              onChanged: _onSocialChanged,
               isSplitDesktop: isSplitDesktop,
               showMobilePreview: _mobilePreview,
             ),
@@ -819,7 +1825,6 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
         children: [
           // Style & Post Configuration Card
           GlassContainer(
-            borderRadius: BorderRadius.circular(18),
             padding: const EdgeInsets.all(16),
             child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -842,7 +1847,10 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                             ButtonSegment(value: 'news', label: Text('Official News')),
                           ],
                           selected: {_postType},
-                          onSelectionChanged: (s) => setState(() => _postType = s.first),
+                          onSelectionChanged: (s) {
+                            setState(() => _postType = s.first);
+                            _syncLinkDetection();
+                          },
                         ),
                       AniDropdown<String>(
                         width: 180,
@@ -932,13 +1940,16 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                     ],
                   ),
                   const SizedBox(height: 12),
-                  TextField(
-                    controller: _titleCtrl,
-                    onChanged: (_) => setState(() {}),
-                    style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
-                    decoration: const InputDecoration(
-                      labelText: 'Headline / Post Title',
-                      hintText: 'Write an engaging title...',
+                  AniInputScrollGuard(
+                    child: TextField(
+                      controller: _titleCtrl,
+                      scrollPhysics: aniInputScrollPhysics,
+                      onChanged: (_) => setState(() {}),
+                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800),
+                      decoration: const InputDecoration(
+                        labelText: 'Headline / Post Title',
+                        hintText: 'Write an engaging title...',
+                      ),
                     ),
                   ),
                   const SizedBox(height: 10),
@@ -949,12 +1960,15 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                     children: [
                       SizedBox(
                         width: 240,
-                        child: TextField(
-                          controller: _coverCtrl,
-                          onChanged: (_) => setState(() {}),
-                          decoration: const InputDecoration(
-                            labelText: 'Cover Banner Image URL (Optional)',
-                            isDense: true,
+                        child: AniInputScrollGuard(
+                          child: TextField(
+                            controller: _coverCtrl,
+                            scrollPhysics: aniInputScrollPhysics,
+                            onChanged: (_) => setState(() {}),
+                            decoration: const InputDecoration(
+                              labelText: 'Cover Banner Image URL (Optional)',
+                              isDense: true,
+                            ),
                           ),
                         ),
                       ),
@@ -979,32 +1993,38 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                     children: [
                       SizedBox(
                         width: 200,
-                        child: TextField(
-                          controller: _sourceCtrl,
-                          onChanged: (_) => setState(() {}),
-                          decoration: const InputDecoration(
-                            labelText: 'Source Attribution (Optional)',
-                            isDense: true,
+                        child: AniInputScrollGuard(
+                          child: TextField(
+                            controller: _sourceCtrl,
+                            scrollPhysics: aniInputScrollPhysics,
+                            onChanged: (_) => setState(() {}),
+                            decoration: const InputDecoration(
+                              labelText: 'Source Attribution (Optional)',
+                              isDense: true,
+                            ),
                           ),
                         ),
                       ),
                       SizedBox(
                         width: 240,
-                        child: TextField(
-                          controller: _sourceUrlCtrl,
-                          onChanged: (_) => setState(() {}),
-                          decoration: const InputDecoration(
-                            labelText: 'Source URL (Optional)',
-                            isDense: true,
+                        child: AniInputScrollGuard(
+                          child: TextField(
+                            controller: _sourceUrlCtrl,
+                            scrollPhysics: aniInputScrollPhysics,
+                            onChanged: (_) => setState(() {}),
+                            decoration: const InputDecoration(
+                              labelText: 'Source URL (Optional)',
+                              isDense: true,
+                            ),
                           ),
                         ),
                       ),
                       if (isStaff)
-                        FilterChip(
-                          avatar: const Icon(Symbols.push_pin, size: 15),
-                          label: const Text('Pin Post'),
-                          selected: _isPinned,
-                          onSelected: (v) => setState(() => _isPinned = v),
+                        AniFilterChip(
+                          icon: Symbols.push_pin,
+                          label: 'Pin Post',
+                          isSelected: _isPinned,
+                          onTap: () => setState(() => _isPinned = !_isPinned),
                         ),
                     ],
                   ),
@@ -1016,7 +2036,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
 
           // Add Block Toolbar
           GlassContainer(
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
             gradient: AppSurfaces.panelGradient(context, accentColor: accentColor),
             padding: const EdgeInsets.all(10),
             child: Wrap(
@@ -1030,11 +2050,34 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                 _AddBlockChip(label: '+ Quote', icon: Symbols.format_quote, onTap: () => _addBlock('quote')),
                 _AddBlockChip(label: '+ Spoiler', icon: Symbols.visibility_off, onTap: () => _addBlock('spoiler')),
                 _AddBlockChip(label: '+ Anime Card', icon: Symbols.movie, onTap: _addAnimeBlock),
+                if (ref.watch(featureFlagsProvider.select((f) => f.isCommunityLinkPreviewsEnabled)))
+                  _AddBlockChip(label: '+ Site Link Card', icon: Symbols.link, onTap: _addSiteLinkBlock),
                 _AddBlockChip(label: '+ Scorecard', icon: Symbols.analytics, onTap: () => _addBlock('rating_card')),
                 _AddBlockChip(label: '+ Divider', icon: Symbols.horizontal_rule, onTap: () => _addBlock('divider')),
               ],
             ),
           ),
+
+          if (_detectedUrlCandidate != null &&
+              ref.watch(featureFlagsProvider.select((f) => f.isCommunityLinkPreviewsEnabled))) ...[
+            const SizedBox(height: 12),
+            DetectedLinkBanner(
+              url: _detectedUrlCandidate!,
+              isLoading: _unfurlingLink,
+              onAttach: () => _attachSiteLink(
+                _detectedUrlCandidate!,
+                insertAfterBlockId: _detectedUrlBlockId,
+              ),
+              onDismiss: () {
+                setState(() {
+                  _dismissedUrls.add(_detectedUrlCandidate!);
+                  _detectedUrlCandidate = null;
+                  _detectedUrlBlockId = null;
+                });
+                _syncLinkDetection();
+              },
+            ),
+          ],
 
           const SizedBox(height: 16),
 
@@ -1059,7 +2102,6 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
 
     return GlassContainer(
       key: ValueKey(block.id),
-      borderRadius: BorderRadius.circular(16),
       padding: const EdgeInsets.all(14),
       child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1070,7 +2112,7 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: accentColor.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(8),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                   ),
                   child: Text(
                     block.type.toUpperCase(),
@@ -1111,11 +2153,22 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                   visualDensity: VisualDensity.compact,
                   icon: Icon(Symbols.delete_outline, size: 18, color: cs.error),
                   onPressed: _blocks.length > 1
-                      ? () => setState(() {
+                      ? () {
+                          setState(() {
                             final removed = _blocks.removeAt(index);
+                            if (removed.type == 'embed' && (removed.url ?? '').trim().isNotEmpty) {
+                              final removedUrl = removed.url!.trim();
+                              _dismissedUrls.add(removedUrl);
+                              final sources = _ogSourceUrlsByCanonical.remove(removedUrl);
+                              if (sources != null) {
+                                _dismissedUrls.addAll(sources);
+                              }
+                            }
                             _blockTextCtrls.remove(removed.id)?.dispose();
                             _blockImageCtrls.remove(removed.id)?.dispose();
-                          })
+                          });
+                          _syncLinkDetection();
+                        }
                       : null,
                 ),
               ],
@@ -1125,15 +2178,22 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
             if (block.type == 'paragraph') ...[
               _buildInlineFormatBar(index),
               const SizedBox(height: 8),
-              TextField(
-                controller: _ctrlForBlock(block),
-                minLines: 3,
-                maxLines: 10,
-                decoration: const InputDecoration(
-                  hintText: 'Write paragraph text... Select text & tap Bold/Italic/Code/Spoiler/Link',
-                  border: OutlineInputBorder(),
+              AniInputScrollGuard(
+                child: TextField(
+                  controller: _ctrlForBlock(block),
+                  scrollPhysics: aniInputScrollPhysics,
+                  minLines: 3,
+                  maxLines: 10,
+                  decoration: const InputDecoration(
+                    hintText: 'Write paragraph text... Select text & tap Bold/Italic/Code/Spoiler/Link',
+                  ),
+                  onChanged: (v) {
+                    if ((_blocks[index].text ?? '') != v) {
+                      setState(() => _blocks[index] = _blocks[index].copyWith(text: v));
+                    }
+                    _syncLinkDetection();
+                  },
                 ),
-                onChanged: (v) => setState(() => _blocks[index] = block.copyWith(text: v)),
               ),
             ] else if (block.type == 'heading') ...[
               Wrap(
@@ -1153,10 +2213,13 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                   ),
                   SizedBox(
                     width: 240,
-                    child: TextFormField(
-                      initialValue: block.text ?? '',
-                      decoration: const InputDecoration(labelText: 'Section Heading', isDense: true),
-                      onChanged: (v) => replace(block.copyWith(text: v)),
+                    child: AniInputScrollGuard(
+                      child: TextFormField(
+                        initialValue: block.text ?? '',
+                        scrollPhysics: aniInputScrollPhysics,
+                        decoration: const InputDecoration(labelText: 'Section Heading', isDense: true),
+                        onChanged: (v) => replace(block.copyWith(text: v)),
+                      ),
                     ),
                   ),
                 ],
@@ -1165,10 +2228,13 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: TextField(
-                      controller: _ctrlForImageUrl(block),
-                      decoration: const InputDecoration(labelText: 'Image URL or Uploaded Path', isDense: true),
-                      onChanged: (v) => replace(block.copyWith(url: v)),
+                    child: AniInputScrollGuard(
+                      child: TextField(
+                        controller: _ctrlForImageUrl(block),
+                        scrollPhysics: aniInputScrollPhysics,
+                        decoration: const InputDecoration(labelText: 'Image URL or Uploaded Path', isDense: true),
+                        onChanged: (v) => replace(block.copyWith(url: v)),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -1190,10 +2256,13 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
               Row(
                 children: [
                   Expanded(
-                    child: TextFormField(
-                      initialValue: block.caption ?? '',
-                      decoration: const InputDecoration(labelText: 'Image Caption (Optional)', isDense: true),
-                      onChanged: (v) => replace(block.copyWith(caption: v)),
+                    child: AniInputScrollGuard(
+                      child: TextFormField(
+                        initialValue: block.caption ?? '',
+                        scrollPhysics: aniInputScrollPhysics,
+                        decoration: const InputDecoration(labelText: 'Image Caption (Optional)', isDense: true),
+                        onChanged: (v) => replace(block.copyWith(caption: v)),
+                      ),
                     ),
                   ),
                   const SizedBox(width: 10),
@@ -1216,59 +2285,92 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
                 ],
               ),
             ] else if (block.type == 'youtube') ...[
-              TextFormField(
-                initialValue: block.url ?? '',
-                decoration: InputDecoration(
-                  labelText: 'YouTube Video URL / Shorts / Video ID',
-                  hintText: 'https://www.youtube.com/watch?v=...',
-                  helperText: extractYouTubeId(block.url) != null
-                      ? 'Detected YouTube ID: ${extractYouTubeId(block.url)}'
-                      : 'Paste any YouTube watch, youtu.be, or shorts URL',
+              AniInputScrollGuard(
+                child: TextFormField(
+                  initialValue: block.url ?? '',
+                  scrollPhysics: aniInputScrollPhysics,
+                  decoration: InputDecoration(
+                    labelText: 'YouTube Video URL / Shorts / Video ID',
+                    hintText: 'https://www.youtube.com/watch?v=...',
+                    helperText: extractYouTubeId(block.url) != null
+                        ? 'Detected YouTube ID: ${extractYouTubeId(block.url)}'
+                        : 'Paste any YouTube watch, youtu.be, or shorts URL',
+                  ),
+                  onChanged: (v) => replace(block.copyWith(url: v, videoId: extractYouTubeId(v))),
                 ),
-                onChanged: (v) => replace(block.copyWith(url: v, videoId: extractYouTubeId(v))),
               ),
               const SizedBox(height: 8),
-              TextFormField(
-                initialValue: block.caption ?? '',
-                decoration: const InputDecoration(labelText: 'Video Caption (Optional)', isDense: true),
-                onChanged: (v) => replace(block.copyWith(caption: v)),
+              AniInputScrollGuard(
+                child: TextFormField(
+                  initialValue: block.caption ?? '',
+                  scrollPhysics: aniInputScrollPhysics,
+                  decoration: const InputDecoration(labelText: 'Video Caption (Optional)', isDense: true),
+                  onChanged: (v) => replace(block.copyWith(caption: v)),
+                ),
               ),
             ] else if (block.type == 'quote') ...[
               _buildInlineFormatBar(index),
               const SizedBox(height: 8),
-              TextField(
-                controller: _ctrlForBlock(block),
-                minLines: 2,
-                maxLines: 5,
-                decoration: const InputDecoration(
-                  labelText: 'Quote or Highlight Callout Text',
-                  border: OutlineInputBorder(),
+              AniInputScrollGuard(
+                child: TextField(
+                  controller: _ctrlForBlock(block),
+                  scrollPhysics: aniInputScrollPhysics,
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: const InputDecoration(
+                    labelText: 'Quote or Highlight Callout Text',
+                  ),
+                  onChanged: (v) {
+                    if ((_blocks[index].text ?? '') != v) {
+                      setState(() => _blocks[index] = _blocks[index].copyWith(text: v));
+                    }
+                    _syncLinkDetection();
+                  },
                 ),
-                onChanged: (v) => setState(() => _blocks[index] = block.copyWith(text: v)),
               ),
             ] else if (block.type == 'spoiler') ...[
-              TextFormField(
-                initialValue: block.title ?? '',
-                decoration: const InputDecoration(labelText: 'Spoiler Warning Label', isDense: true),
-                onChanged: (v) => replace(block.copyWith(title: v)),
+              AniInputScrollGuard(
+                child: TextFormField(
+                  initialValue: block.title ?? '',
+                  scrollPhysics: aniInputScrollPhysics,
+                  decoration: const InputDecoration(labelText: 'Spoiler Warning Label', isDense: true),
+                  onChanged: (v) => replace(block.copyWith(title: v)),
+                ),
               ),
               const SizedBox(height: 8),
               _buildInlineFormatBar(index),
               const SizedBox(height: 8),
-              TextField(
-                controller: _ctrlForBlock(block),
-                minLines: 2,
-                maxLines: 5,
-                decoration: const InputDecoration(labelText: 'Hidden Spoiler Text', border: OutlineInputBorder()),
-                onChanged: (v) => setState(() => _blocks[index] = block.copyWith(text: v)),
+              AniInputScrollGuard(
+                child: TextField(
+                  controller: _ctrlForBlock(block),
+                  scrollPhysics: aniInputScrollPhysics,
+                  minLines: 2,
+                  maxLines: 5,
+                  decoration: const InputDecoration(labelText: 'Hidden Spoiler Text'),
+                  onChanged: (v) {
+                    if ((_blocks[index].text ?? '') != v) {
+                      setState(() => _blocks[index] = _blocks[index].copyWith(text: v));
+                    }
+                    _syncLinkDetection();
+                  },
+                ),
               ),
             ] else if (block.type == 'anime_card') ...[
               Text('Attached Anime: ${block.animeTitle ?? "Anime #${block.animeId}"}'),
+            ] else if (block.type == 'embed') ...[
+              if (OgLinkPreviewModel.fromBlock(block) != null)
+                OgLinkPreviewCard(
+                  preview: OgLinkPreviewModel.fromBlock(block)!,
+                  compact: true,
+                ),
             ] else if (block.type == 'rating_card') ...[
-              TextFormField(
-                initialValue: block.title ?? 'Scorecard',
-                decoration: const InputDecoration(labelText: 'Scorecard Title', isDense: true),
-                onChanged: (v) => replace(block.copyWith(title: v)),
+              AniInputScrollGuard(
+                child: TextFormField(
+                  initialValue: block.title ?? 'Scorecard',
+                  scrollPhysics: aniInputScrollPhysics,
+                  decoration: const InputDecoration(labelText: 'Scorecard Title', isDense: true),
+                  onChanged: (v) => replace(block.copyWith(title: v)),
+                ),
               ),
               const SizedBox(height: 8),
               for (final entry in (block.scores ?? {}).entries)
@@ -1308,35 +2410,30 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
       spacing: 6,
       runSpacing: 6,
       children: [
-        ActionChip(
-          avatar: const Icon(Symbols.format_bold, size: 15),
-          label: const Text('Bold'),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _wrapSelection(index, '**', '**', 'bold text'),
+        AniFilterChip(
+          icon: Symbols.format_bold,
+          label: 'Bold',
+          onTap: () => _wrapSelection(index, '**', '**', 'bold text'),
         ),
-        ActionChip(
-          avatar: const Icon(Symbols.format_italic, size: 15),
-          label: const Text('Italic'),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _wrapSelection(index, '*', '*', 'italic text'),
+        AniFilterChip(
+          icon: Symbols.format_italic,
+          label: 'Italic',
+          onTap: () => _wrapSelection(index, '*', '*', 'italic text'),
         ),
-        ActionChip(
-          avatar: const Icon(Symbols.code, size: 15),
-          label: const Text('Code'),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _wrapSelection(index, '`', '`', 'code'),
+        AniFilterChip(
+          icon: Symbols.code,
+          label: 'Code',
+          onTap: () => _wrapSelection(index, '`', '`', 'code'),
         ),
-        ActionChip(
-          avatar: const Icon(Symbols.visibility_off, size: 15),
-          label: const Text('Spoiler'),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _wrapSelection(index, '||', '||', 'hidden spoiler'),
+        AniFilterChip(
+          icon: Symbols.visibility_off,
+          label: 'Spoiler',
+          onTap: () => _wrapSelection(index, '||', '||', 'hidden spoiler'),
         ),
-        ActionChip(
-          avatar: const Icon(Symbols.link, size: 15),
-          label: const Text('Link'),
-          visualDensity: VisualDensity.compact,
-          onPressed: () => _wrapSelection(index, '[', '](https://example.com)', 'link label'),
+        AniFilterChip(
+          icon: Symbols.link,
+          label: 'Link',
+          onTap: () => _wrapSelection(index, '[', '](https://example.com)', 'link label'),
         ),
       ],
     );
@@ -1373,13 +2470,15 @@ class _PostEditorScreenState extends ConsumerState<PostEditorScreen> {
               Padding(
                 padding: const EdgeInsets.only(bottom: 16),
                 child: ClipRRect(
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
                   child: AspectRatio(
                     aspectRatio: 16 / 9,
-                    child: CachedNetworkImage(
+                    child: AniNetworkImage(
                       imageUrl: resolvedCover,
+                      memCacheWidth: 960,
                       fit: BoxFit.cover,
-                      errorWidget: (_, _, _) => const SizedBox.shrink(),
+                      showRetryOnError: false,
+                      errorWidget: const SizedBox.shrink(),
                     ),
                   ),
                 ),
@@ -1418,10 +2517,10 @@ class _AddBlockChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return ActionChip(
-      avatar: Icon(icon, size: 16),
-      label: Text(label, style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600)),
-      onPressed: onTap,
+    return AniFilterChip(
+      icon: icon,
+      label: label,
+      onTap: onTap,
     );
   }
 }

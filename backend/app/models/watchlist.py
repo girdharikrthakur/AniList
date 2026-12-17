@@ -1,9 +1,10 @@
 from datetime import datetime
 from typing import List, Optional
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.core.time_utils import utc_now
 from app.db.database import Base
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, UTCDateTime
 
 
 class Watchlist(Base, TimestampMixin):
@@ -20,15 +21,15 @@ class Watchlist(Base, TimestampMixin):
     score: Mapped[Optional[float]] = mapped_column(Float, nullable=True)  # 0.0 to 10.0
     notes: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     is_private: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
-    started_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    completed_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    started_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    completed_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     # AniList Two-Way Synchronization Metadata
     anilist_entry_id: Mapped[Optional[int]] = mapped_column(Integer, nullable=True, index=True)
     anilist_updated_at: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     sync_status: Mapped[str] = mapped_column(String(24), default="LOCAL_ONLY", nullable=False)
     # LOCAL_ONLY, SYNCED, PENDING_PUSH, CONFLICT
-    last_synced_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+    last_synced_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
 
     user: Mapped["User"] = relationship("User", back_populates="watchlist")
     anime: Mapped["Anime"] = relationship("Anime", back_populates="watchlist_entries")
@@ -49,6 +50,6 @@ class WatchlistHistory(Base):
     field_changed: Mapped[str] = mapped_column(String(50), nullable=False)
     old_value: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     new_value: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
-    changed_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    changed_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
 
     watchlist_entry: Mapped["Watchlist"] = relationship("Watchlist", back_populates="history")

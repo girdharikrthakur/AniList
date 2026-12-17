@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useDialogAccessibility } from '@/hooks/useDialogAccessibility';
 import { adminApi } from '@/lib/api';
 import {
   CONTINUATION_VERIFICATION_SOURCES,
@@ -156,6 +157,8 @@ export function CreateAnimeModal({
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['admin-catalog'] });
       qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
+      qc.invalidateQueries({ queryKey: ['admin-upcoming'] });
+      qc.invalidateQueries({ queryKey: ['admin-weekly-schedule'] });
       qc.invalidateQueries({ queryKey: ['admin-analytics-overview'] });
       setForm(INITIAL_CREATE_FORM);
       setRelations([]);
@@ -167,36 +170,39 @@ export function CreateAnimeModal({
     },
   });
 
+  const uid = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useDialogAccessibility({
+    isOpen: open,
+    onClose,
+    containerRef: dialogRef,
+  });
+
   useEffect(() => {
     if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-modal-backdrop"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="create-anime-modal-title"
+        tabIndex={-1}
         className="glass-surface-overlay w-full max-w-xl rounded-2xl border border-slate-200 dark:border-white/10 animate-modal-dialog gpu-layer"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-4 sm:px-6 py-3.5 sm:py-4">
           <h3 id="create-anime-modal-title" className="text-base font-bold">Create Custom Anime</h3>
@@ -208,24 +214,27 @@ export function CreateAnimeModal({
         <div className="max-h-[75vh] overflow-y-auto p-4 sm:p-6 space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div>
-              <label className="mb-1 block text-xs font-semibold">Romaji Title *</label>
+              <label htmlFor={`${uid}-romaji`} className="mb-1 block text-xs font-semibold">Romaji Title *</label>
               <input
+                id={`${uid}-romaji`}
                 value={form.title_romaji}
                 onChange={(e) => setForm({ ...form, title_romaji: e.target.value })}
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">English Title</label>
+              <label htmlFor={`${uid}-english`} className="mb-1 block text-xs font-semibold">English Title</label>
               <input
+                id={`${uid}-english`}
                 value={form.title_english}
                 onChange={(e) => setForm({ ...form, title_english: e.target.value })}
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Native Title</label>
+              <label htmlFor={`${uid}-native`} className="mb-1 block text-xs font-semibold">Native Title</label>
               <input
+                id={`${uid}-native`}
                 value={form.title_native}
                 onChange={(e) => setForm({ ...form, title_native: e.target.value })}
                 className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
@@ -271,8 +280,9 @@ export function CreateAnimeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Season Year</label>
+              <label htmlFor={`${uid}-season-year`} className="mb-1 block text-xs font-semibold">Season Year</label>
               <input
+                id={`${uid}-season-year`}
                 type="number"
                 min={1950}
                 max={2035}
@@ -283,9 +293,10 @@ export function CreateAnimeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Episodes & Duration (mins)</label>
+              <label htmlFor={`${uid}-episodes`} className="mb-1 block text-xs font-semibold">Episodes & Duration (mins)</label>
               <div className="flex gap-2">
                 <input
+                  id={`${uid}-episodes`}
                   type="number"
                   min={1}
                   placeholder="12"
@@ -294,6 +305,7 @@ export function CreateAnimeModal({
                   className="w-1/2 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
                 />
                 <input
+                  aria-label="Duration in minutes"
                   type="number"
                   min={1}
                   placeholder="24"
@@ -304,8 +316,9 @@ export function CreateAnimeModal({
               </div>
             </div>
             <div className="sm:col-span-2">
-              <label className="mb-1 block text-xs font-semibold">Avg Score (0 - 10)</label>
+              <label htmlFor={`${uid}-avg-score`} className="mb-1 block text-xs font-semibold">Avg Score (0 - 10)</label>
               <input
+                id={`${uid}-avg-score`}
                 type="number"
                 min={0}
                 max={10}
@@ -318,8 +331,9 @@ export function CreateAnimeModal({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold">Release Date (Airing Start)</label>
+              <label htmlFor={`${uid}-start-date`} className="mb-1 block text-xs font-semibold">Release Date (Airing Start)</label>
               <input
+                id={`${uid}-start-date`}
                 type="date"
                 value={form.start_date}
                 onChange={(e) => setForm({ ...form, start_date: e.target.value })}
@@ -327,8 +341,9 @@ export function CreateAnimeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">Conclusion Date (Airing End)</label>
+              <label htmlFor={`${uid}-end-date`} className="mb-1 block text-xs font-semibold">Conclusion Date (Airing End)</label>
               <input
+                id={`${uid}-end-date`}
                 type="date"
                 value={form.end_date}
                 onChange={(e) => setForm({ ...form, end_date: e.target.value })}
@@ -337,8 +352,9 @@ export function CreateAnimeModal({
             </div>
 
             <div>
-              <label className="mb-1 block text-xs font-semibold">IMDb ID</label>
+              <label htmlFor={`${uid}-imdb-id`} className="mb-1 block text-xs font-semibold">IMDb ID</label>
               <input
+                id={`${uid}-imdb-id`}
                 placeholder="tt0111161"
                 value={form.imdb_id}
                 onChange={(e) => setForm({ ...form, imdb_id: e.target.value })}
@@ -346,8 +362,9 @@ export function CreateAnimeModal({
               />
             </div>
             <div>
-              <label className="mb-1 block text-xs font-semibold">IMDb Rating (0 - 10)</label>
+              <label htmlFor={`${uid}-imdb-rating`} className="mb-1 block text-xs font-semibold">IMDb Rating (0 - 10)</label>
               <input
+                id={`${uid}-imdb-rating`}
                 type="number"
                 min={0}
                 max={10}
@@ -361,32 +378,36 @@ export function CreateAnimeModal({
           </div>
 
           <div>
-            <label className="mb-1 block text-xs font-semibold">Cover Image URL</label>
+            <label htmlFor={`${uid}-cover-url`} className="mb-1 block text-xs font-semibold">Cover Image URL</label>
             <input
+              id={`${uid}-cover-url`}
               value={form.cover_image_large}
               onChange={(e) => setForm({ ...form, cover_image_large: e.target.value })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Banner Image URL</label>
+            <label htmlFor={`${uid}-banner-url`} className="mb-1 block text-xs font-semibold">Banner Image URL</label>
             <input
+              id={`${uid}-banner-url`}
               value={form.banner_image}
               onChange={(e) => setForm({ ...form, banner_image: e.target.value })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Genres (comma-separated)</label>
+            <label htmlFor={`${uid}-genres`} className="mb-1 block text-xs font-semibold">Genres (comma-separated)</label>
             <input
+              id={`${uid}-genres`}
               value={form.genres}
               onChange={(e) => setForm({ ...form, genres: e.target.value })}
               className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-sm"
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Tags (comma-separated)</label>
+            <label htmlFor={`${uid}-tags`} className="mb-1 block text-xs font-semibold">Tags (comma-separated)</label>
             <input
+              id={`${uid}-tags`}
               value={form.tags}
               placeholder="Cyberpunk, Time Travel"
               onChange={(e) => setForm({ ...form, tags: e.target.value })}
@@ -394,8 +415,9 @@ export function CreateAnimeModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Studios (comma-separated)</label>
+            <label htmlFor={`${uid}-studios`} className="mb-1 block text-xs font-semibold">Studios (comma-separated)</label>
             <input
+              id={`${uid}-studios`}
               value={form.studios}
               placeholder="ufotable, MAPPA"
               onChange={(e) => setForm({ ...form, studios: e.target.value })}
@@ -403,8 +425,9 @@ export function CreateAnimeModal({
             />
           </div>
           <div>
-            <label className="mb-1 block text-xs font-semibold">Synopsis</label>
+            <label htmlFor={`${uid}-description`} className="mb-1 block text-xs font-semibold">Synopsis</label>
             <textarea
+              id={`${uid}-description`}
               rows={3}
               value={form.description}
               onChange={(e) => setForm({ ...form, description: e.target.value })}
@@ -433,8 +456,9 @@ export function CreateAnimeModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Start Chapter</label>
+                <label htmlFor={`${uid}-manga-ch`} className="mb-1 block text-xs font-semibold">Start Chapter</label>
                 <input
+                  id={`${uid}-manga-ch`}
                   placeholder="e.g. 102 or Ch. 45"
                   value={form.manga_start_chapter}
                   onChange={(e) => setForm({ ...form, manga_start_chapter: e.target.value })}
@@ -442,8 +466,9 @@ export function CreateAnimeModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Start Volume</label>
+                <label htmlFor={`${uid}-manga-vol`} className="mb-1 block text-xs font-semibold">Start Volume</label>
                 <input
+                  id={`${uid}-manga-vol`}
                   placeholder="e.g. Vol. 12"
                   value={form.manga_start_volume}
                   onChange={(e) => setForm({ ...form, manga_start_volume: e.target.value })}
@@ -451,8 +476,9 @@ export function CreateAnimeModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Adapted Range</label>
+                <label htmlFor={`${uid}-manga-range`} className="mb-1 block text-xs font-semibold">Adapted Range</label>
                 <input
+                  id={`${uid}-manga-range`}
                   placeholder="e.g. Ch. 1–101"
                   value={form.manga_adapted_range}
                   onChange={(e) => setForm({ ...form, manga_adapted_range: e.target.value })}
@@ -460,8 +486,9 @@ export function CreateAnimeModal({
                 />
               </div>
               <div>
-                <label className="mb-1 block text-xs font-semibold">Source AniList ID</label>
+                <label htmlFor={`${uid}-manga-anilist`} className="mb-1 block text-xs font-semibold">Source AniList ID</label>
                 <input
+                  id={`${uid}-manga-anilist`}
                   type="number"
                   min={1}
                   placeholder="e.g. 30011"
@@ -485,8 +512,9 @@ export function CreateAnimeModal({
                 />
               </div>
               <div className="sm:col-span-3">
-                <label className="mb-1 block text-xs font-semibold">Official Read / Source URL</label>
+                <label htmlFor={`${uid}-manga-url`} className="mb-1 block text-xs font-semibold">Official Read / Source URL</label>
                 <input
+                  id={`${uid}-manga-url`}
                   placeholder="https://viz.com/shonenjump/..."
                   value={form.manga_read_url}
                   onChange={(e) => setForm({ ...form, manga_read_url: e.target.value })}
@@ -494,8 +522,9 @@ export function CreateAnimeModal({
                 />
               </div>
               <div className="sm:col-span-3">
-                <label className="mb-1 block text-xs font-semibold">Adaptation Notes</label>
+                <label htmlFor={`${uid}-manga-notes`} className="mb-1 block text-xs font-semibold">Adaptation Notes</label>
                 <textarea
+                  id={`${uid}-manga-notes`}
                   rows={2}
                   placeholder="e.g. Covers Prologue through Shibuya Incident..."
                   value={form.manga_adaptation_notes}
@@ -504,8 +533,9 @@ export function CreateAnimeModal({
                 />
               </div>
               <div className="sm:col-span-3">
-                <label className="mb-1 block text-xs font-semibold">Skipped / Divergence Notes</label>
+                <label htmlFor={`${uid}-manga-skipped`} className="mb-1 block text-xs font-semibold">Skipped / Divergence Notes</label>
                 <textarea
+                  id={`${uid}-manga-skipped`}
                   rows={2}
                   placeholder="Chapters, light novel volumes, or side stories skipped by the anime"
                   value={form.manga_skipped_notes}
@@ -547,8 +577,9 @@ export function CreateAnimeModal({
                   />
                 </div>
                 <div className="sm:col-span-5">
-                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Related Title *</label>
+                  <label htmlFor={`${uid}-rel-title`} className="block text-[10px] font-semibold text-slate-500 mb-1">Related Title *</label>
                   <input
+                    id={`${uid}-rel-title`}
                     placeholder="e.g. Demon Slayer Season 2"
                     value={relTitle}
                     onChange={(e) => setRelTitle(e.target.value)}
@@ -570,8 +601,9 @@ export function CreateAnimeModal({
                   />
                 </div>
                 <div className="sm:col-span-2">
-                  <label className="block text-[10px] font-semibold text-slate-500 mb-1">Release Year</label>
+                  <label htmlFor={`${uid}-rel-year`} className="block text-[10px] font-semibold text-slate-500 mb-1">Release Year</label>
                   <input
+                    id={`${uid}-rel-year`}
                     type="number"
                     placeholder="2023"
                     value={relYear}
@@ -584,8 +616,9 @@ export function CreateAnimeModal({
               <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
                 <div className="flex items-center gap-4">
                   <div className="flex items-center gap-1.5">
-                    <label className="text-[10px] font-semibold text-slate-500">Story Order Weight:</label>
+                    <label htmlFor={`${uid}-rel-weight`} className="text-[10px] font-semibold text-slate-500">Story Order Weight:</label>
                     <input
+                      id={`${uid}-rel-weight`}
                       type="number"
                       value={relOrderWeight}
                       onChange={(e) => setRelOrderWeight(e.target.value)}
@@ -655,6 +688,7 @@ export function CreateAnimeModal({
                     </div>
                     <button
                       type="button"
+                      aria-label={`Remove relation ${r.title}`}
                       onClick={() => handleRemoveRelation(idx)}
                       className="p-1 rounded text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition shrink-0"
                     >
@@ -714,6 +748,8 @@ export function BulkImportModal({
       setReport(res);
       qc.invalidateQueries({ queryKey: ['admin-catalog'] });
       qc.invalidateQueries({ queryKey: ['admin-catalog-infinite'] });
+      qc.invalidateQueries({ queryKey: ['admin-upcoming'] });
+      qc.invalidateQueries({ queryKey: ['admin-weekly-schedule'] });
       qc.invalidateQueries({ queryKey: ['admin-analytics-overview'] });
       onToast(`Imported ${res.imported_count}/${res.total_requested} items.`, 'success');
     },
@@ -722,36 +758,39 @@ export function BulkImportModal({
     },
   });
 
+  const bulkDialogRef = useRef<HTMLDivElement>(null);
+  const bulkIdsInputId = useId();
+  useDialogAccessibility({
+    isOpen: open,
+    onClose,
+    containerRef: bulkDialogRef,
+  });
+
   useEffect(() => {
     if (!open) return;
-    const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        onClose();
-      }
-    };
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
-    window.addEventListener('keydown', handleKeyDown);
     return () => {
       document.body.style.overflow = prevOverflow;
-      window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
 
   return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-sm p-4 animate-modal-backdrop"
-      onClick={onClose}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <div
+        ref={bulkDialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="bulk-import-modal-title"
+        tabIndex={-1}
         className="glass-surface-overlay w-full max-w-lg rounded-2xl border border-slate-200 dark:border-white/10 animate-modal-dialog gpu-layer"
-        onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-4 sm:px-6 py-3.5 sm:py-4">
           <h3 id="bulk-import-modal-title" className="text-base font-bold">Bulk Import from AniList</h3>
@@ -766,6 +805,8 @@ export function BulkImportModal({
             <code className="font-mono text-orange-600 dark:text-orange-400">154587, 16498, 5114</code>).
           </p>
           <textarea
+            id={bulkIdsInputId}
+            aria-label="AniList media IDs to import"
             rows={4}
             placeholder="154587, 16498, 5114..."
             value={rawIds}

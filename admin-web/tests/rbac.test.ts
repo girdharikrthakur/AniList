@@ -58,6 +58,14 @@ test('moderator defaults deny privileged admin tabs and allow moderation tabs', 
   assert.equal(canAccessTab(moderator, 'settings'), false);
   assert.equal(canAccessTab(moderator, 'sync'), false);
   assert.equal(canAccessTab(moderator, 'tournaments'), false);
+  assert.equal(canAccessTab(moderator, 'security-incidents'), false);
+  assert.equal(canAccessTab(moderator, 'audit'), false);
+
+  const catalogEditor = makeUser({ role: 'catalog_editor' });
+  assert.equal(canAccessTab(catalogEditor, 'catalog'), true);
+  assert.equal(canAccessTab(catalogEditor, 'tournaments'), false);
+  assert.equal(canAccessTab(catalogEditor, 'security-incidents'), false);
+  assert.equal(canAccessTab(catalogEditor, 'audit'), false);
 });
 
 test('super_admin retains full access while super_admin_only role flag stays strict', () => {

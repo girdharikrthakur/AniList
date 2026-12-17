@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:go_router/go_router.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/theme/theme_provider.dart';
 import 'package:anitrack/core/widgets/main_shell.dart';
 import 'package:anitrack/l10n/generated/app_localizations.dart';
 
@@ -101,6 +102,20 @@ void main() {
                   body: const Center(child: Text('Detail Body')),
                 ),
               ),
+              GoRoute(
+                parentNavigatorKey: shellKey,
+                path: AppRoutes.schedule,
+                builder: (context, state) => const Scaffold(
+                  body: Center(child: Text('Schedule View')),
+                ),
+              ),
+              GoRoute(
+                parentNavigatorKey: shellKey,
+                path: AppRoutes.upcoming,
+                builder: (context, state) => const Scaffold(
+                  body: Center(child: Text('Upcoming View')),
+                ),
+              ),
             ],
           ),
         ],
@@ -129,15 +144,16 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      // Sidebar is expanded on 1400px desktop
-      expect(find.text('Discover'), findsOneWidget);
+      // Sidebar is expanded on 1400px desktop (AniShellTopBar also displays active section title)
+      expect(find.text('Discover'), findsAtLeastNWidgets(1));
+      expect(find.text('Community'), findsOneWidget);
       expect(find.text('My List'), findsOneWidget);
 
       // Push Anime Detail page -> sidebar must remain visible
       await tester.tap(find.text('Open Anime Detail'));
       await tester.pumpAndSettle();
       expect(find.text('Detail Body'), findsOneWidget);
-      expect(find.text('Discover'), findsOneWidget);
+      expect(find.text('Discover'), findsAtLeastNWidgets(1));
       expect(find.text('My List'), findsOneWidget);
 
       // Manual collapse button shrinks sidebar to icon-only and shows expand button
@@ -157,10 +173,64 @@ void main() {
       expect(find.text('Detail Body'), findsOneWidget);
       expect(find.text('My List'), findsNothing);
 
+      // Expanding shows Airing Calendar and Upcoming desktop sidebar shortcuts
+      expect(find.byKey(const Key('desktop_shortcut_schedule')), findsOneWidget);
+      expect(find.byKey(const Key('desktop_shortcut_upcoming')), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('desktop_shortcut_schedule')));
+      await tester.pumpAndSettle();
+      expect(find.text('Schedule View'), findsOneWidget);
+
+      await tester.tap(find.byKey(const Key('desktop_shortcut_upcoming')));
+      await tester.pumpAndSettle();
+      expect(find.text('Upcoming View'), findsOneWidget);
+
       // Widening back to 1400px restores expanded sidebar automatically
       tester.view.physicalSize = const Size(1400, 900);
       await tester.pumpAndSettle();
       expect(find.text('My List'), findsOneWidget);
+    });
+
+    testWidgets('Desktop sidebar theme toggle displays opposite mode label and switches theme on tap',
+        (tester) async {
+      tester.view.physicalSize = const Size(1400, 900);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final shellKey = GlobalKey<NavigatorState>(debugLabel: 'themeToggleShell');
+      final router = buildTestRouter(shellKey);
+      addTearDown(router.dispose);
+
+      await tester.pumpWidget(
+        ProviderScope(
+          child: Consumer(
+            builder: (context, ref, _) {
+              final mode = ref.watch(themeModeProvider);
+              return MaterialApp.router(
+                themeMode: mode,
+                theme: AppTheme.lightTheme(),
+                darkTheme: AppTheme.darkTheme(),
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                routerConfig: router,
+              );
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      // Default dark mode -> sidebar toggle offers "Light Mode"
+      expect(find.text('Light Mode'), findsOneWidget);
+      expect(find.text('Dark Mode'), findsNothing);
+
+      await tester.tap(find.text('Light Mode'));
+      await tester.pumpAndSettle();
+
+      // Now in light mode -> sidebar toggle offers "Dark Mode"
+      expect(find.text('Dark Mode'), findsOneWidget);
+      expect(find.text('Light Mode'), findsNothing);
     });
   });
 }

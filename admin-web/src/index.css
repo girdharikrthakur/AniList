@@ -485,6 +485,55 @@
     background-color: rgba(234, 88, 12, 0.3);
     color: #ffffff;
   }
+
+  /* Unified semantic palette aligned with Flutter AppColors & WCAG AA contrast */
+  :root {
+    --anime-watching: #22c55e;
+    --anime-completed: #3b82f6;
+    --anime-planning: #f59e0b;
+    --anime-dropped: #ef4444;
+    --anime-paused: #6b7280;
+    --anime-rewatching: #8b5cf6;
+    --status-success-fg: #047857;
+    --status-warning-fg: #b45309;
+    --status-danger-fg: #dc2626;
+    --status-info-fg: #1d4ed8;
+    --focus-ring-color: var(--brand-primary, #ea580c);
+  }
+
+  .dark {
+    --status-success-fg: #34d399;
+    --status-warning-fg: #fbbf24;
+    --status-danger-fg: #f87171;
+    --status-info-fg: #60a5fa;
+  }
+
+  :root:not([data-accent]) .bg-orange-500.text-white,
+  [data-accent="orange"] .bg-orange-500.text-white,
+  :root:not([data-accent]) .bg-orange-600.text-white,
+  [data-accent="orange"] .bg-orange-600.text-white {
+    background-color: #c2410c !important;
+  }
+  :root:not([data-accent]) .bg-orange-500.text-white:hover,
+  [data-accent="orange"] .bg-orange-500.text-white:hover,
+  :root:not([data-accent]) .bg-orange-600.text-white:hover,
+  [data-accent="orange"] .bg-orange-600.text-white:hover {
+    background-color: #9a3412 !important;
+  }
+  .bg-emerald-600.text-white {
+    background-color: #047857 !important;
+  }
+  .bg-emerald-600.text-white:hover {
+    background-color: #065f46 !important;
+  }
+  .dark .text-slate-500:not([class*="dark:text-"]) {
+    color: #94a3b8;
+  }
+
+  :where(button, a[href], input, select, textarea, summary, [role='button'], [tabindex]):focus-visible {
+    outline: 2px solid var(--focus-ring-color);
+    outline-offset: 2px;
+  }
 }
 
 /* Fallback for legacy WebKit browsers that do not support standard scrollbar-color */
@@ -563,5 +612,51 @@
 
 .animate-fade-in-backdrop {
   animation: fadeInBackdrop 0.2s ease-out forwards;
+}
+
+/* Native <dialog> modal scroll containment & backdrop styling */
+dialog:modal {
+  overscroll-behavior: contain;
+}
+
+dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+  background: rgba(2, 6, 23, 0.55);
+  backdrop-filter: blur(3px);
+}
+
+/* Container-driven responsive layout for Inspector Two-Layer Audit Card */
+.audit-card-container {
+  container-type: inline-size;
+}
+
+.audit-card-header {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.audit-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
+@container (min-width: 780px) {
+  .audit-card-header {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 1rem;
+  }
+
+  .audit-card-actions {
+    flex-shrink: 0;
+    justify-content: flex-end;
+  }
 }
 

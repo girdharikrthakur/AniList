@@ -232,3 +232,49 @@ async def test_admin_access_and_custom_anime_flow():
             assert res_sort.status_code == 200
             assert "items" in res_sort.json()
 
+        # 11. Verify admin detail endpoint returns full enriched fields and update supports scalar fields
+        res_create2 = await client.post(
+            "/api/v1/admin/anime",
+            json={
+                "title_romaji": "FIX07 Admin Rich Metadata Anime",
+                "title_english": "FIX07 Admin Rich",
+                "format": "TV",
+                "status": "RELEASING",
+                "season": "SPRING",
+                "season_year": 2026,
+            },
+            headers=admin_headers,
+        )
+        assert res_create2.status_code == 201
+        rich_id = res_create2.json()["id"]
+
+        res_patch = await client.patch(
+            f"/api/v1/admin/anime/{rich_id}",
+            json={
+                "age_rating": "PG-13",
+                "age_rating_guide": "Teens 13 or older",
+                "country_of_origin": "JP",
+                "original_source": "LIGHT_NOVEL",
+                "broadcast_day": "Sundays",
+                "broadcast_time": "23:00",
+                "trailer_url": "https://www.youtube.com/watch?v=test123",
+                "trailer_thumbnail": "https://cdn.example/trailer_thumb.jpg",
+                "synonyms": ["Alt One", "Alt Two"],
+            },
+            headers=admin_headers,
+        )
+        assert res_patch.status_code == 200, res_patch.text
+        rich_body = res_patch.json()
+        assert rich_body["age_rating"] == "PG-13"
+        assert rich_body["age_rating_guide"] == "Teens 13 or older"
+        assert rich_body["country_of_origin"] == "JP"
+        assert rich_body["original_source"] == "LIGHT_NOVEL"
+        assert rich_body["broadcast_day"] == "Sundays"
+        assert rich_body["broadcast_time"] == "23:00"
+        assert rich_body["trailer_url"] == "https://www.youtube.com/watch?v=test123"
+        assert rich_body["trailer_thumbnail"] == "https://cdn.example/trailer_thumb.jpg"
+        assert rich_body["synonyms"] == ["Alt One", "Alt Two"]
+        assert rich_body["aired_string"] == "Spring 2026"
+
+        await client.delete(f"/api/v1/admin/anime/{rich_id}", headers=admin_headers)
+

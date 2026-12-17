@@ -74,7 +74,7 @@ class Settings(BaseSettings):
         return self._normalize_db_url(self.DATABASE_READ_URL)
 
     # JWT
-    ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 60
     REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     ALGORITHM: str = "HS256"
 
@@ -112,7 +112,7 @@ class Settings(BaseSettings):
     TRUSTED_PROXIES: List[str] = ["127.0.0.1", "::1"]
     ENFORCE_TRUSTED_PROXIES: bool = True
     TRUST_PRIVATE_PROXIES: bool = False
-    TRUST_CDN_HEADERS: bool = True
+    TRUST_CDN_HEADERS: bool = False
     METRICS_TOKEN: Optional[str] = None
 
     @field_validator("TRUSTED_PROXIES", mode="before")
@@ -148,6 +148,11 @@ class Settings(BaseSettings):
     JIKAN_REST_URL: str = "http://localhost:8080/v4"
     JIKAN_TIMEOUT_SECONDS: float = 4.0
 
+    # GIF Search Proxy (Admin DB encrypted keys take precedence over env)
+    KLIPY_API_KEY: Optional[str] = None
+    KLIPY_BASE_URL: str = "https://api.klipy.com/api/v1"
+    GIPHY_API_KEY: Optional[str] = None
+
     # Scheduler
     AIRING_SYNC_HOURS: int = 6
     FINISHED_SYNC_DAYS: int = 7
@@ -169,11 +174,23 @@ class Settings(BaseSettings):
     MAX_DAILY_SMS_DISPATCHES: int = 100
     MAX_DAILY_EMAIL_DISPATCHES: int = 1_000
 
-    # Server Logging & Crash Telemetry
+    # Server Logging, Observability & Backups
     LOG_DIR: Path = BACKEND_DIR / "logs"
     LOG_LEVEL: str = "INFO"
+    LOG_FORMAT: str = "json"
+    LOG_TO_FILE: bool = True
     LOG_MAX_BYTES: int = 10 * 1024 * 1024  # 10 MB per file
     LOG_BACKUP_COUNT: int = 5
+    PROMETHEUS_MULTIPROC_DIR: Optional[str] = None
+    SENTRY_DSN: Optional[str] = None
+    SENTRY_TRACES_SAMPLE_RATE: float = 0.05
+    OTEL_ENABLED: bool = False
+    OTEL_SERVICE_NAME: str = "anitrack-api"
+    OTEL_EXPORTER_OTLP_ENDPOINT: Optional[str] = None
+    REQUIRE_REDIS_FOR_READY: bool = True
+    REQUIRE_ALEMBIC_READY: bool = True
+    BACKUP_RETENTION_COUNT: int = 7
+    BACKUP_VERIFY_RESTORE: bool = True
 
     @model_validator(mode="after")
     def validate_production_secrets(self) -> "Settings":

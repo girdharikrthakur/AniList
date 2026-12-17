@@ -7,16 +7,18 @@ import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/ani_scroll_controller.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
 import 'package:anitrack/features/discover/widgets/hero_slideshow.dart';
 import 'package:anitrack/features/upcoming/models/upcoming_bundle_model.dart';
 import 'package:anitrack/features/upcoming/providers/upcoming_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_horizontal_scroll_arrows.dart';
 import 'package:anitrack/shared/widgets/anime_card.dart';
 import 'package:anitrack/shared/widgets/anime_grid_delegate.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
-import 'package:anitrack/shared/widgets/minimalist_loading_screen.dart';
+import 'package:anitrack/shared/widgets/loading_shimmer.dart';
 
 class UpcomingAnimeScreen extends ConsumerStatefulWidget {
   const UpcomingAnimeScreen({super.key});
@@ -28,11 +30,21 @@ class UpcomingAnimeScreen extends ConsumerStatefulWidget {
 
 class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
   late final TextEditingController _searchController;
+  late final AniScrollController _scrollController;
   bool _isRefreshing = false;
+
+  UpcomingBundleModel? _cachedBundle;
+  List<AnimeModel> _cachedDistinctPool = const <AnimeModel>[];
+  String? _cachedFilter;
+  UpcomingReleaseWindow? _cachedWindow;
+  String? _cachedQuery;
+  UpcomingSortMode? _cachedSortMode;
+  List<AnimeModel> _cachedGridItems = const <AnimeModel>[];
 
   @override
   void initState() {
     super.initState();
+    _scrollController = AniScrollController();
     _searchController = TextEditingController(
       text: ref.read(upcomingSearchQueryProvider),
     );
@@ -40,6 +52,7 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
 
   @override
   void dispose() {
+    _scrollController.dispose();
     _searchController.dispose();
     super.dispose();
   }
@@ -74,14 +87,14 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
     };
   }
 
-  static String? _filterKeyForRail(String railId) {
+  static String _filterKeyForRail(String railId) {
     return switch (railId) {
       'scheduled_premieres' => 'Scheduled',
       'in_production' => 'In Production',
       'just_announced' => 'Just Announced',
       'upcoming_movies' => 'Movies',
-      'most_anticipated' => null,
-      _ => null,
+      'most_anticipated' => 'All',
+      _ => 'All',
     };
   }
 
@@ -118,44 +131,138 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
     }
   }
 
+  void _scrollToTop() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      if (_scrollController.offset <= 0) return;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _scrollController.jumpTo(0);
+      } else {
+        _scrollController.animateTo(
+          0,
+          duration: const Duration(milliseconds: 240),
+          curve: AppMotion.enterCurve,
+        );
+      }
+    });
+  }
+
   void _resetFilters() {
     ref.read(selectedUpcomingFilterProvider.notifier).state = 'All';
+    ref.read(selectedUpcomingWindowProvider.notifier).state =
+        UpcomingReleaseWindow.all;
     ref.read(upcomingSortModeProvider.notifier).state =
         UpcomingSortMode.anticipated;
+    ref.read(upcomingGridModeActiveProvider.notifier).state = false;
     _searchController.clear();
     ref.read(upcomingSearchQueryProvider.notifier).state = '';
+  }
+
+  void _returnToOverview() {
+    _resetFilters();
+    _scrollToTop();
+  }
+
+  void _exitUpcoming() {
+    _resetFilters();
+    if (context.canPop()) {
+      context.pop();
+    } else {
+      context.go(AppRoutes.discover);
+    }
+  }
+
+  void _handleBackNavigation({required bool isGridMode}) {
+    if (isGridMode) {
+      _returnToOverview();
+    } else {
+      _exitUpcoming();
+    }
+  }
+
+  void _openAllCatalogGrid() {
+    ref.read(selectedUpcomingFilterProvider.notifier).state = 'All';
+    ref.read(selectedUpcomingWindowProvider.notifier).state =
+        UpcomingReleaseWindow.all;
+    ref.read(upcomingGridModeActiveProvider.notifier).state = true;
+    _scrollToTop();
+  }
+
+  void _openRailInGrid(String railId) {
+    final filterKey = _filterKeyForRail(railId);
+    ref.read(selectedUpcomingFilterProvider.notifier).state = filterKey;
+    ref.read(selectedUpcomingWindowProvider.notifier).state =
+        UpcomingReleaseWindow.all;
+    if (railId == 'most_anticipated') {
+      ref.read(upcomingSortModeProvider.notifier).state =
+          UpcomingSortMode.anticipated;
+    }
+    ref.read(upcomingGridModeActiveProvider.notifier).state = true;
+    _scrollToTop();
+  }
+
+  Widget _buildAppBarLeading(
+    BuildContext context, {
+    required dynamic l10n,
+    required bool isGridMode,
+  }) {
+    return IconButton(
+      tooltip: isGridMode ? l10n.upcomingBackToHome : l10n.back,
+      icon: const Icon(Symbols.arrow_back),
+      onPressed: () => _handleBackNavigation(isGridMode: isGridMode),
+    );
+  }
+
+  List<AnimeModel> _collectDistinctCatalogPool(UpcomingBundleModel bundle) {
+    if (identical(_cachedBundle, bundle) && _cachedDistinctPool.isNotEmpty) {
+      return _cachedDistinctPool;
+    }
+    final seenIds = <int>{};
+    final pool = <AnimeModel>[];
+    for (final rail in bundle.rails) {
+      for (final item in rail.items) {
+        if (seenIds.add(item.id)) pool.add(item);
+      }
+    }
+    _cachedDistinctPool = pool;
+    return pool;
   }
 
   List<AnimeModel> _collectFilteredItems({
     required UpcomingBundleModel bundle,
     required String activeFilter,
+    required UpcomingReleaseWindow activeWindow,
     required String query,
     required UpcomingSortMode sortMode,
   }) {
     final targetRailId = _railIdForFilter(activeFilter);
-    final seenIds = <int>{};
-    final pool = <AnimeModel>[];
+    final List<AnimeModel> pool;
 
     if (targetRailId != null) {
+      final seenIds = <int>{};
+      final scopedPool = <AnimeModel>[];
       for (final rail in bundle.rails) {
         if (rail.id == targetRailId) {
           for (final item in rail.items) {
-            if (seenIds.add(item.id)) pool.add(item);
+            if (seenIds.add(item.id)) scopedPool.add(item);
           }
         }
       }
+      pool = scopedPool;
     } else {
-      for (final rail in bundle.rails) {
-        for (final item in rail.items) {
-          if (seenIds.add(item.id)) pool.add(item);
-        }
-      }
+      pool = _collectDistinctCatalogPool(bundle);
     }
+
+    final windowPool = activeWindow == UpcomingReleaseWindow.all
+        ? pool
+        : pool
+            .where((a) => UpcomingReleaseWindowHelper.matchesWindow(a, activeWindow))
+            .toList();
 
     final q = query.trim().toLowerCase();
     final filtered = q.isEmpty
-        ? pool
-        : pool.where((a) {
+        ? List<AnimeModel>.from(windowPool)
+        : windowPool.where((a) {
             if (a.displayTitle.toLowerCase().contains(q)) return true;
             if (a.titleRomaji.toLowerCase().contains(q)) return true;
             if ((a.titleNative ?? '').toLowerCase().contains(q)) return true;
@@ -205,15 +312,22 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
     final colorScheme = theme.colorScheme;
     final bundleAsync = ref.watch(upcomingBundleProvider);
     final activeFilter = ref.watch(selectedUpcomingFilterProvider);
+    final activeWindow = ref.watch(selectedUpcomingWindowProvider);
     final searchQuery = ref.watch(upcomingSearchQueryProvider);
     final sortMode = ref.watch(upcomingSortModeProvider);
+    final explicitGridMode = ref.watch(upcomingGridModeActiveProvider);
     final screen = ScreenContext.of(context);
     final cardSpacing = screen.horizontalCardSpacing;
     final cardWidth = screen.horizontalCardWidth(spacing: cardSpacing);
 
     if (bundleAsync.isLoading && !bundleAsync.hasValue) {
-      return MinimalistLoadingScreen(
-        message: l10n.upcomingLoading,
+      return _buildLoadingScaffold(
+        context,
+        l10n: l10n,
+        theme: theme,
+        screen: screen,
+        cardWidth: cardWidth,
+        cardSpacing: cardSpacing,
       );
     }
 
@@ -221,6 +335,11 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
       return Scaffold(
         backgroundColor: theme.scaffoldBackgroundColor,
         appBar: AppBar(
+          leading: _buildAppBarLeading(
+            context,
+            l10n: l10n,
+            isGridMode: false,
+          ),
           title: Text(l10n.upcomingTitle),
         ),
         body: Center(
@@ -234,6 +353,10 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
 
     final bundle = bundleAsync.valueOrNull ??
         const UpcomingBundleModel(heroSlides: [], rails: [], totalUpcoming: 0);
+    if (!identical(_cachedBundle, bundle)) {
+      _cachedDistinctPool = const <AnimeModel>[];
+    }
+    final allCatalogPool = _collectDistinctCatalogPool(bundle);
 
     int countForRail(String railId) {
       for (final r in bundle.rails) {
@@ -279,60 +402,102 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
       orElse: () => filterOptions.first,
     )['label']) as String;
 
-    final isGridMode = activeFilter != 'All' ||
+    // Build chronological horizon chips from populated windows in the loaded bundle.
+    final windowCounts = <UpcomingReleaseWindow, int>{};
+    for (final w in UpcomingReleaseWindow.values) {
+      if (w == UpcomingReleaseWindow.all) continue;
+      final cnt = allCatalogPool
+          .where((a) => UpcomingReleaseWindowHelper.matchesWindow(a, w))
+          .length;
+      if (cnt > 0) {
+        windowCounts[w] = cnt;
+      }
+    }
+    final showWindowBar =
+        windowCounts.length >= 2 || activeWindow != UpcomingReleaseWindow.all;
+
+    final isGridMode = explicitGridMode ||
+        activeFilter != 'All' ||
+        activeWindow != UpcomingReleaseWindow.all ||
         searchQuery.trim().isNotEmpty ||
         sortMode != UpcomingSortMode.anticipated;
 
-    final gridItems = isGridMode
-        ? _collectFilteredItems(
-            bundle: bundle,
-            activeFilter: activeFilter,
-            query: searchQuery,
-            sortMode: sortMode,
-          )
-        : const <AnimeModel>[];
+    final List<AnimeModel> gridItems;
+    if (!isGridMode) {
+      gridItems = const <AnimeModel>[];
+    } else {
+      if (!identical(_cachedBundle, bundle) ||
+          _cachedFilter != activeFilter ||
+          _cachedWindow != activeWindow ||
+          _cachedQuery != searchQuery ||
+          _cachedSortMode != sortMode) {
+        _cachedBundle = bundle;
+        _cachedFilter = activeFilter;
+        _cachedWindow = activeWindow;
+        _cachedQuery = searchQuery;
+        _cachedSortMode = sortMode;
+        _cachedGridItems = _collectFilteredItems(
+          bundle: bundle,
+          activeFilter: activeFilter,
+          activeWindow: activeWindow,
+          query: searchQuery,
+          sortMode: sortMode,
+        );
+      }
+      gridItems = _cachedGridItems;
+    }
 
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        leading: IconButton(
-          tooltip: l10n.back,
-          icon: const Icon(Symbols.arrow_back),
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go(AppRoutes.discover);
-            }
-          },
-        ),
-        title: Row(
-          children: [
-            Flexible(
-              child: Text(
-                l10n.upcomingTitle,
-                overflow: TextOverflow.ellipsis,
-              ),
-            ),
-            const SizedBox(width: 8),
-            Container(
-              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
-              decoration: AppSurfaces.cardDecoration(
-                context,
-                radius: 12,
-                borderColor: colorScheme.primary.withValues(alpha: 0.35),
-              ),
-              child: Text(
-                l10n.upcomingTitlesCount(bundle.totalUpcoming),
-                style: TextStyle(
-                  fontSize: 11,
-                  fontWeight: FontWeight.w700,
-                  color: colorScheme.primary,
+    final contextBadgeText = !isGridMode
+        ? l10n.upcomingTitlesCount(bundle.totalUpcoming)
+        : (activeWindow != UpcomingReleaseWindow.all
+            ? UpcomingReleaseWindowHelper.labelForWindow(activeWindow)
+            : (activeFilter == 'All'
+                ? l10n.upcomingFilterAll
+                : activeFilter));
+
+    return PopScope(
+      canPop: !isGridMode,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        if (isGridMode) {
+          _returnToOverview();
+        }
+      },
+      child: Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        appBar: AppBar(
+          leading: _buildAppBarLeading(
+            context,
+            l10n: l10n,
+            isGridMode: isGridMode,
+          ),
+          title: Row(
+            children: [
+              Flexible(
+                child: Text(
+                  l10n.upcomingTitle,
+                  overflow: TextOverflow.ellipsis,
                 ),
               ),
-            ),
-          ],
-        ),
+              const SizedBox(width: 8),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                decoration: AppSurfaces.cardDecoration(
+                  context,
+                  radius: 12,
+                  borderColor: colorScheme.primary.withValues(alpha: 0.35),
+                ),
+                child: Text(
+                  contextBadgeText,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w700,
+                    color: colorScheme.primary,
+                  ),
+                ),
+              ),
+            ],
+          ),
         actions: [
           if (screen.width >= 540)
             Padding(
@@ -372,13 +537,391 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
         child: Align(
           alignment: Alignment.topCenter,
           child: ConstrainedBox(
-            constraints:
-                const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
-            child: ListView(
+            constraints: BoxConstraints(
+              maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+            ),
+            child: CustomScrollView(
+              controller: _scrollController,
               physics: const AlwaysScrollableScrollPhysics(),
+              scrollCacheExtent: adaptiveScrollCacheExtent(),
+              slivers: [
+                // Hero Spotlight leads the Upcoming Home above the fold and collapses cleanly in Grid View
+                SliverToBoxAdapter(
+                  child: AniContentSwitcher(
+                    child: !isGridMode && bundle.heroSlides.isNotEmpty
+                        ? Padding(
+                            key: const ValueKey('upcoming_hero_visible'),
+                            padding: EdgeInsets.only(
+                              top: screen.width >= AppBreakpoints.tablet ? 8 : 2,
+                              bottom: 8,
+                            ),
+                            child: HeroSlideshow(slides: bundle.heroSlides),
+                          )
+                        : const SizedBox.shrink(
+                            key: ValueKey('upcoming_hero_hidden'),
+                          ),
+                  ),
+                ),
+
+                // Streamlined Discovery, Release Horizon & Filter Toolbar
+                SliverToBoxAdapter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(
+                      context.aniSpacing.pagePadH,
+                      context.aniSpacing.xs + 2.0,
+                      context.aniSpacing.pagePadH,
+                      context.aniSpacing.sm,
+                    ),
+                    child: Container(
+                      padding: EdgeInsets.symmetric(
+                        horizontal: context.aniSpacing.cardPad,
+                        vertical: context.aniSpacing.sm + 2.0,
+                      ),
+                      decoration: AppSurfaces.cardDecoration(context, radius: 14),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (!isGridMode) ...[
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    screen.width >= 540
+                                        ? l10n.upcomingSubtitle
+                                        : l10n.upcomingTitlesCount(
+                                            bundle.totalUpcoming,
+                                          ),
+                                    style: theme.textTheme.bodySmall?.copyWith(
+                                      color: colorScheme.onSurfaceVariant,
+                                      fontSize: 12,
+                                    ),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                  ),
+                                ),
+                                const SizedBox(width: 8),
+                                AniButton.tonal(
+                                  size: AniButtonSize.small,
+                                  icon: Symbols.grid_view,
+                                  label: l10n.upcomingViewAll,
+                                  onPressed: _openAllCatalogGrid,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 8),
+                          ],
+                          LayoutBuilder(
+                            builder: (context, toolbarConstraints) {
+                              final toolbarW = toolbarConstraints.maxWidth;
+                              final isWideRow = toolbarW >= 880;
+                              final isMediumRow = toolbarW >= 540;
+
+                              final searchBox = Container(
+                                height: AppDimensions.controlMd,
+                                decoration: AppSurfaces.panelDecoration(
+                                  context,
+                                  radius: 10,
+                                ),
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 10),
+                                child: Row(
+                                  children: [
+                                    Icon(
+                                      Symbols.search,
+                                      size: 18,
+                                      color: colorScheme.onSurfaceVariant,
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: AniInputScrollGuard(
+                                        child: TextField(
+                                          controller: _searchController,
+                                          scrollPhysics: aniInputScrollPhysics,
+                                          onChanged: (val) => ref
+                                              .read(upcomingSearchQueryProvider
+                                                  .notifier)
+                                              .state = val,
+                                          style:
+                                              theme.textTheme.bodyMedium?.copyWith(
+                                            fontSize: 13,
+                                          ),
+                                          decoration: aniBorderlessInputDecoration(
+                                            hintText:
+                                                'Filter upcoming titles, genres, or years...',
+                                            hintStyle: TextStyle(
+                                              fontSize: 12.5,
+                                              color: colorScheme.onSurfaceVariant
+                                                  .withValues(alpha: 0.72),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    if (searchQuery.isNotEmpty)
+                                      InkWell(
+                                        borderRadius: AniSurfaceStyle
+                                            .badgeBorderRadiusOf(context),
+                                        onTap: () {
+                                          _searchController.clear();
+                                          ref
+                                              .read(upcomingSearchQueryProvider
+                                                  .notifier)
+                                              .state = '';
+                                        },
+                                        child: Padding(
+                                          padding: const EdgeInsets.all(4),
+                                          child: Icon(
+                                            Symbols.close,
+                                            size: 16,
+                                            color: colorScheme.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              );
+
+                              final filterDropdown = AniDropdown<String>(
+                                key: const Key('upcoming_filter_dropdown'),
+                                value: activeFilter,
+                                width: isWideRow ? 182 : double.infinity,
+                                menuMinWidth: 210,
+                                prefixIcon: Symbols.filter_list,
+                                onChanged: (next) {
+                                  ref
+                                      .read(selectedUpcomingFilterProvider
+                                          .notifier)
+                                      .state = next;
+                                  if (next != 'All') {
+                                    ref
+                                        .read(upcomingGridModeActiveProvider
+                                            .notifier)
+                                        .state = true;
+                                  }
+                                },
+                                items: filterOptions
+                                    .map(
+                                      (opt) => AniDropdownItem<String>(
+                                        value: opt['key'] as String,
+                                        label: opt['label'] as String,
+                                        icon: opt['icon'] as IconData,
+                                      ),
+                                    )
+                                    .toList(),
+                              );
+
+                              final windowDropdown = showWindowBar
+                                  ? AniDropdown<UpcomingReleaseWindow>(
+                                      key: const Key('upcoming_window_dropdown'),
+                                      value: activeWindow,
+                                      width: isWideRow ? 172 : double.infinity,
+                                      menuMinWidth: 205,
+                                      prefixIcon: Symbols.calendar_month,
+                                      onChanged: (next) {
+                                        ref
+                                            .read(selectedUpcomingWindowProvider
+                                                .notifier)
+                                            .state = next;
+                                        if (next != UpcomingReleaseWindow.all) {
+                                          ref
+                                              .read(
+                                                  upcomingGridModeActiveProvider
+                                                      .notifier)
+                                              .state = true;
+                                        }
+                                      },
+                                      items: [
+                                        AniDropdownItem<UpcomingReleaseWindow>(
+                                          value: UpcomingReleaseWindow.all,
+                                          label: UpcomingReleaseWindowHelper
+                                              .labelForWindow(
+                                            UpcomingReleaseWindow.all,
+                                          ),
+                                          icon: Symbols.schedule,
+                                        ),
+                                        for (final entry in windowCounts.entries)
+                                          AniDropdownItem<UpcomingReleaseWindow>(
+                                            value: entry.key,
+                                            label:
+                                                '${UpcomingReleaseWindowHelper.labelForWindow(entry.key)} (${entry.value})',
+                                            icon: entry.key ==
+                                                    UpcomingReleaseWindow.tba
+                                                ? Symbols.event_upcoming
+                                                : Symbols.calendar_month,
+                                          ),
+                                      ],
+                                    )
+                                  : null;
+
+                              final sortDropdown = AniDropdown<UpcomingSortMode>(
+                                key: const Key('upcoming_sort_dropdown'),
+                                value: sortMode,
+                                width: isWideRow ? 176 : double.infinity,
+                                menuMinWidth: 200,
+                                prefixIcon: Symbols.sort,
+                                onChanged: (next) {
+                                  ref
+                                      .read(upcomingSortModeProvider.notifier)
+                                      .state = next;
+                                },
+                                items: const [
+                                  AniDropdownItem(
+                                    value: UpcomingSortMode.anticipated,
+                                    label: 'Most Anticipated',
+                                    icon: Symbols.trending_up,
+                                  ),
+                                  AniDropdownItem(
+                                    value: UpcomingSortMode.earliestWindow,
+                                    label: 'Earliest Release',
+                                    icon: Symbols.calendar_month,
+                                  ),
+                                  AniDropdownItem(
+                                    value: UpcomingSortMode.titleAz,
+                                    label: 'Title (A-Z)',
+                                    icon: Symbols.sort_by_alpha,
+                                  ),
+                                ],
+                              );
+
+                              if (isWideRow) {
+                                return Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Expanded(child: searchBox),
+                                    SizedBox(width: context.aniSpacing.buttonRowGap),
+                                    filterDropdown,
+                                    if (windowDropdown != null) ...[
+                                      SizedBox(width: context.aniSpacing.buttonRowGap),
+                                      windowDropdown,
+                                    ],
+                                    SizedBox(width: context.aniSpacing.buttonRowGap),
+                                    sortDropdown,
+                                  ],
+                                );
+                              }
+
+                              if (isMediumRow) {
+                                return Column(
+                                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                                  children: [
+                                    searchBox,
+                                    SizedBox(height: context.aniSpacing.sm),
+                                    Row(
+                                      children: [
+                                        Expanded(child: filterDropdown),
+                                        if (windowDropdown != null) ...[
+                                          SizedBox(width: context.aniSpacing.buttonRowGap),
+                                          Expanded(child: windowDropdown),
+                                        ],
+                                        SizedBox(width: context.aniSpacing.buttonRowGap),
+                                        Expanded(child: sortDropdown),
+                                      ],
+                                    ),
+                                  ],
+                                );
+                              }
+
+                              return Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  searchBox,
+                                  SizedBox(height: context.aniSpacing.sm),
+                                  Row(
+                                    children: [
+                                      Expanded(child: filterDropdown),
+                                      if (windowDropdown != null) ...[
+                                        SizedBox(width: context.aniSpacing.buttonRowGap),
+                                        Expanded(child: windowDropdown),
+                                      ],
+                                    ],
+                                  ),
+                                  SizedBox(height: context.aniSpacing.sm),
+                                  sortDropdown,
+                                ],
+                              );
+                            },
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+
+                if (isGridMode) ...[
+                  ..._buildGridSlivers(
+                    key: ValueKey(
+                      'grid_${activeFilter}_${activeWindow.name}_${sortMode.name}',
+                    ),
+                    context: context,
+                    theme: theme,
+                    colorScheme: colorScheme,
+                    screen: screen,
+                    items: gridItems,
+                    activeFilterLabel: activeFilterLabel,
+                    activeWindow: activeWindow,
+                    searchQuery: searchQuery,
+                    onReturnToOverview: _returnToOverview,
+                  ),
+                ] else ...[
+                  SliverToBoxAdapter(
+                    child: _buildOverviewSection(
+                      key: const ValueKey('overview_all'),
+                      context: context,
+                      bundle: bundle,
+                      theme: theme,
+                      colorScheme: colorScheme,
+                      cardWidth: cardWidth,
+                      cardSpacing: cardSpacing,
+                    ),
+                  ),
+                ],
+                const SliverPadding(padding: EdgeInsets.only(bottom: 24)),
+              ],
+            ),
+          ),
+        ),
+      ),
+      ),
+    );
+  }
+
+  Widget _buildLoadingScaffold(
+    BuildContext context, {
+    required dynamic l10n,
+    required ThemeData theme,
+    required ScreenContext screen,
+    required double cardWidth,
+    required double cardSpacing,
+  }) {
+    final heroHeight = screen.width >= AppBreakpoints.tablet ? 340.0 : 250.0;
+    return Scaffold(
+      backgroundColor: theme.scaffoldBackgroundColor,
+      appBar: AppBar(
+        leading: _buildAppBarLeading(
+          context,
+          l10n: l10n,
+          isGridMode: false,
+        ),
+        title: Text(l10n.upcomingTitle),
+      ),
+      body: ShimmerTickerScope(
+        child: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+            ),
+            child: ListView(
+              physics: const NeverScrollableScrollPhysics(),
               padding: const EdgeInsets.only(bottom: 24),
               children: [
-                // Anchored Unified Filter, Quick Search & Sort Toolbar
+                Padding(
+                  padding: EdgeInsets.only(
+                    top: screen.width >= AppBreakpoints.tablet ? 8 : 2,
+                    bottom: 8,
+                  ),
+                  child: ShimmerHeroSlideshow(height: heroHeight),
+                ),
                 Padding(
                   padding: const EdgeInsets.fromLTRB(
                     AppSpacing.lg,
@@ -386,188 +929,78 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
                     AppSpacing.lg,
                     8,
                   ),
-                  child: Container(
+                  child: SkeletonSurfaceCard(
+                    borderRadius: BorderRadius.circular(14),
                     padding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-                    decoration: AppSurfaces.cardDecoration(context, radius: 14),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        Builder(
-                          builder: (context) {
-                            final searchBox = Container(
-                              height: AppDimensions.controlMd,
-                              decoration: AppSurfaces.panelDecoration(
-                                context,
-                                radius: 10,
+                        Row(
+                          children: [
+                            Expanded(
+                              child: ShimmerBox(
+                                width: double.infinity,
+                                height: AppDimensions.controlMd,
+                                borderRadius: BorderRadius.circular(10),
                               ),
-                              padding:
-                                  const EdgeInsets.symmetric(horizontal: 10),
-                              child: Row(
-                                children: [
-                                  Icon(
-                                    Symbols.search,
-                                    size: 18,
-                                    color: colorScheme.onSurfaceVariant,
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    child: TextField(
-                                      controller: _searchController,
-                                      onChanged: (val) => ref
-                                          .read(upcomingSearchQueryProvider
-                                              .notifier)
-                                          .state = val,
-                                      style:
-                                          theme.textTheme.bodyMedium?.copyWith(
-                                        fontSize: 13,
-                                      ),
-                                      decoration: InputDecoration(
-                                        hintText:
-                                            'Filter upcoming titles, genres, or years...',
-                                        hintStyle: TextStyle(
-                                          fontSize: 12.5,
-                                          color: colorScheme.onSurfaceVariant
-                                              .withValues(alpha: 0.72),
-                                        ),
-                                        border: InputBorder.none,
-                                        enabledBorder: InputBorder.none,
-                                        focusedBorder: InputBorder.none,
-                                        isDense: true,
-                                        contentPadding: EdgeInsets.zero,
-                                      ),
-                                    ),
-                                  ),
-                                  if (searchQuery.isNotEmpty)
-                                    InkWell(
-                                      borderRadius: BorderRadius.circular(12),
-                                      onTap: () {
-                                        _searchController.clear();
-                                        ref
-                                            .read(upcomingSearchQueryProvider
-                                                .notifier)
-                                            .state = '';
-                                      },
-                                      child: Padding(
-                                        padding: const EdgeInsets.all(4),
-                                        child: Icon(
-                                          Symbols.close,
-                                          size: 16,
-                                          color: colorScheme.onSurfaceVariant,
-                                        ),
-                                      ),
-                                    ),
-                                ],
+                            ),
+                            if (screen.width >= 560) ...[
+                              const SizedBox(width: 10),
+                              ShimmerBox(
+                                width: 178,
+                                height: AppDimensions.controlMd,
+                                borderRadius: BorderRadius.circular(10),
                               ),
-                            );
-
-                            final sortDropdown = AniDropdown<UpcomingSortMode>(
-                              value: sortMode,
-                              width: screen.width >= 560 ? 178 : double.infinity,
-                              prefixIcon: Symbols.sort,
-                              onChanged: (next) {
-                                ref
-                                    .read(upcomingSortModeProvider.notifier)
-                                    .state = next;
-                              },
-                              items: const [
-                                AniDropdownItem(
-                                  value: UpcomingSortMode.anticipated,
-                                  label: 'Most Anticipated',
-                                  icon: Symbols.trending_up,
-                                ),
-                                AniDropdownItem(
-                                  value: UpcomingSortMode.earliestWindow,
-                                  label: 'Earliest Release',
-                                  icon: Symbols.calendar_month,
-                                ),
-                                AniDropdownItem(
-                                  value: UpcomingSortMode.titleAz,
-                                  label: 'Title (A-Z)',
-                                  icon: Symbols.sort_by_alpha,
-                                ),
-                              ],
-                            );
-
-                            if (screen.width < 560) {
-                              return Column(
-                                crossAxisAlignment: CrossAxisAlignment.stretch,
-                                children: [
-                                  searchBox,
-                                  const SizedBox(height: 8),
-                                  sortDropdown,
-                                ],
-                              );
-                            }
-
-                            return Row(
-                              crossAxisAlignment: CrossAxisAlignment.center,
-                              children: [
-                                Expanded(child: searchBox),
-                                const SizedBox(width: 10),
-                                sortDropdown,
-                              ],
-                            );
-                          },
+                            ],
+                          ],
                         ),
                         const SizedBox(height: 8),
                         SingleChildScrollView(
                           scrollDirection: Axis.horizontal,
+                          physics: const NeverScrollableScrollPhysics(),
                           child: Row(
-                            children: filterOptions.map((opt) {
-                              final key = opt['key'] as String;
-                              final label = opt['label'] as String;
-                              final icon = opt['icon'] as IconData;
-                              final isSelected = activeFilter == key;
-
-                              return Padding(
-                                padding: const EdgeInsets.only(right: 8),
-                                child: AniFilterChip(
-                                  isSelected: isSelected,
-                                  label: label,
-                                  icon: icon,
-                                  onTap: () {
-                                    ref
-                                        .read(selectedUpcomingFilterProvider
-                                            .notifier)
-                                        .state = key;
-                                  },
+                            children: [
+                              for (final w in const [76.0, 96.0, 108.0, 92.0]) ...[
+                                ShimmerBox(
+                                  width: w,
+                                  height: AppDimensions.chipHeight,
+                                  borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                                 ),
-                              );
-                            }).toList(),
+                                const SizedBox(width: 8),
+                              ],
+                            ],
                           ),
                         ),
                       ],
                     ),
                   ),
                 ),
-
-                // Smoothly Transitioned Overview Rails vs Filtered / Search Grid
-                AniContentSwitcher(
-                  duration: AppMotion.tabDuration,
-                  child: isGridMode
-                      ? _buildGridSection(
-                          key: ValueKey(
-                            'grid_${activeFilter}_${sortMode.name}',
-                          ),
-                          context: context,
-                          theme: theme,
-                          colorScheme: colorScheme,
-                          screen: screen,
-                          items: gridItems,
-                          activeFilterLabel: activeFilterLabel,
-                          searchQuery: searchQuery,
-                          onReset: _resetFilters,
-                        )
-                      : _buildOverviewSection(
-                          key: const ValueKey('overview_all'),
-                          context: context,
-                          bundle: bundle,
-                          theme: theme,
-                          colorScheme: colorScheme,
-                          cardWidth: cardWidth,
-                          cardSpacing: cardSpacing,
+                const SizedBox(height: 14),
+                for (var r = 0; r < 2; r++) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: AppSpacing.lg,
+                      vertical: 6,
+                    ),
+                    child: Row(
+                      children: [
+                        ShimmerBox(
+                          width: 28,
+                          height: 28,
+                          borderRadius: BorderRadius.circular(8),
                         ),
-                ),
+                        const SizedBox(width: 10),
+                        ShimmerBox(
+                          width: 170,
+                          height: 18,
+                          borderRadius: BorderRadius.circular(5),
+                        ),
+                      ],
+                    ),
+                  ),
+                  ShimmerCardRow(cardWidth: cardWidth, spacing: cardSpacing),
+                  const SizedBox(height: 10),
+                ],
               ],
             ),
           ),
@@ -589,10 +1022,6 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
       key: key,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (bundle.heroSlides.isNotEmpty) ...[
-          HeroSlideshow(slides: bundle.heroSlides),
-          const SizedBox(height: 6),
-        ],
         if (bundle.rails.isEmpty)
           Padding(
             padding: const EdgeInsets.symmetric(
@@ -637,7 +1066,7 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
     );
   }
 
-  Widget _buildGridSection({
+  List<Widget> _buildGridSlivers({
     required Key key,
     required BuildContext context,
     required ThemeData theme,
@@ -645,27 +1074,35 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
     required ScreenContext screen,
     required List<AnimeModel> items,
     required String activeFilterLabel,
+    required UpcomingReleaseWindow activeWindow,
     required String searchQuery,
-    required VoidCallback onReset,
+    required VoidCallback onReturnToOverview,
   }) {
     final l10n = context.l10n;
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-    final gridWidth =
-        screen.width.clamp(240.0, AppBreakpoints.maxContentWidth);
+    final contentMaxWidth = AniSurfaceStyle.maxContentWidthOf(context);
+    final fallbackGridWidth = contentMaxWidth.isFinite
+        ? screen.width.clamp(240.0, contentMaxWidth)
+        : screen.width.clamp(240.0, double.infinity);
+    final windowLabel = activeWindow == UpcomingReleaseWindow.all
+        ? null
+        : UpcomingReleaseWindowHelper.labelForWindow(activeWindow);
+    final headerText = searchQuery.trim().isNotEmpty
+        ? 'Results for "${searchQuery.trim()}" (${items.length})'
+        : windowLabel != null
+            ? '$activeFilterLabel · $windowLabel · ${items.length}'
+            : '$activeFilterLabel · ${items.length}';
 
-    return Column(
-      key: key,
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        Padding(
+    return [
+      SliverToBoxAdapter(
+        key: key,
+        child: Padding(
           padding: const EdgeInsets.fromLTRB(AppSpacing.lg, 4, AppSpacing.lg, 8),
           child: Row(
             children: [
               Expanded(
                 child: Text(
-                  searchQuery.trim().isNotEmpty
-                      ? 'Results for "${searchQuery.trim()}" (${items.length})'
-                      : '$activeFilterLabel · ${items.length}',
+                  headerText,
                   style: theme.textTheme.titleSmall?.copyWith(
                     fontWeight: FontWeight.bold,
                     letterSpacing: -0.1,
@@ -677,13 +1114,15 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
                 size: AniButtonSize.small,
                 icon: Symbols.restart_alt,
                 label: 'Reset',
-                onPressed: onReset,
+                onPressed: onReturnToOverview,
               ),
             ],
           ),
         ),
-        if (items.isEmpty)
-          Padding(
+      ),
+      if (items.isEmpty)
+        SliverToBoxAdapter(
+          child: Padding(
             padding: const EdgeInsets.symmetric(
               horizontal: AppSpacing.lg,
               vertical: 20,
@@ -701,7 +1140,9 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
                   ),
                   const SizedBox(height: 10),
                   Text(
-                    l10n.upcomingNoTitlesForFilter(activeFilterLabel),
+                    l10n.upcomingNoTitlesForFilter(
+                      windowLabel ?? activeFilterLabel,
+                    ),
                     style: theme.textTheme.titleSmall?.copyWith(
                       fontWeight: FontWeight.w600,
                     ),
@@ -710,38 +1151,60 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
                   const SizedBox(height: 12),
                   AniButton.tonal(
                     size: AniButtonSize.small,
-                    label: l10n.upcomingViewAll,
-                    onPressed: onReset,
+                    icon: Symbols.arrow_back,
+                    label: l10n.upcomingBackToHome,
+                    onPressed: onReturnToOverview,
                   ),
                 ],
               ),
             ),
-          )
-        else
-          GridView.builder(
-            shrinkWrap: true,
-            physics: const NeverScrollableScrollPhysics(),
-            padding: const EdgeInsets.symmetric(horizontal: AppSpacing.lg),
-            gridDelegate: AnimeGridDelegate.posterGrid(
-              maxWidth: gridWidth,
-              textScale: textScale,
-            ),
-            itemCount: items.length,
-            itemBuilder: (context, index) {
-              final anime = items[index];
-              final heroTag = 'upcoming_grid_${anime.id}';
-              return AniStaggeredItem(
-                index: index,
-                child: AnimeCard(
-                  anime: anime,
-                  heroTag: heroTag,
-                  onTap: () => _openAnimeDetail(anime, heroTag),
+          ),
+        )
+      else
+        SliverPadding(
+          padding: EdgeInsets.symmetric(
+            horizontal: screen.isMobile ? 8.0 : context.aniSpacing.pagePadH,
+          ),
+          sliver: SliverLayoutBuilder(
+            builder: (context, constraints) {
+              final availableWidth =
+                  constraints.crossAxisExtent.isFinite &&
+                          constraints.crossAxisExtent > 0
+                      ? constraints.crossAxisExtent
+                      : fallbackGridWidth;
+              final gridLayout = AnimeGridDelegate.computeLayout(
+                context: context,
+                maxWidth: availableWidth,
+                horizontalPadding: 0,
+              );
+              return SliverGrid.builder(
+                addAutomaticKeepAlives: false,
+                addRepaintBoundaries: true,
+                gridDelegate: AnimeGridDelegate.posterGrid(
+                  context: context,
+                  maxWidth: availableWidth,
+                  horizontalPadding: 0,
+                  textScale: textScale,
                 ),
+                itemCount: items.length,
+                itemBuilder: (context, index) {
+                  final anime = items[index];
+                  final heroTag = 'upcoming_grid_${anime.id}';
+                  return AniStaggeredItem(
+                    index: index,
+                    child: AnimeCard(
+                      anime: anime,
+                      cardWidth: gridLayout.cardWidth,
+                      heroTag: heroTag,
+                      onTap: () => _openAnimeDetail(anime, heroTag),
+                    ),
+                  );
+                },
               );
             },
           ),
-      ],
-    );
+        ),
+    ];
   }
 
   Widget _buildUpcomingRail({
@@ -754,8 +1217,8 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
   }) {
     if (rail.items.isEmpty) return const SizedBox.shrink();
 
+    final l10n = context.l10n;
     final railIcon = _resolveIcon(rail.icon);
-    final filterJumpKey = _filterKeyForRail(rail.id);
     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
     final rowHeight = AnimeCard.computeRailHeight(
       cardWidth: cardWidth,
@@ -834,16 +1297,12 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
                     ],
                   ),
                 ),
-                if (filterJumpKey != null)
-                  AniButton.ghost(
-                    size: AniButtonSize.small,
-                    trailingIcon: Symbols.arrow_forward,
-                    label: 'See Grid',
-                    onPressed: () {
-                      ref.read(selectedUpcomingFilterProvider.notifier).state =
-                          filterJumpKey;
-                    },
-                  ),
+                AniButton.ghost(
+                  size: AniButtonSize.small,
+                  trailingIcon: Symbols.arrow_forward,
+                  label: l10n.upcomingViewAllShort,
+                  onPressed: () => _openRailInGrid(rail.id),
+                ),
               ],
             ),
           ),
@@ -853,31 +1312,38 @@ class _UpcomingAnimeScreenState extends ConsumerState<UpcomingAnimeScreen> {
           // Horizontal Scrolling Rail
           SizedBox(
             height: rowHeight,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              clipBehavior: Clip.none,
-              padding: const EdgeInsets.symmetric(
-                horizontal: AppSpacing.lg,
-                vertical: 6,
-              ),
-              itemCount: rail.items.length,
-              separatorBuilder: (context, index) =>
-                  SizedBox(width: cardSpacing),
-              itemBuilder: (context, index) {
-                final anime = rail.items[index];
-                final heroTag = 'upcoming_${rail.id}_${anime.id}';
-                return SizedBox(
-                  width: cardWidth,
-                  child: AniStaggeredItem(
-                    index: index,
-                    child: AnimeCard(
-                      anime: anime,
-                      heroTag: heroTag,
-                      onTap: () => _openAnimeDetail(anime, heroTag),
+            child: AniHorizontalScrollArrows(
+              arrowSize: 32,
+              edgeInset: 8,
+              builder: (context, scrollCtrl) => ListView.separated(
+                key: PageStorageKey<String>('upcoming_rail_${rail.id}'),
+                controller: scrollCtrl,
+                scrollDirection: Axis.horizontal,
+                clipBehavior: Clip.none,
+                padding: const EdgeInsets.symmetric(
+                  horizontal: AppSpacing.lg,
+                  vertical: 6,
+                ),
+                itemCount: rail.items.length,
+                separatorBuilder: (context, index) =>
+                    SizedBox(width: cardSpacing),
+                itemBuilder: (context, index) {
+                  final anime = rail.items[index];
+                  final heroTag = 'upcoming_${rail.id}_${anime.id}';
+                  return SizedBox(
+                    width: cardWidth,
+                    child: AniStaggeredItem(
+                      index: index,
+                      child: AnimeCard(
+                        anime: anime,
+                        cardWidth: cardWidth,
+                        heroTag: heroTag,
+                        onTap: () => _openAnimeDetail(anime, heroTag),
+                      ),
                     ),
-                  ),
-                );
-              },
+                  );
+                },
+              ),
             ),
           ),
         ],

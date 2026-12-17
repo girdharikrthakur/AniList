@@ -1,5 +1,3 @@
-import 'dart:ui';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -8,9 +6,12 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/shared/design_system/ani_chip.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
@@ -79,7 +80,7 @@ class TopThreePodium extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
       child: GlassContainer(
         padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
-        borderRadius: BorderRadius.circular(18),
+        enableBlur: false,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -102,7 +103,7 @@ class TopThreePodium extends ConsumerWidget {
                               const Color(0xFFFDE68A).withValues(alpha: 0.65),
                             ],
                     ),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                     border: Border.all(
                       color: isDark
                           ? const Color(0xFFFBBF24).withValues(alpha: 0.4)
@@ -140,7 +141,7 @@ class TopThreePodium extends ConsumerWidget {
                             ),
                             decoration: BoxDecoration(
                               color: colorScheme.primary.withValues(alpha: 0.12),
-                              borderRadius: BorderRadius.circular(20),
+                              borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                             ),
                             child: Text(
                               selectedEra == 'Classics'
@@ -329,7 +330,7 @@ class TopThreePodium extends ConsumerWidget {
               child: ShimmerBox(
                 width: double.infinity,
                 height: isWide ? 176 : 180,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               ),
             ),
             SizedBox(width: gap),
@@ -338,7 +339,7 @@ class TopThreePodium extends ConsumerWidget {
               child: ShimmerBox(
                 width: double.infinity,
                 height: isWide ? 198 : 196,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               ),
             ),
             SizedBox(width: gap),
@@ -347,7 +348,7 @@ class TopThreePodium extends ConsumerWidget {
               child: ShimmerBox(
                 width: double.infinity,
                 height: isWide ? 170 : 176,
-                borderRadius: BorderRadius.circular(14),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               ),
             ),
           ],
@@ -483,7 +484,7 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
           transform: Matrix4.translationValues(0.0, _isHovered ? -4.0 : 0.0, 0.0),
           decoration: BoxDecoration(
             color: cardBg,
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
             border: Border.all(
               color: _isHovered
                   ? tokens.accentColor
@@ -492,43 +493,35 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
             ),
             boxShadow: [
               if (isChampion || _isHovered)
-                BoxShadow(
-                  color: tokens.accentColor.withValues(
-                    alpha: _isHovered
-                        ? (isDark ? 0.28 : 0.22)
-                        : (isDark ? 0.16 : 0.12),
-                  ),
+                ...AppShadows.customGlow(
+                  context,
+                  color: tokens.accentColor,
+                  alpha: _isHovered
+                      ? (isDark ? 0.28 : 0.22)
+                      : (isDark ? 0.16 : 0.12),
                   blurRadius: _isHovered ? 20 : 14,
                   offset: const Offset(0, 6),
                 )
-              else
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: isDark ? 0.25 : 0.04),
-                  blurRadius: 8,
-                  offset: const Offset(0, 3),
-                ),
+              else if (!PlatformGuard.useLightweightShadows)
+                ...AppShadows.elevation1(context),
             ],
           ),
           child: ClipRRect(
-            borderRadius: BorderRadius.circular(13),
+            borderRadius: BorderRadius.circular(
+              AniSurfaceStyle.innerRadius(AniSurfaceStyle.panelRadiusOf(context)),
+            ),
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // 1. Subtle Blurred Art Backdrop (isolated in RepaintBoundary to avoid re-blurring on resize)
+                // 1. Low-resolution Tinted Art Backdrop (naturally soft upscaling without ImageFiltered blur)
                 if (backdropUrl != null && backdropUrl.isNotEmpty)
                   RepaintBoundary(
-                    child: Opacity(
-                      opacity: isDark ? 0.22 : 0.11,
-                      child: ImageFiltered(
-                        imageFilter: ImageFilter.blur(sigmaX: 12, sigmaY: 12),
-                        child: CachedNetworkImage(
-                          imageUrl: backdropUrl,
-                          memCacheWidth: 240,
-                          memCacheHeight: 135,
-                          fit: BoxFit.cover,
-                          errorWidget: (_, _, _) => const SizedBox.shrink(),
-                        ),
-                      ),
+                    child: AniNetworkImage(
+                      imageUrl: backdropUrl,
+                      memCacheWidth: 96,
+                      fit: BoxFit.cover,
+                      showRetryOnError: false,
+                      errorWidget: const SizedBox.shrink(),
                     ),
                   ),
 
@@ -559,17 +552,17 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                     final posterWidget = Hero(
                       tag: heroTag,
                       child: imageUrl != null && imageUrl.isNotEmpty
-                          ? CachedNetworkImage(
+                          ? AniNetworkImage(
                               imageUrl: imageUrl,
                               memCacheWidth: 280,
-                              memCacheHeight: 400,
                               fit: BoxFit.cover,
-                              placeholder: (_, _) => _PosterFallback(
+                              showRetryOnError: false,
+                              placeholder: _PosterFallback(
                                 title: widget.anime.displayTitle,
                                 accent: tokens.accentColor,
                                 isDark: isDark,
                               ),
-                              errorWidget: (_, _, _) => _PosterFallback(
+                              errorWidget: _PosterFallback(
                                 title: widget.anime.displayTitle,
                                 accent: tokens.accentColor,
                                 isDark: isDark,
@@ -590,7 +583,10 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                           children: [
                             Expanded(
                               child: ClipRRect(
-                                borderRadius: BorderRadius.circular(8),
+                                borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                                  context,
+                                  compact: true,
+                                ),
                                 child: Stack(
                                   fit: StackFit.expand,
                                   children: [
@@ -602,7 +598,7 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                                         decoration: BoxDecoration(
                                           color: tokens.badgeBg.withValues(alpha: 0.94),
-                                          borderRadius: BorderRadius.circular(6),
+                                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                           border: Border.all(
                                             color: tokens.borderColor.withValues(alpha: 0.8),
                                           ),
@@ -673,7 +669,7 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                             aspectRatio: 2 / 3,
                             child: Container(
                               decoration: BoxDecoration(
-                                borderRadius: BorderRadius.circular(10),
+                                borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                                 border: Border.all(
                                   color: tokens.borderColor.withValues(alpha: 0.8),
                                   width: isChampion ? 1.5 : 1.0,
@@ -689,7 +685,14 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                                 ],
                               ),
                               child: ClipRRect(
-                                borderRadius: BorderRadius.circular(9),
+                                borderRadius: BorderRadius.circular(
+                                  AniSurfaceStyle.innerRadius(
+                                    AniSurfaceStyle.mediaRadiusOf(
+                                      context,
+                                      compact: true,
+                                    ),
+                                  ),
+                                ),
                                 child: posterWidget,
                               ),
                             ),
@@ -714,7 +717,7 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                                         ),
                                         decoration: BoxDecoration(
                                           color: tokens.badgeBg,
-                                          borderRadius: BorderRadius.circular(20),
+                                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                           border: Border.all(
                                             color: tokens.borderColor.withValues(alpha: 0.7),
                                           ),
@@ -807,7 +810,7 @@ class _PodiumShowcaseCardState extends State<_PodiumShowcaseCard> {
                                                         ? Colors.white.withValues(alpha: 0.08)
                                                         : const Color(0xFFF1F5F9),
                                                     borderRadius:
-                                                        BorderRadius.circular(6),
+                                                        AniSurfaceStyle.badgeBorderRadiusOf(context),
                                                     border: Border.all(
                                                       color: isDark
                                                           ? Colors.white.withValues(alpha: 0.10)

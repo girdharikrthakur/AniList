@@ -13,6 +13,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.time_utils import ensure_utc, utc_now
 from app.models.content_studio import ContentPerformanceMetric, GeneratedContentItem
 from app.schemas.content_studio import (
     ContentPerformanceFilter,
@@ -57,7 +58,7 @@ class PerformanceService:
             impressions=payload.impressions,
             ctr=payload.ctr,
             engagement_rate=engagement_rate,
-            recorded_at=payload.recorded_at or datetime.utcnow(),
+            recorded_at=ensure_utc(payload.recorded_at) or utc_now(),
         )
         db.add(metric)
         await db.commit()
@@ -107,9 +108,9 @@ class PerformanceService:
         if filter_params.platform:
             query = query.where(ContentPerformanceMetric.platform == filter_params.platform)
         if filter_params.from_date:
-            query = query.where(ContentPerformanceMetric.recorded_at >= filter_params.from_date)
+            query = query.where(ContentPerformanceMetric.recorded_at >= ensure_utc(filter_params.from_date))
         if filter_params.to_date:
-            query = query.where(ContentPerformanceMetric.recorded_at <= filter_params.to_date)
+            query = query.where(ContentPerformanceMetric.recorded_at <= ensure_utc(filter_params.to_date))
 
         query = (
             query.order_by(ContentPerformanceMetric.recorded_at.desc())

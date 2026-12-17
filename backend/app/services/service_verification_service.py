@@ -11,6 +11,8 @@ from sqlalchemy import case, desc, func, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.config import settings
+from app.core.time_utils import ensure_utc, utc_now
+from app.db.query_utils import escape_like
 from app.models.service_log import ServiceDeliveryLog
 from app.models.source_log import ExternalSourceLog
 
@@ -195,7 +197,7 @@ class ServiceVerificationService:
                 error_code=error_code[:64] if error_code else None,
                 error_detail=error_detail[:500] if error_detail else None,
                 metadata_json=json.dumps(metadata) if metadata else None,
-                created_at=datetime.utcnow(),
+                created_at=utc_now(),
             )
             db.add(row)
             if commit:
@@ -437,7 +439,7 @@ class ServiceVerificationService:
         last_tested_at: Optional[datetime] = None
         if isinstance(last_tested_raw, str) and last_tested_raw.strip():
             try:
-                last_tested_at = datetime.fromisoformat(last_tested_raw.strip().rstrip("Z"))
+                last_tested_at = ensure_utc(datetime.fromisoformat(last_tested_raw.strip().replace("Z", "+00:00")))
             except ValueError:
                 last_tested_at = None
 
@@ -445,7 +447,7 @@ class ServiceVerificationService:
         config_test_is_newer_success = bool(
             last_status == "success"
             and last_tested_at is not None
-            and (latest is None or latest.created_at is None or last_tested_at >= latest.created_at)
+            and (latest is None or latest.created_at is None or last_tested_at >= ensure_utc(latest.created_at))
         )
 
         if last_status in {"error", "failed"} or (latest_is_failed and not config_test_is_newer_success):
@@ -698,7 +700,7 @@ class ServiceVerificationService:
         is_paused = bool(metrics.get("is_paused", False))
         paused_s = float(metrics.get("paused_remaining_s", 0.0) or 0.0)
 
-        window_start = datetime.utcnow() - timedelta(hours=24)
+        window_start = utc_now() - timedelta(hours=24)
         recent_source_err = (
             await db.execute(
                 select(ExternalSourceLog)
@@ -772,7 +774,7 @@ class ServiceVerificationService:
         storage_cfg: Optional[Dict[str, Any]] = None,
         llm_cfg: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        window_start = datetime.utcnow() - timedelta(hours=max(1, hours))
+        window_start = utc_now() - timedelta(hours=max(1, hours))
 
         agg_stmt = (
             select(
@@ -1132,7 +1134,7 @@ class ServiceVerificationService:
             llm_cfg=llm_cfg,
         )
         return {
-            "checked_at": datetime.utcnow(),
+            "checked_at": utc_now(),
             "probed_count": probed,
             "failed_probes": failed,
             "overview": overview,
@@ -1154,14 +1156,14 @@ class ServiceVerificationService:
         if status_filter and status_filter.strip() and status_filter != "all":
             filters.append(ServiceDeliveryLog.status == status_filter.strip())
         if search and search.strip():
-            term = f"%{search.strip()}%"
+            term = f"%{escape_like(search.strip())}%"
             filters.append(
                 or_(
-                    ServiceDeliveryLog.operation.ilike(term),
-                    ServiceDeliveryLog.provider.ilike(term),
-                    ServiceDeliveryLog.target_masked.ilike(term),
-                    ServiceDeliveryLog.error_detail.ilike(term),
-                    ServiceDeliveryLog.error_code.ilike(term),
+                    ServiceDeliveryLog.operation.ilike(term, escape="\\"),
+                    ServiceDeliveryLog.provider.ilike(term, escape="\\"),
+                    ServiceDeliveryLog.target_masked.ilike(term, escape="\\"),
+                    ServiceDeliveryLog.error_detail.ilike(term, escape="\\"),
+                    ServiceDeliveryLog.error_code.ilike(term, escape="\\"),
                 )
             )
 

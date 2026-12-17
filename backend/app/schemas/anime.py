@@ -1,16 +1,8 @@
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator
+from pydantic import ConfigDict, Field, field_validator
 from app.config import settings
-
-
-def _format_utc_iso(dt: Optional[datetime]) -> Optional[str]:
-    """Serialize datetime as standard UTC ISO-8601 string with trailing 'Z'."""
-    if dt is None:
-        return None
-    if dt.tzinfo is None:
-        dt = dt.replace(tzinfo=timezone.utc)
-    return dt.isoformat().replace("+00:00", "Z")
+from app.schemas.base import UtcBaseModel as BaseModel
 
 
 def normalize_media_url(url: Optional[str]) -> Optional[str]:
@@ -216,6 +208,10 @@ class AnimeListItem(BaseModel):
     start_date: Optional[date] = None
     end_date: Optional[date] = None
     aired_string: Optional[str] = None
+    latest_episode: Optional[int] = None
+    latest_episode_aired_at: Optional[int] = None
+    is_new_episode: bool = False
+    is_adult: bool = False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -307,6 +303,8 @@ class AnimeDetailResponse(AnimeListItem):
     is_custom: bool = False
     fetched_at: Optional[datetime] = None
     trailer_url: Optional[str] = None
+    trailer_site: Optional[str] = None
+    trailer_thumbnail: Optional[str] = None
     imdb_id: Optional[str] = None
     imdb_rating: Optional[float] = None
     imdb_votes: Optional[str] = None
@@ -346,16 +344,17 @@ class AnimeDetailResponse(AnimeListItem):
 
     model_config = ConfigDict(from_attributes=True)
 
-    @field_serializer("fetched_at", check_fields=False)
-    def serialize_fetched_at(self, dt: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(dt)
-
     @field_validator("screenshots", mode="before")
     @classmethod
     def normalize_screenshots_list(cls, v: Any) -> Any:
         if isinstance(v, list):
             return [normalize_media_url(s) if isinstance(s, str) else s for s in v]
         return v
+
+    @field_validator("trailer_thumbnail", mode="before")
+    @classmethod
+    def normalize_trailer_thumb(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_media_url(v)
 
 
 class EpisodeNoteUpsert(BaseModel):
@@ -443,9 +442,12 @@ class AiringScheduleItem(BaseModel):
     cover_image_medium: Optional[str] = None
     banner_image: Optional[str] = None
     episode: int
+    episodes: Optional[int] = None
     airing_at: int
     time_until_airing: int
     format: Optional[str] = None
+    season: Optional[str] = None
+    season_year: Optional[int] = None
     avg_score: Optional[float] = None
     genres: List[str] = []
     available_languages: List[str] = Field(default_factory=list)
@@ -476,12 +478,9 @@ class DiscoverBundleResponse(BaseModel):
     dynamic_rails: Dict[str, List[AnimeListItem]] = {}
     podium_2026: List[AnimeListItem] = []
     upcoming_preview: List[AnimeListItem] = []
+    new_episodes: List[AnimeListItem] = []
     public_flags: Optional[Dict[str, Any]] = None
     public_flags_updated_at: Optional[datetime] = None
-
-    @field_serializer("public_flags_updated_at")
-    def serialize_public_flags_updated_at(self, v: Optional[datetime]) -> Optional[str]:
-        return _format_utc_iso(v)
 
 
 class AnimeComparisonItem(BaseModel):
@@ -524,6 +523,11 @@ class SeiyuuCharacterRole(BaseModel):
     anime_cover: Optional[str] = None
     role_type: str = "MAIN"
 
+    @field_validator("character_image", "anime_cover", mode="before")
+    @classmethod
+    def normalize_role_images(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_media_url(v)
+
 
 class SeiyuuConstellationNode(BaseModel):
     voice_actor_name: str
@@ -532,6 +536,11 @@ class SeiyuuConstellationNode(BaseModel):
     language: str = "Japanese"
     current_character_name: str
     iconic_roles: List[SeiyuuCharacterRole] = []
+
+    @field_validator("voice_actor_image", mode="before")
+    @classmethod
+    def normalize_va_image(cls, v: Optional[str]) -> Optional[str]:
+        return normalize_media_url(v)
 
 
 class SeiyuuConstellationResponse(BaseModel):

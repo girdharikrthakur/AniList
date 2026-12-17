@@ -41,6 +41,11 @@ export const AppInput = React.forwardRef<HTMLInputElement, AppInputProps>(
         )}
         <input
           ref={ref}
+          aria-label={
+            !props.id && !props['aria-label'] && !props['aria-labelledby'] && props.placeholder
+              ? props.placeholder
+              : props['aria-label']
+          }
           className={`w-full h-full bg-transparent outline-none text-slate-800 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 ${
             prefixIcon ? 'pl-0.5' : 'pl-3'
           } ${suffixAction ? 'pr-1' : 'pr-3'} ${className}`}

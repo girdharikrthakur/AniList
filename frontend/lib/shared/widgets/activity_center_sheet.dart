@@ -4,6 +4,7 @@ import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/providers/activity_provider.dart';
 import 'package:anitrack/core/providers/data_sync_provider.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/shared/design_system/ani_bottom_sheet.dart';
 import 'package:anitrack/shared/design_system/ani_button.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
@@ -61,7 +62,7 @@ class ActivityCenterSheet extends ConsumerWidget {
                 height: 38,
                 decoration: BoxDecoration(
                   color: colorScheme.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
                   border: Border.all(color: colorScheme.primary.withValues(alpha: 0.25)),
                 ),
                 child: Icon(
@@ -100,7 +101,7 @@ class ActivityCenterSheet extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: colorScheme.primary.withValues(alpha: 0.15),
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     border: Border.all(color: colorScheme.primary.withValues(alpha: 0.3)),
                   ),
                   child: Row(
@@ -149,7 +150,7 @@ class ActivityCenterSheet extends ConsumerWidget {
                 padding: const EdgeInsets.all(12),
                 decoration: BoxDecoration(
                   color: colorScheme.primary.withValues(alpha: 0.06),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                   border: Border.all(color: colorScheme.primary.withValues(alpha: 0.25)),
                 ),
                 child: Row(
@@ -203,7 +204,7 @@ class ActivityCenterSheet extends ConsumerWidget {
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
                 color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.3),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                 border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
               ),
               child: Center(
@@ -228,7 +229,7 @@ class ActivityCenterSheet extends ConsumerWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
                     decoration: BoxDecoration(
                       color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                       border: Border.all(
                         color: isError
                             ? colorScheme.error.withValues(alpha: 0.3)

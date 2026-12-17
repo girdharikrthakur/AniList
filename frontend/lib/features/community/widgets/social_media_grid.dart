@@ -1,19 +1,20 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 
 /// X / Twitter-style responsive 1-to-4 image grid for social posts and live preview.
 class SocialMediaGrid extends StatelessWidget {
   final List<String> imageUrls;
   final void Function(int index)? onRemove;
-  final double borderRadius;
+  final double? borderRadius;
 
   const SocialMediaGrid({
     super.key,
     required this.imageUrls,
     this.onRemove,
-    this.borderRadius = 14,
+    this.borderRadius,
   });
 
   @override
@@ -30,13 +31,15 @@ class SocialMediaGrid extends StatelessWidget {
       return Stack(
         fit: StackFit.expand,
         children: [
-          CachedNetworkImage(
+          AniNetworkImage(
             imageUrl: url,
+            memCacheWidth: resolved.length == 1 ? 960 : 540,
             fit: BoxFit.cover,
-            placeholder: (context, _) => Container(
+            showRetryOnError: false,
+            placeholder: Container(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
             ),
-            errorWidget: (context, _, _) => Container(
+            errorWidget: Container(
               color: Theme.of(context).colorScheme.surfaceContainerHighest,
               child: const Center(child: Icon(Symbols.broken_image, size: 22)),
             ),
@@ -131,7 +134,9 @@ class SocialMediaGrid extends StatelessWidget {
     }
 
     return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
+      borderRadius: BorderRadius.circular(
+        borderRadius ?? AniSurfaceStyle.mediaRadiusOf(context),
+      ),
       child: grid,
     );
   }

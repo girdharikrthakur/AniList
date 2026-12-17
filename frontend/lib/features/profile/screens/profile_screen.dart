@@ -6,11 +6,15 @@ import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/activity_provider.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
+import 'package:anitrack/core/providers/shell_top_bar_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/theme_provider.dart';
+import 'package:anitrack/core/widgets/ani_shell_top_bar.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/settings/models/setting_category.dart';
+import 'package:anitrack/features/settings/utils/setting_availability.dart';
 import 'package:anitrack/features/settings/widgets/desktop_settings_layout.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 
@@ -56,6 +60,8 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     final themePreset = ref.watch(themePresetProvider);
     final currentFont = ref.watch(fontPresetProvider);
     final currentUser = ref.watch(currentUserProvider);
+    final flags = ref.watch(featureFlagsProvider);
+    final visibleCategories = SettingAvailability.visibleCategories(flags: flags);
     final runningTasks = ref.watch(activityProvider).where((t) => t.isRunning).length;
 
     String getCategorySummary(SettingCategory cat) {
@@ -114,10 +120,10 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
     }
 
     return Column(
-      children: SettingCategory.values.asMap().entries.map((entry) {
+      children: visibleCategories.asMap().entries.map((entry) {
         final index = entry.key;
         final cat = entry.value;
-        final isLast = index == SettingCategory.values.length - 1;
+        final isLast = index == visibleCategories.length - 1;
         final summary = getCategorySummary(cat);
 
         return Padding(
@@ -127,7 +133,6 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
             title: cat.localizedTitle(l10n),
             subtitle: summary,
             height: 54,
-            borderRadius: 13,
             iconSize: 20,
             fontSize: 13.5,
             trailing: Icon(
@@ -145,32 +150,70 @@ class _ProfileScreenState extends ConsumerState<ProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    return LayoutBuilder(
-      builder: (context, constraints) {
-        if (constraints.maxWidth >= AppBreakpoints.compactDesktop) {
-          return const DesktopSettingsLayout();
-        }
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        navigateBackFromSettings(context, ref);
+      },
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth >= AppBreakpoints.compactDesktop) {
+            return const DesktopSettingsLayout();
+          }
 
-        return Scaffold(
-          appBar: AppBar(
-            title: Text(l10n.settingsTitle),
-          ),
-          body: Align(
-            alignment: Alignment.topCenter,
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 820),
-              child: ListView(
-                padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-                children: [
-                  _buildSectionHeader(context, l10n.settingsAndPreferences, Symbols.tune),
-                  _buildSettingsCategoriesMenu(context),
-                  const SizedBox(height: 24),
-                ],
+          final topClearance = AniShellTopBarScope.clearanceOf(context);
+          return Scaffold(
+            body: Align(
+              alignment: Alignment.topCenter,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 820),
+                child: ListView(
+                  padding: EdgeInsets.fromLTRB(16, 16 + topClearance, 16, 16),
+                  children: [
+                    if (ref.watch(featureFlagsProvider).isCommunityPublicProfilesEnabled &&
+                        ref.watch(currentUserProvider) != null) ...[
+                      Card(
+                        elevation: 0,
+                        color: Theme.of(context)
+                            .colorScheme
+                            .primaryContainer
+                            .withValues(alpha: 0.35),
+                        shape: RoundedRectangleBorder(
+                          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
+                        ),
+                        child: ListTile(
+                          leading: Icon(
+                            Symbols.account_circle,
+                            color: Theme.of(context).colorScheme.primary,
+                          ),
+                          title: const Text(
+                            'View Public Profile',
+                            style: TextStyle(fontWeight: FontWeight.w700),
+                          ),
+                          subtitle: Text(
+                            '@${ref.watch(currentUserProvider)!.username} · Posts, Followers & Custom Banner',
+                          ),
+                          trailing: const Icon(Symbols.chevron_right),
+                          onTap: () => context.push(
+                            AppRoutes.userProfileRoute(
+                              ref.read(currentUserProvider)!.username,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                    ],
+                    _buildSectionHeader(context, l10n.settingsAndPreferences, Symbols.tune),
+                    _buildSettingsCategoriesMenu(context),
+                    const SizedBox(height: 24),
+                  ],
+                ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

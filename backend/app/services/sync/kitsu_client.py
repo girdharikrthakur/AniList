@@ -458,6 +458,7 @@ class KitsuClient:
         limit: int = 50,
         alt_titles: Optional[List[str]] = None,
         expected_episodes: Optional[int] = None,
+        priority: int = RequestPriority.INTERACTIVE,
     ) -> List[Dict[str, Any]]:
         """Fetch detailed episode records (number, title, air_date, synopsis, thumbnail_url) from Kitsu."""
         search_candidates = [t.strip() for t in [title, *(alt_titles or [])] if t and len(t.strip()) >= 2]
@@ -510,6 +511,7 @@ class KitsuClient:
                         headers=headers,
                         action="resolve_kitsu_id",
                         item_identifier=query_title,
+                        priority=priority,
                     )
                     if res.status_code != 200:
                         continue
@@ -548,6 +550,7 @@ class KitsuClient:
                         headers=headers,
                         action="get_episodes_data",
                         item_identifier=f"kitsu:{kitsu_id}:p{offset}",
+                        priority=priority,
                     )
 
                 responses = await asyncio.gather(
@@ -652,6 +655,8 @@ class KitsuClient:
         status: Optional[str] = None,
         season: Optional[str] = None,
         year: Optional[int] = None,
+        priority: int = RequestPriority.INTERACTIVE,
+        raise_on_error: bool = False,
     ) -> Tuple[List[Dict[str, Any]], bool]:
         """Search Kitsu catalog and return normalized anime payloads."""
         limit = min(max(per_page, 1), 20)
@@ -678,7 +683,7 @@ class KitsuClient:
         url = f"{self.base_url}/anime"
         item_id = f"search:{query or 'all'}"
         breaker = http_pool.breaker("kitsu")
-        if breaker.is_open:
+        if breaker.should_block(is_interactive=(priority == RequestPriority.INTERACTIVE)):
             SourceLogger.fire_and_forget(
                 "kitsu",
                 "search_anime",
@@ -689,7 +694,14 @@ class KitsuClient:
             return [], False
         t0 = time.monotonic()
         try:
-            res = await self._get(url, params=params, headers=_KITSU_HEADERS, action="search_anime", item_identifier=item_id)
+            res = await self._get(
+                url,
+                params=params,
+                headers=_KITSU_HEADERS,
+                action="search_anime",
+                item_identifier=item_id,
+                priority=priority,
+            )
             latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code != 200:
                 if res.status_code == 429:
@@ -715,6 +727,8 @@ class KitsuClient:
                         error_message=f"Kitsu search returned HTTP {res.status_code}",
                     )
                 logger.warning(f"Kitsu search responded with {res.status_code} for q={query}")
+                if raise_on_error and res.status_code not in (400, 404):
+                    raise RuntimeError(f"Kitsu HTTP {res.status_code}")
                 return [], False
             breaker.record_success()
             body = res.json()
@@ -742,6 +756,8 @@ class KitsuClient:
                 error_message=str(e),
             )
             logger.warning(f"Failed to search anime via Kitsu (q={query}): {e}")
+            if raise_on_error:
+                raise
             return [], False
 
 

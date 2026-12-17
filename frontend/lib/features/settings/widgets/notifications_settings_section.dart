@@ -5,6 +5,7 @@ import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/providers/notifications_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/platform_notification_service.dart';
+import 'package:anitrack/features/settings/utils/setting_availability.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/notifications_inbox_sheet.dart';
 
@@ -71,8 +72,11 @@ class _NotificationsSettingsSectionState
         ref.watch(notificationPermissionStatusProvider).valueOrNull ??
             NotificationPermissionState.unknown;
     final platformName = _platformDisplayName(notifSvc.platformKey);
+    final supportsOsAlerts = SettingAvailability.supportsOsNativeNotifications();
+    final canEditLeadTime =
+        flags.isNotificationsEnabled && notifSvc.supportsBackgroundScheduledReminders;
     final isPermissionDenied =
-        permissionStatus == NotificationPermissionState.denied;
+        supportsOsAlerts && permissionStatus == NotificationPermissionState.denied;
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -83,7 +87,7 @@ class _NotificationsSettingsSectionState
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: cs.errorContainer.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               border: Border.all(color: cs.error.withValues(alpha: 0.45)),
             ),
             child: Row(
@@ -109,7 +113,7 @@ class _NotificationsSettingsSectionState
             padding: const EdgeInsets.all(14),
             decoration: BoxDecoration(
               color: cs.tertiaryContainer.withValues(alpha: 0.35),
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               border: Border.all(color: cs.tertiary.withValues(alpha: 0.45)),
             ),
             child: Row(
@@ -243,14 +247,16 @@ class _NotificationsSettingsSectionState
               subtitle: Text(
                 !flags.isOsNotificationsEnabled
                     ? 'Paused by admin policy'
-                    : isPermissionDenied
-                        ? 'Blocked in $platformName system settings (tap Request Notification Access above)'
-                        : notifSvc.supportsBackgroundScheduledReminders
-                            ? 'Deliver native alerts and scheduled reminders on $platformName'
-                            : 'Deliver alerts while AniTrack is open on $platformName (background scheduling is unsupported here)',
+                    : !supportsOsAlerts
+                        ? 'Unavailable in Web browsers — in-app bell alerts remain active'
+                        : isPermissionDenied
+                            ? 'Blocked in $platformName system settings (tap Request Notification Access above)'
+                            : notifSvc.supportsBackgroundScheduledReminders
+                                ? 'Deliver native alerts and scheduled reminders on $platformName'
+                                : 'Deliver alerts while AniTrack is open on $platformName (background scheduling is unsupported here)',
               ),
-              value: prefs.notifyOsPopups && !isPermissionDenied,
-              onChanged: flags.isOsNotificationsEnabled
+              value: supportsOsAlerts && prefs.notifyOsPopups && !isPermissionDenied,
+              onChanged: supportsOsAlerts && flags.isOsNotificationsEnabled
                   ? (val) async {
                       if (val) {
                         final granted = await notifSvc.requestPermission();
@@ -295,7 +301,11 @@ class _NotificationsSettingsSectionState
                           style: theme.textTheme.bodyLarge,
                         ),
                         Text(
-                          'How early to fire scheduled alerts before simulcast airtime',
+                          !flags.isNotificationsEnabled
+                              ? 'Paused by admin policy'
+                              : !notifSvc.supportsBackgroundScheduledReminders
+                                  ? 'Background scheduled reminders require mobile or Windows/macOS desktop'
+                                  : 'How early to fire scheduled alerts before simulcast airtime',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: cs.onSurfaceVariant,
                           ),
@@ -310,6 +320,7 @@ class _NotificationsSettingsSectionState
                         ? prefs.notifyLeadMinutes
                         : 15,
                     width: 155,
+                    enabled: canEditLeadTime,
                     items: const [
                       AniDropdownItem(
                         value: 0,
@@ -365,11 +376,12 @@ class _NotificationsSettingsSectionState
                     label: 'Open Inbox (${notifState.unreadCount})',
                     onPressed: () => NotificationsInboxSheet.show(context),
                   ),
-                  AniButton.outline(
-                    size: AniButtonSize.small,
-                    icon: Symbols.send,
-                    label: 'Send Test OS Alert',
-                    onPressed: (flags.isOsNotificationsEnabled && !isPermissionDenied)
+                  if (supportsOsAlerts)
+                    AniButton.outline(
+                      size: AniButtonSize.small,
+                      icon: Symbols.send,
+                      label: 'Send Test OS Alert',
+                      onPressed: (flags.isOsNotificationsEnabled && !isPermissionDenied)
                         ? () async {
                             final granted = await notifSvc.requestPermission();
                             ref.invalidate(notificationPermissionStatusProvider);

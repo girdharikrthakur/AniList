@@ -2,7 +2,6 @@ from datetime import datetime
 from typing import Optional
 from sqlalchemy import (
     Boolean,
-    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -10,10 +9,12 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from app.core.time_utils import utc_now
 from app.db.database import Base
-from app.models.base import TimestampMixin
+from app.models.base import TimestampMixin, UTCDateTime
 
 
 class ScrobbleToken(Base):
@@ -30,9 +31,9 @@ class ScrobbleToken(Base):
     token_hash: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
     scopes: Mapped[str] = mapped_column(String(120), default="scrobble:write", nullable=False)
     is_revoked: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False, index=True)
-    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    last_used_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    expires_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    last_used_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
 
     user = relationship("User")
 
@@ -71,6 +72,14 @@ class ScrobbleProviderMapping(Base, TimestampMixin):
             name="uq_scrobble_mapping_user_provider_series",
         ),
         Index("idx_scrobble_mapping_provider_series", "provider", "provider_series_id"),
+        Index(
+            "uq_scrobble_mapping_global_provider_series",
+            "provider",
+            "provider_series_id",
+            unique=True,
+            postgresql_where=text("user_id IS NULL"),
+            sqlite_where=text("user_id IS NULL"),
+        ),
     )
 
 
@@ -105,7 +114,7 @@ class ScrobbleEvent(Base):
     previous_was_created: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     reason: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, index=True, nullable=False
+        UTCDateTime, default=utc_now, index=True, nullable=False
     )
 
     anime = relationship("Anime")
@@ -130,7 +139,7 @@ class ScrobbleWebhookIntegration(Base):
     webhook_id: Mapped[str] = mapped_column(String(64), unique=True, index=True, nullable=False)
     secret_encrypted: Mapped[str] = mapped_column(String(500), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    last_event_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, nullable=False)
+    last_event_at: Mapped[Optional[datetime]] = mapped_column(UTCDateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utc_now, nullable=False)
 
     user = relationship("User")

@@ -384,7 +384,8 @@ async def test_pending_confirmation_and_mapping_persistence():
 @pytest.mark.asyncio
 async def test_signed_webhooks_security_and_rate_limit():
     uid = uuid.uuid4().hex[:6]
-    anime_id = await _seed_anime(title_romaji=f"Solo Leveling {uid}", episodes=12)
+    unique_title = f"Webhook Chronicle {uid}"
+    anime_id = await _seed_anime(title_romaji=unique_title, episodes=12)
 
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         user_a = await _register_user(client, "wh_a")
@@ -405,7 +406,7 @@ async def test_signed_webhooks_security_and_rate_limit():
             "event": "media.scrobble",
             "Metadata": {
                 "type": "episode",
-                "grandparentTitle": f"Solo Leveling {uid}",
+                "grandparentTitle": unique_title,
                 "grandparentRatingKey": f"plex-{uid}",
                 "parentIndex": 1,
                 "index": 5,

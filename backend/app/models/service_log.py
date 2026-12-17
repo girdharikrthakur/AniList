@@ -1,10 +1,12 @@
 from datetime import datetime
 from typing import Optional
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text
+from sqlalchemy import ForeignKey, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.core.time_utils import utc_now
 from app.db.database import Base
+from app.models.base import UTCDateTime
 
 
 class ServiceDeliveryLog(Base):
@@ -29,7 +31,7 @@ class ServiceDeliveryLog(Base):
     error_detail: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     metadata_json: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, index=True, nullable=False
+        UTCDateTime, default=utc_now, index=True, nullable=False
     )
 
     __table_args__ = (

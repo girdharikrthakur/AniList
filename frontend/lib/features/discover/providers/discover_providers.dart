@@ -183,6 +183,7 @@ class DiscoverRailConfigItem {
 class DiscoverBundleData {
   final List<HeroSlideModel> featured;
   final List<AnimeModel> trending;
+  final List<AnimeModel> newEpisodes;
   final List<AnimeModel> seasonal;
   final List<AnimeModel> action;
   final List<AnimeModel> romance;
@@ -200,6 +201,7 @@ class DiscoverBundleData {
   const DiscoverBundleData({
     required this.featured,
     required this.trending,
+    this.newEpisodes = const [],
     required this.seasonal,
     required this.action,
     required this.romance,
@@ -219,6 +221,8 @@ class DiscoverBundleData {
     switch (railId) {
       case 'trending':
         return trending;
+      case 'new_episodes':
+        return newEpisodes;
       case 'seasonal':
         return seasonal;
       case 'action':
@@ -291,6 +295,7 @@ class DiscoverBundleData {
     return DiscoverBundleData(
       featured: featuredList,
       trending: parseAnimeList('trending'),
+      newEpisodes: parseAnimeList('new_episodes'),
       seasonal: parseAnimeList('seasonal'),
       action: parseAnimeList('action'),
       romance: parseAnimeList('romance'),
@@ -316,7 +321,7 @@ final discoverBundleProvider = FutureProvider<DiscoverBundleData>((ref) async {
 
   final bundle = await cache.fetchWithTimestampCache<DiscoverBundleData>(
     domain: CacheDomain.catalog,
-    key: 'discover_bundle_${current.season}_${current.year}_f18_$filter18Plus',
+    key: 'discover_bundle_v2_${current.season}_${current.year}_f18_$filter18Plus',
     networkFetch: () async {
       final res = await dio.get(
         '/anime/discover-bundle',
@@ -377,5 +382,62 @@ final topRatedAnimeProvider = FutureProvider<List<AnimeModel>>((ref) async {
         .where((a) => !filter18Plus || !a.is18Plus)
         .toList(),
     isValidCache: (items) => items.isNotEmpty,
+  );
+});
+
+class NewEpisodesPageData {
+  final List<AnimeModel> items;
+  final int page;
+  final int perPage;
+  final int total;
+  final bool hasNext;
+
+  const NewEpisodesPageData({
+    required this.items,
+    required this.page,
+    required this.perPage,
+    required this.total,
+    required this.hasNext,
+  });
+}
+
+typedef NewEpisodesQuery = ({int page, int perPage, int windowHours});
+
+final newEpisodesProvider =
+    FutureProvider.family<NewEpisodesPageData, NewEpisodesQuery>(
+        (ref, args) async {
+  final dio = ref.watch(dioProvider);
+  final filter18Plus =
+      ref.watch(userPreferencesProvider.select((p) => p.filter18Plus));
+
+  final res = await dio.get(
+    '/anime/new-episodes',
+    queryParameters: {
+      'page': args.page,
+      'per_page': args.perPage,
+      'window_hours': args.windowHours,
+      'filter_18_plus': filter18Plus,
+    },
+  );
+  final data = res.data;
+  if (data is! Map) {
+    throw const FormatException('Unexpected response format');
+  }
+  final rawItems = (data['items'] as List<dynamic>?) ?? const [];
+  final items = rawItems
+      .whereType<Map>()
+      .map((e) => AnimeModel.fromJson(Map<String, dynamic>.from(e)))
+      .where((a) => !filter18Plus || !a.is18Plus)
+      .toList(growable: false);
+  final total = (data['total'] as num?)?.toInt() ?? items.length;
+  final perPage = (data['per_page'] as num?)?.toInt() ?? args.perPage;
+  final page = (data['page'] as num?)?.toInt() ?? args.page;
+  final hasNext = (data['has_next'] as bool?) ?? (page * perPage < total);
+  return NewEpisodesPageData(
+    items: items,
+    page: page,
+    perPage: perPage,
+    total: total,
+    hasNext: hasNext,
   );
 });

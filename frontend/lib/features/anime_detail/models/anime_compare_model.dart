@@ -1,3 +1,5 @@
+import 'package:anitrack/shared/models/anime_model.dart';
+
 class AnimeComparisonItemModel {
   final int id;
   final String title;
@@ -40,8 +42,8 @@ class AnimeComparisonItemModel {
       id: json['id'] as int,
       title: json['title'] as String? ?? 'Anime',
       titleEnglish: json['title_english'] as String?,
-      coverImage: json['cover_image'] as String?,
-      bannerImage: json['banner_image'] as String?,
+      coverImage: resolveMediaUrl(json['cover_image']),
+      bannerImage: resolveMediaUrl(json['banner_image']),
       score: (json['score'] as num?)?.toDouble(),
       popularity: json['popularity'] as int?,
       episodes: json['episodes'] as int?,

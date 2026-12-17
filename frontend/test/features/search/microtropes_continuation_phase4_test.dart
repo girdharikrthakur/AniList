@@ -167,5 +167,92 @@ void main() {
       expect(params['audio_languages'], 'Hindi');
       expect(params['platforms'], 'Crunchyroll');
     });
+
+    test('AnimeDetailModel.hasMangaBridge and needsMetadataHeal handle print originals', () {
+      const printShow = AnimeDetailModel(
+        id: 501,
+        titleRomaji: 'Print Adaptation',
+        description: 'Adapted from manga.',
+        coverImageLarge: 'https://cdn.example/cover.jpg',
+        genres: ['Adventure'],
+        originalSource: 'MANGA',
+      );
+      expect(printShow.hasMangaBridge, isTrue);
+      expect(printShow.needsMetadataHeal, isFalse);
+
+      const missingSourceShow = AnimeDetailModel(
+        id: 502,
+        titleRomaji: 'Missing Source',
+        description: 'Description present.',
+        coverImageLarge: 'https://cdn.example/cover.jpg',
+        genres: ['Drama'],
+        originalSource: null,
+      );
+      expect(missingSourceShow.needsMetadataHeal, isTrue);
+
+      const originalShow = AnimeDetailModel(
+        id: 503,
+        titleRomaji: 'Original Show',
+        description: 'Anime original.',
+        coverImageLarge: 'https://cdn.example/cover.jpg',
+        genres: ['Sci-Fi'],
+        originalSource: 'ORIGINAL',
+      );
+      expect(originalShow.hasMangaBridge, isFalse);
+      expect(originalShow.needsMetadataHeal, isFalse);
+    });
+
+    testWidgets('SourceMaterialBridgeCard shows MangaUpdates attribution and accurate database link labels', (tester) async {
+      const anilistLinked = AnimeDetailModel(
+        id: 504,
+        titleRomaji: 'Frieren',
+        mangaSourceType: 'Manga',
+        mangaStartChapter: '61',
+        mangaStartVolume: '7',
+        mangaAdaptedRange: 'Vol. 1, Ch. 1 - Vol. 7, Ch. 60',
+        mangaReadUrl: 'https://anilist.co/manga/118586',
+        mangaVerificationSource: 'mangaupdates',
+        continuationStatus: 'VERIFIED',
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(12),
+              child: SourceMaterialBridgeCard(anime: anilistLinked),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('MangaUpdates synced continuation'), findsOneWidget);
+      expect(find.text('View on AniList'), findsOneWidget);
+      expect(find.text('Official Reader'), findsNothing);
+
+      const muLinked = AnimeDetailModel(
+        id: 505,
+        titleRomaji: 'Frieren',
+        mangaSourceType: 'Manga',
+        mangaStartChapter: '61',
+        mangaReadUrl: 'https://www.mangaupdates.com/series/frieren',
+        mangaVerificationSource: 'mangaupdates',
+        continuationStatus: 'VERIFIED',
+      );
+
+      await tester.pumpWidget(
+        const MaterialApp(
+          home: Scaffold(
+            body: Padding(
+              padding: EdgeInsets.all(12),
+              child: SourceMaterialBridgeCard(anime: muLinked),
+            ),
+          ),
+        ),
+      );
+
+      expect(find.text('View on MangaUpdates'), findsOneWidget);
+      expect(find.text('Official Reader'), findsNothing);
+    });
   });
 }

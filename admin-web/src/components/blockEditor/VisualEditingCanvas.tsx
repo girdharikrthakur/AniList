@@ -1,34 +1,24 @@
 import React, { useState, useRef } from 'react';
 import {
-  GripVertical,
-  Plus,
-  Trash2,
-  Copy,
-  ArrowUp,
-  ArrowDown,
-  Image as ImageIcon,
-  Youtube,
-  Type,
-  Heading as HeadingIcon,
-  Quote,
-  Code,
-  List as ListIcon,
-  AlertCircle,
-  EyeOff,
-  Table as TableIcon,
-  Minus,
-  MoveVertical,
-  BarChart2,
-  Tv,
-  Box,
-  Columns as ColumnsIcon,
-  Upload,
-  ExternalLink,
-  Smartphone,
-  Tablet,
-  Monitor,
-  CheckCircle2,
-} from 'lucide-react';
+  IconAlertCircle,
+  IconArrowDown,
+  IconArrowUp,
+  IconBox,
+  IconColumns,
+  IconCopy,
+  IconEyeOff,
+  IconGripVertical,
+  IconHeading,
+  IconImage,
+  IconPlus,
+  IconSmartphone,
+  IconTable,
+  IconTablet,
+  IconTrash,
+  IconTv,
+  IconUpload,
+  IconYoutube,
+} from '../MinimalistIcons';
 import { BlockDocument, BlockNode, BlockType, ViewportMode } from '../../types/blockEditor';
 import { getBlockDefinition, createBlockInstance } from '../../lib/blockRegistry';
 import {
@@ -136,15 +126,16 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             ? 'ring-1.5 ring-orange-500 bg-orange-500/[0.02]'
             : 'hover:ring-1 hover:ring-slate-200 dark:hover:ring-white/10'
         }`}
-        onClick={(e) => {
+        onMouseDown={(e) => {
           e.stopPropagation();
           onSelectBlock(node.id);
         }}
+        onFocusCapture={() => onSelectBlock(node.id)}
       >
         {/* Hidden on current viewport indicator */}
         {isHiddenInViewport && (
           <div className="absolute top-1 right-1 z-20 px-2 py-0.5 rounded-md bg-slate-800/90 text-white text-[10px] font-mono pointer-events-none flex items-center gap-1 shadow-sm">
-            <EyeOff className="w-3 h-3 text-amber-400" />
+            <IconEyeOff className="w-3 h-3 text-amber-400" />
             <span>Hidden on {viewportMode}</span>
           </div>
         )}
@@ -168,26 +159,28 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             <button
               type="button"
               title="Move up"
+              aria-label={`Move ${def.label} block up`}
               onClick={(e) => {
                 e.stopPropagation();
                 onChangeDocument(moveBlockSibling(doc, node.id, 'up'));
               }}
               className="p-1 hover:bg-slate-700 rounded transition text-slate-300 hover:text-white"
             >
-              <ArrowUp className="w-3 h-3" />
+              <IconArrowUp className="w-3 h-3" />
             </button>
 
             {/* Move Down */}
             <button
               type="button"
               title="Move down"
+              aria-label={`Move ${def.label} block down`}
               onClick={(e) => {
                 e.stopPropagation();
                 onChangeDocument(moveBlockSibling(doc, node.id, 'down'));
               }}
               className="p-1 hover:bg-slate-700 rounded transition text-slate-300 hover:text-white"
             >
-              <ArrowDown className="w-3 h-3" />
+              <IconArrowDown className="w-3 h-3" />
             </button>
 
             {/* Put Side-by-Side (Turn into 2 Columns) */}
@@ -203,7 +196,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                 }}
                 className="px-1.5 py-0.5 hover:bg-slate-700 rounded transition text-orange-400 hover:text-orange-300 flex items-center gap-1 text-[10px] font-semibold"
               >
-                <ColumnsIcon className="w-3 h-3" />
+                <IconColumns className="w-3 h-3" />
                 <span>Side-by-Side</span>
               </button>
             )}
@@ -212,6 +205,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             <button
               type="button"
               title="Duplicate block"
+              aria-label={`Duplicate ${def.label} block`}
               onClick={(e) => {
                 e.stopPropagation();
                 const { newDoc, newBlockId } = duplicateBlock(doc, node.id);
@@ -220,13 +214,14 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               }}
               className="p-1 hover:bg-slate-700 rounded transition text-slate-300 hover:text-white"
             >
-              <Copy className="w-3 h-3" />
+              <IconCopy className="w-3 h-3" />
             </button>
 
             {/* Delete */}
             <button
               type="button"
               title="Delete block"
+              aria-label={`Delete ${def.label} block`}
               onClick={(e) => {
                 e.stopPropagation();
                 const newDoc = deleteBlock(doc, node.id);
@@ -235,7 +230,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               }}
               className="p-1 hover:bg-red-950/80 text-red-400 hover:text-red-300 rounded transition"
             >
-              <Trash2 className="w-3 h-3" />
+              <IconTrash className="w-3 h-3" />
             </button>
           </div>
         )}
@@ -255,7 +250,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
           className="absolute -left-5 top-1.5 cursor-grab active:cursor-grabbing p-0.5 text-slate-300 hover:text-slate-600 dark:hover:text-slate-200 opacity-0 group-hover:opacity-100 transition select-none z-10"
           title="Drag to reposition"
         >
-          <GripVertical className="w-3.5 h-3.5" />
+          <IconGripVertical className="w-3.5 h-3.5" />
         </div>
 
         {/* Block Content with sleek compact padding */}
@@ -281,6 +276,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
         return (
           <textarea
             value={node.content || ''}
+            aria-label="Paragraph text content"
             onChange={(e) => {
               onChangeDocument(updateBlock(doc, node.id, { content: e.target.value }));
             }}
@@ -334,6 +330,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             </div>
             <input
               type="text"
+              aria-label={`Heading level ${level} text`}
               value={node.content || ''}
               onChange={(e) => {
                 onChangeDocument(updateBlock(doc, node.id, { content: e.target.value }));
@@ -349,6 +346,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
         return (
           <div className="border-l-4 border-orange-500 pl-4 py-2 space-y-2 bg-orange-500/[0.03] rounded-r-xl">
             <textarea
+              aria-label="Quote text"
               value={node.content || ''}
               onChange={(e) => {
                 onChangeDocument(updateBlock(doc, node.id, { content: e.target.value }));
@@ -359,6 +357,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             />
             <input
               type="text"
+              aria-label="Quote attribution or speaker"
               value={node.attributes.citation || ''}
               onChange={(e) => {
                 onChangeDocument(
@@ -386,9 +385,10 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
         return (
           <div className={`p-4 rounded-xl border-l-4 ${toneClasses[tone] || toneClasses.info} space-y-2`}>
             <div className="flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0" />
+              <IconAlertCircle className="w-4 h-4 shrink-0" />
               <input
                 type="text"
+                aria-label="Callout title"
                 value={node.attributes.title || ''}
                 onChange={(e) => {
                   onChangeDocument(
@@ -402,6 +402,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               />
             </div>
             <textarea
+              aria-label="Callout body text"
               value={node.content || ''}
               onChange={(e) => {
                 onChangeDocument(updateBlock(doc, node.id, { content: e.target.value }));
@@ -423,6 +424,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               </span>
               <input
                 type="text"
+                aria-label="Code block language"
                 value={node.attributes.language || 'typescript'}
                 onChange={(e) => {
                   onChangeDocument(
@@ -435,6 +437,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               />
             </div>
             <textarea
+              aria-label="Code snippet"
               value={node.content || ''}
               onChange={(e) => {
                 onChangeDocument(updateBlock(doc, node.id, { content: e.target.value }));
@@ -480,6 +483,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               </div>
             </div>
             <textarea
+              aria-label="List items one per line"
               value={node.content || ''}
               onChange={(e) => {
                 onChangeDocument(updateBlock(doc, node.id, { content: e.target.value }));
@@ -496,10 +500,11 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
         return (
           <div className="p-3 rounded-xl border border-amber-500/30 bg-amber-500/5 space-y-2">
             <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400 font-semibold text-xs">
-              <EyeOff className="w-3.5 h-3.5" />
+              <IconEyeOff className="w-3.5 h-3.5" />
               <span>Plot Spoiler Container</span>
             </div>
             <textarea
+              aria-label="Spoiler content"
               value={node.content || ''}
               onChange={(e) => {
                 onChangeDocument(updateBlock(doc, node.id, { content: e.target.value }));
@@ -557,14 +562,14 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                   }}
                   className="absolute bottom-3 right-3 px-3 py-1.5 rounded-lg bg-slate-900/90 text-white text-xs font-medium shadow-lg hover:bg-slate-800 flex items-center gap-1.5 opacity-90 group-hover/img:opacity-100 transition"
                 >
-                  <Upload className="w-3.5 h-3.5" />
+                  <IconUpload className="w-3.5 h-3.5" />
                   Replace Asset
                 </button>
               </div>
             ) : (
               <div className="p-8 border-2 border-dashed border-slate-300 dark:border-white/15 rounded-2xl flex flex-col items-center justify-center gap-3 bg-slate-50/50 dark:bg-white/[0.02]">
                 <div className="w-12 h-12 rounded-xl bg-orange-500/10 text-orange-500 flex items-center justify-center">
-                  <ImageIcon className="w-6 h-6" />
+                  <IconImage className="w-6 h-6" />
                 </div>
                 <div className="text-center">
                   <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
@@ -589,7 +594,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                     }}
                     className="px-3.5 py-1.5 rounded-xl bg-orange-500 text-white text-xs font-semibold hover:bg-orange-600 transition flex items-center gap-1.5 shadow-sm"
                   >
-                    <Upload className="w-3.5 h-3.5" />
+                    <IconUpload className="w-3.5 h-3.5" />
                     Open Media Library
                   </button>
                 </div>
@@ -598,6 +603,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
 
             <input
               type="text"
+              aria-label="Image caption or credit"
               value={node.attributes.caption || ''}
               onChange={(e) => {
                 onChangeDocument(
@@ -618,9 +624,10 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
         return (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <Youtube className="w-4 h-4 text-red-500" />
+              <IconYoutube className="w-4 h-4 text-red-500" />
               <input
                 type="text"
+                aria-label="YouTube video URL or ID"
                 value={videoId ? `https://www.youtube.com/watch?v=${videoId}` : ''}
                 onChange={(e) => {
                   const input = e.target.value.trim();
@@ -668,6 +675,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             <div className="flex items-center justify-between">
               <input
                 type="text"
+                aria-label="Verdict scorecard title"
                 value={node.attributes.title || 'Editorial Verdict'}
                 onChange={(e) => {
                   onChangeDocument(
@@ -698,6 +706,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                     step="0.1"
                     min="0"
                     max="10"
+                    aria-label={`${metric} score`}
                     value={val}
                     onChange={(e) => {
                       const num = parseFloat(e.target.value) || 0;
@@ -724,7 +733,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
           <div className="p-4 rounded-2xl border-2 border-dashed border-slate-300 dark:border-white/15 bg-slate-50/40 dark:bg-white/[0.01] space-y-3">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold pb-2 border-b border-slate-200 dark:border-white/10">
               <div className="flex items-center gap-1.5">
-                <Box className="w-3.5 h-3.5 text-orange-500" />
+                <IconBox className="w-3.5 h-3.5 text-orange-500" />
                 <span>Section Container ({children.length} nested blocks)</span>
               </div>
             </div>
@@ -777,7 +786,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             {/* Minimal Columns Header */}
             <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs text-slate-500 font-semibold px-1 py-0.5 border-b border-slate-100 dark:border-white/5 select-none">
               <div className="flex items-center gap-1.5">
-                <ColumnsIcon className="w-3.5 h-3.5 text-orange-500" />
+                <IconColumns className="w-3.5 h-3.5 text-orange-500" />
                 <span className="font-bold text-[11px] text-slate-700 dark:text-slate-300">
                   {count} Columns ({ratio})
                 </span>
@@ -814,7 +823,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                   }}
                   className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-slate-200/60 dark:bg-white/10 text-slate-600 dark:text-slate-400 hover:bg-orange-500 hover:text-white transition flex items-center gap-0.5"
                 >
-                  <Plus className="w-2.5 h-2.5" /> Col
+                  <IconPlus className="w-2.5 h-2.5" /> Col
                 </button>
               </div>
             </div>
@@ -845,15 +854,16 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               })}
 
               {children.length === 0 && (
-                <div
+                <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onChangeDocument(setColumnsCount(doc, node.id, 2));
                   }}
-                  className="col-span-full py-4 border border-dashed border-slate-300/80 dark:border-white/10 rounded-lg flex items-center justify-center text-xs text-slate-400 cursor-pointer hover:border-orange-500 hover:text-orange-500 transition"
+                  className="col-span-full w-full py-4 border border-dashed border-slate-300/80 dark:border-white/10 rounded-lg flex items-center justify-center text-xs text-slate-400 cursor-pointer hover:border-orange-500 hover:text-orange-500 transition"
                 >
-                  <Plus className="w-3.5 h-3.5 mr-1" /> Click to scaffold 2 column slots
-                </div>
+                  <IconPlus className="w-3.5 h-3.5 mr-1" /> Click to scaffold 2 column slots
+                </button>
               )}
             </div>
           </div>
@@ -905,7 +915,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                 }}
                 className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/5 hover:bg-orange-500 hover:text-white text-slate-600 dark:text-slate-300 text-[10px] font-semibold flex items-center gap-0.5 transition"
               >
-                <Plus className="w-2.5 h-2.5" /> Text
+                <IconPlus className="w-2.5 h-2.5" /> Text
               </button>
               <button
                 type="button"
@@ -918,7 +928,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                 }}
                 className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/5 hover:bg-orange-500 hover:text-white text-slate-600 dark:text-slate-300 text-[10px] font-semibold flex items-center gap-0.5 transition"
               >
-                <ImageIcon className="w-2.5 h-2.5" /> Image
+                <IconImage className="w-2.5 h-2.5" /> Image
               </button>
               <button
                 type="button"
@@ -932,7 +942,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                 }}
                 className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-white/5 hover:bg-orange-500 hover:text-white text-slate-600 dark:text-slate-300 text-[10px] font-semibold flex items-center gap-0.5 transition"
               >
-                <HeadingIcon className="w-2.5 h-2.5" /> H3
+                <IconHeading className="w-2.5 h-2.5" /> H3
               </button>
             </div>
           </div>
@@ -949,7 +959,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
           <div className="space-y-2 overflow-x-auto">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold mb-1">
               <span className="flex items-center gap-1.5 font-bold">
-                <TableIcon className="w-3.5 h-3.5 text-orange-500" />
+                <IconTable className="w-3.5 h-3.5 text-orange-500" />
                 Data Table ({headers.length} cols, {data.length} rows)
               </span>
               <button
@@ -969,57 +979,61 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               </button>
             </div>
 
-            <table className="w-full text-xs text-left border-collapse border border-slate-200 dark:border-white/10 rounded-xl overflow-hidden">
-              <thead>
-                <tr className="bg-slate-100 dark:bg-white/5 border-b border-slate-200 dark:border-white/10 font-semibold">
-                  {headers.map((h, i) => (
-                    <th key={i} className="p-2 text-slate-700 dark:text-slate-300">
-                      <input
-                        type="text"
-                        value={h}
-                        onChange={(e) => {
-                          const updatedH = [...headers];
-                          updatedH[i] = e.target.value;
-                          onChangeDocument(
-                            updateBlock(doc, node.id, {
-                              attributes: { headers: updatedH },
-                            })
-                          );
-                        }}
-                        className="w-full bg-transparent border-none p-0 font-bold focus:outline-none"
-                      />
-                    </th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-white/5">
-                {data.map((row, rIdx) => (
-                  <tr key={rIdx}>
-                    {row.map((cell, cIdx) => (
-                      <td key={cIdx} className="p-2">
+            <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-white/10">
+              <table className="w-full text-xs text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-100 dark:bg-white/5 border-b border-slate-200 dark:border-white/10 font-semibold">
+                    {headers.map((h, i) => (
+                      <th key={i} className="p-2 text-slate-700 dark:text-slate-300">
                         <input
                           type="text"
-                          value={cell}
+                          aria-label={`Table column ${i + 1} header`}
+                          value={h}
                           onChange={(e) => {
-                            const updatedData = data.map((r, ri) =>
-                              ri === rIdx
-                                ? r.map((c, ci) => (ci === cIdx ? e.target.value : c))
-                                : r
-                            );
+                            const updatedH = [...headers];
+                            updatedH[i] = e.target.value;
                             onChangeDocument(
                               updateBlock(doc, node.id, {
-                                attributes: { data: updatedData },
+                                attributes: { headers: updatedH },
                               })
                             );
                           }}
-                          className="w-full bg-transparent border-none p-0 focus:outline-none text-slate-800 dark:text-slate-200"
+                          className="w-full bg-transparent border-none p-0 font-bold focus:outline-none"
                         />
-                      </td>
+                      </th>
                     ))}
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-white/5">
+                  {data.map((row, rIdx) => (
+                    <tr key={rIdx}>
+                      {row.map((cell, cIdx) => (
+                        <td key={cIdx} className="p-2">
+                          <input
+                            type="text"
+                            aria-label={`Table row ${rIdx + 1} column ${cIdx + 1}`}
+                            value={cell}
+                            onChange={(e) => {
+                              const updatedData = data.map((r, ri) =>
+                                ri === rIdx
+                                  ? r.map((c, ci) => (ci === cIdx ? e.target.value : c))
+                                  : r
+                              );
+                              onChangeDocument(
+                                updateBlock(doc, node.id, {
+                                  attributes: { data: updatedData },
+                                })
+                              );
+                            }}
+                            className="w-full bg-transparent border-none p-0 focus:outline-none text-slate-800 dark:text-slate-200"
+                          />
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </div>
         );
       }
@@ -1030,7 +1044,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-slate-500 font-semibold mb-1">
               <span className="flex items-center gap-1.5 font-bold">
-                <ImageIcon className="w-3.5 h-3.5 text-orange-500" />
+                <IconImage className="w-3.5 h-3.5 text-orange-500" />
                 Image Gallery ({images.length} assets)
               </span>
               <button
@@ -1047,7 +1061,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                 }}
                 className="text-[10px] font-bold text-orange-500 hover:text-orange-600 px-2 py-0.5 rounded bg-orange-500/10 flex items-center gap-1"
               >
-                <Plus className="w-2.5 h-2.5" /> Add Image
+                <IconPlus className="w-2.5 h-2.5" /> Add Image
               </button>
             </div>
 
@@ -1057,6 +1071,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                   <img src={imgUrl} alt={`Gallery item ${i + 1}`} className="w-full h-full object-cover" />
                   <button
                     type="button"
+                    aria-label={`Remove gallery image ${i + 1}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       const updated = images.filter((_, idx) => idx !== i);
@@ -1068,12 +1083,13 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                     }}
                     className="absolute top-1 right-1 p-1 rounded-md bg-black/70 text-red-400 opacity-0 group-hover/gallery:opacity-100 transition"
                   >
-                    <Trash2 className="w-3 h-3" />
+                    <IconTrash className="w-3 h-3" />
                   </button>
                 </div>
               ))}
               {images.length === 0 && (
-                <div
+                <button
+                  type="button"
                   onClick={(e) => {
                     e.stopPropagation();
                     onOpenMediaLibrary((url) => {
@@ -1084,10 +1100,10 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                       );
                     });
                   }}
-                  className="col-span-full py-6 border-2 border-dashed border-slate-300 dark:border-white/10 rounded-xl flex items-center justify-center text-xs text-slate-400 cursor-pointer hover:border-orange-500 hover:text-orange-500 transition"
+                  className="col-span-full w-full py-6 border-2 border-dashed border-slate-300 dark:border-white/10 rounded-xl flex items-center justify-center text-xs text-slate-400 cursor-pointer hover:border-orange-500 hover:text-orange-500 transition"
                 >
-                  <Plus className="w-4 h-4 mr-1" /> Add images to gallery from library
-                </div>
+                  <IconPlus className="w-4 h-4 mr-1" /> Add images to gallery from library
+                </button>
               )}
             </div>
           </div>
@@ -1099,9 +1115,10 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
         return (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <Tv className="w-4 h-4 text-orange-500" />
+              <IconTv className="w-4 h-4 text-orange-500" />
               <input
                 type="text"
+                aria-label="Direct video URL"
                 value={url || ''}
                 onChange={(e) => {
                   onChangeDocument(
@@ -1134,6 +1151,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             <div className="flex items-center gap-2">
               <input
                 type="text"
+                aria-label="Audio track title"
                 value={node.attributes.title || ''}
                 onChange={(e) => {
                   onChangeDocument(
@@ -1147,6 +1165,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               />
               <input
                 type="text"
+                aria-label="Audio track URL"
                 value={url || ''}
                 onChange={(e) => {
                   onChangeDocument(
@@ -1193,6 +1212,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
               <div key={idx} className="p-3 rounded-xl border border-slate-200 dark:border-white/10 space-y-1.5 bg-white dark:bg-slate-900">
                 <input
                   type="text"
+                  aria-label={`Accordion section ${idx + 1} title`}
                   value={it.title}
                   onChange={(e) => {
                     const updated = [...items];
@@ -1203,6 +1223,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                   placeholder="Accordion Title..."
                 />
                 <textarea
+                  aria-label={`Accordion section ${idx + 1} content`}
                   value={it.content}
                   onChange={(e) => {
                     const updated = [...items];
@@ -1229,6 +1250,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                 <div className="flex items-center gap-2">
                   <input
                     type="text"
+                    aria-label={`Timeline event ${idx + 1} date`}
                     value={ev.date}
                     onChange={(e) => {
                       const updated = [...events];
@@ -1240,6 +1262,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                   />
                   <input
                     type="text"
+                    aria-label={`Timeline event ${idx + 1} title`}
                     value={ev.title}
                     onChange={(e) => {
                       const updated = [...events];
@@ -1251,6 +1274,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
                   />
                 </div>
                 <textarea
+                  aria-label={`Timeline event ${idx + 1} description`}
                   value={ev.description}
                   onChange={(e) => {
                     const updated = [...events];
@@ -1274,6 +1298,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
           <div className="p-3 rounded-xl border border-slate-200 dark:border-white/10 flex items-center justify-center gap-3 bg-slate-50/50 dark:bg-white/[0.02]">
             <input
               type="text"
+              aria-label="Button label"
               value={text}
               onChange={(e) => {
                 onChangeDocument(
@@ -1287,6 +1312,7 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
             />
             <input
               type="text"
+              aria-label="Button target URL"
               value={url}
               onChange={(e) => {
                 onChangeDocument(
@@ -1323,15 +1349,17 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
   return (
     <div
       className="flex-1 overflow-y-auto px-4 pt-6 pb-12 flex flex-col items-center min-h-full"
-      onClick={() => onSelectBlock(null)}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onSelectBlock(null);
+      }}
     >
       {/* Viewport Frame Header */}
       {viewportMode !== 'desktop' && (
         <div className="mb-3 px-3 py-1 rounded-full bg-slate-200 dark:bg-white/10 text-slate-600 dark:text-slate-300 text-xs font-mono flex items-center gap-2 select-none">
           {viewportMode === 'mobile' ? (
-            <Smartphone className="w-3.5 h-3.5" />
+            <IconSmartphone className="w-3.5 h-3.5" />
           ) : (
-            <Tablet className="w-3.5 h-3.5" />
+            <IconTablet className="w-3.5 h-3.5" />
           )}
           <span>
             {viewportMode === 'mobile' ? 'Mobile Frame (390px)' : 'Tablet Frame (768px)'}
@@ -1344,10 +1372,11 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
         {doc.root_ids.map((id, idx) => renderBlock(id, null, idx))}
 
         {/* Bottom Drop Zone / Add Block */}
-        <div
+        <button
+          type="button"
           onDragOver={(e) => handleDragOver(e, null, doc.root_ids.length, 'after')}
           onDrop={(e) => handleDrop(e, null, doc.root_ids.length)}
-          className={`mt-4 py-8 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
+          className={`w-full mt-4 py-8 border-2 border-dashed rounded-2xl flex flex-col items-center justify-center gap-2 transition-all cursor-pointer ${
             dropTarget && dropTarget.parentId === null && dropTarget.index === doc.root_ids.length
               ? 'border-orange-500 bg-orange-500/10'
               : 'border-slate-300 dark:border-white/10 hover:border-slate-400 dark:hover:border-white/20 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200'
@@ -1361,10 +1390,10 @@ export const VisualEditingCanvas: React.FC<VisualEditingCanvasProps> = ({
           }}
         >
           <div className="w-8 h-8 rounded-full bg-slate-100 dark:bg-white/5 flex items-center justify-center">
-            <Plus className="w-4 h-4" />
+            <IconPlus className="w-4 h-4" />
           </div>
           <span className="text-xs font-medium">Click to append paragraph or drag block from library</span>
-        </div>
+        </button>
       </div>
     </div>
   );

@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { adminApi } from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
+import { useActiveTabPolling } from '../context/TabVisibilityContext';
 import type {
   OAuthConfig,
   ServiceVerificationProbeResponse,
@@ -61,10 +62,13 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
   const [searchFilter, setSearchFilter] = useState('');
   const [logPage, setLogPage] = useState(1);
 
+  const pollOverview = useActiveTabPolling(10000);
+  const pollLogs = useActiveTabPolling(12000);
+
   const overviewQuery = useQuery({
     queryKey: ['admin-service-verification-overview'],
     queryFn: () => adminApi.getServiceVerificationOverview(24),
-    refetchInterval: 10000,
+    refetchInterval: pollOverview,
   });
 
   const logsQuery = useQuery({
@@ -77,7 +81,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
         page: logPage,
         per_page: 20,
       }),
-    refetchInterval: 12000,
+    refetchInterval: pollLogs,
   });
 
   const testSmsMut = useMutation({
@@ -174,10 +178,11 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
           <div>
-            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
+            <label htmlFor="svc-sms-provider" className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
               Gateway Provider Strategy
             </label>
             <select
+              id="svc-sms-provider"
               value={smsConfig.provider}
               onChange={(e) =>
                 onChangeSmsConfig((prev) => ({
@@ -194,10 +199,11 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
           </div>
 
           <div>
-            <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
+            <label htmlFor="svc-sms-otp-expiry" className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
               OTP Expiry (Minutes)
             </label>
             <input
+              id="svc-sms-otp-expiry"
               type="number"
               min={1}
               max={60}
@@ -233,10 +239,11 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
         {smsConfig.provider === 'twilio' && (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs pt-1">
             <div>
-              <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
+              <label htmlFor="svc-twilio-sid" className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
                 Twilio Account SID
               </label>
               <input
+                id="svc-twilio-sid"
                 type="text"
                 value={smsConfig.twilio_account_sid || ''}
                 onChange={(e) =>
@@ -252,7 +259,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                <label htmlFor="svc-twilio-token" className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                   Twilio Auth Token
                 </label>
                 <button
@@ -264,6 +271,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
                 </button>
               </div>
               <input
+                id="svc-twilio-token"
                 type={showTwilioToken ? 'text' : 'password'}
                 value={smsConfig.twilio_auth_token || ''}
                 onChange={(e) =>
@@ -278,10 +286,11 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
             </div>
 
             <div>
-              <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
+              <label htmlFor="svc-twilio-from" className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
                 Twilio From Number
               </label>
               <input
+                id="svc-twilio-from"
                 type="text"
                 value={smsConfig.twilio_from_number || ''}
                 onChange={(e) =>
@@ -300,10 +309,11 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
         {smsConfig.provider === 'webhook' && (
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs pt-1">
             <div>
-              <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
+              <label htmlFor="svc-sms-webhook-url" className="text-[11px] font-medium text-slate-600 dark:text-slate-400 block mb-1">
                 SMS Webhook Endpoint URL
               </label>
               <input
+                id="svc-sms-webhook-url"
                 type="text"
                 value={smsConfig.webhook_url || ''}
                 onChange={(e) =>
@@ -319,7 +329,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
 
             <div>
               <div className="flex items-center justify-between mb-1">
-                <label className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                <label htmlFor="svc-sms-hmac-secret" className="text-[11px] font-medium text-slate-600 dark:text-slate-400">
                   HMAC Signing Secret (X-AniTrack-Signature)
                 </label>
                 <button
@@ -331,6 +341,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
                 </button>
               </div>
               <input
+                id="svc-sms-hmac-secret"
                 type={showWebhookSecret ? 'text' : 'password'}
                 value={smsConfig.webhook_secret || ''}
                 onChange={(e) =>
@@ -350,6 +361,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
         <div className="pt-2 border-t border-slate-100 dark:border-white/5 flex flex-col md:flex-row md:items-center gap-3">
           <input
             type="text"
+            aria-label="Destination phone number for test SMS"
             value={testPhone}
             onChange={(e) => setTestPhone(e.target.value)}
             placeholder="Optional destination phone for test SMS (+15551234567)"
@@ -487,6 +499,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
             <IconSearchMinimal className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-2.5" />
             <input
               type="text"
+              aria-label="Search verification logs by operation, provider, target, or error"
               value={searchFilter}
               onChange={(e) => {
                 setSearchFilter(e.target.value);
@@ -498,6 +511,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
           </div>
 
           <select
+            aria-label="Filter verification logs by service"
             value={serviceFilter}
             onChange={(e) => {
               setServiceFilter(e.target.value);
@@ -517,6 +531,7 @@ export const ServiceVerificationConsole: React.FC<ServiceVerificationConsoleProp
           </select>
 
           <select
+            aria-label="Filter verification logs by status"
             value={statusFilter}
             onChange={(e) => {
               setStatusFilter(e.target.value);

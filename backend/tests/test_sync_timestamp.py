@@ -129,3 +129,65 @@ async def test_sync_timestamp_tracks_catalog_community_and_user_changes():
 
         # Cleanup created anime
         await client.delete(f"/api/v1/admin/anime/{anime_id}", headers=admin_headers)
+
+
+@pytest.mark.asyncio
+async def test_sync_version_tracks_anime_image_and_audio_track_mutations():
+    from app.models.anime import AnimeImage
+    from app.models.audio_track import AnimeAudioTrack
+    from app.services.sync_version_service import SyncVersionService
+
+    uid = uuid.uuid4().hex[:8]
+    async with async_session_factory() as db:
+        anime = Anime(title_romaji=f"TrackSync {uid}", format="TV", status="FINISHED", is_custom=True)
+        db.add(anime)
+        await db.commit()
+        await db.refresh(anime)
+        anime_id = anime.id
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        ts0 = (await client.get("/api/v1/sync/timestamp")).json()["domains"]["catalog"]
+
+        async with async_session_factory() as db:
+            img = AnimeImage(
+                anime_id=anime_id,
+                image_url="https://cdn.example.com/still1.jpg",
+                image_type="screenshot",
+                source="admin",
+            )
+            db.add(img)
+            await db.commit()
+        await SyncVersionService._flush_pending_async() if hasattr(SyncVersionService, "_flush_pending_async") else None
+
+        ts1 = (await client.get("/api/v1/sync/timestamp")).json()["domains"]["catalog"]
+        assert ts1 > ts0
+
+        async with async_session_factory() as db:
+            track = AnimeAudioTrack(
+                anime_id=anime_id,
+                language="Hindi",
+                dub_status="COMPLETE",
+                platform="Crunchyroll",
+            )
+            db.add(track)
+            await db.commit()
+
+        ts2 = (await client.get("/api/v1/sync/timestamp")).json()["domains"]["catalog"]
+        assert ts2 > ts1
+
+        # Passive image URL cache rewrites marking _skip_sync_domains={"catalog"} must not bump catalog ts
+        async with async_session_factory() as db:
+            row = await db.get(Anime, anime_id)
+            assert row is not None
+            row.cover_image_large = "/media/cached/covers/test.jpg"
+            db.info["_skip_sync_domains"] = {"catalog"}
+            await db.commit()
+
+        ts3 = (await client.get("/api/v1/sync/timestamp")).json()["domains"]["catalog"]
+        assert ts3 == ts2
+
+        async with async_session_factory() as db:
+            row = await db.get(Anime, anime_id)
+            if row:
+                await db.delete(row)
+                await db.commit()

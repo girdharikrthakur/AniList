@@ -1,36 +1,34 @@
-import React, { useEffect, useMemo, useRef, useState, useCallback } from 'react';
+import React, { useEffect, useId, useMemo, useRef, useState, useCallback } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  Newspaper,
-  Plus,
-  Trash2,
-  Pin,
-  Edit3,
-  Image as ImageIcon,
-  Save,
-  Eye,
-  Undo2,
-  Redo2,
-  Monitor,
-  Tablet,
-  Smartphone,
-  Upload,
-  Layers,
-  Sliders,
-  FolderOpen,
-  CheckCircle2,
-  AlertCircle,
-  FileText,
-  X,
-  Palette,
-  Layout,
-  ExternalLink,
-} from 'lucide-react';
 import { adminApi } from '../lib/api';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import { extractErrorMessage } from '../lib/errorUtils';
 import { hasPermission, isAdminOrSuper } from '../lib/rbac';
 import { BulkActionBar } from '../components/BulkActionBar';
-import { IconBell, IconPlay, IconPosts } from '../components/MinimalistIcons';
+import {
+  IconBell,
+  IconCheckCircle,
+  IconEditMinimal,
+  IconEye,
+  IconFileText,
+  IconFolderOpen,
+  IconLayout,
+  IconMonitor,
+  IconNewspaper,
+  IconPin,
+  IconPlus,
+  IconPosts,
+  IconRedo,
+  IconSave,
+  IconShield,
+  IconSliders,
+  IconSmartphone,
+  IconTablet,
+  IconTrash,
+  IconUndo,
+  IconX,
+} from '../components/MinimalistIcons';
+import { CommunityModerationConsole } from '../components/community/CommunityModerationConsole';
 import { CustomSelect } from '../components/CustomDropdown';
 import { Tooltip } from '../components/CustomTooltip';
 import { EmptyState } from '../components/EmptyState';
@@ -53,6 +51,7 @@ import { MediaLibraryPicker } from '../components/blockEditor/MediaLibraryPicker
 import { VisualEditingCanvas } from '../components/blockEditor/VisualEditingCanvas';
 import { BlockInspectorPanel } from '../components/blockEditor/BlockInspectorPanel';
 import { ArticleViewer } from '../components/blockEditor/ArticleViewer';
+import { useConfirm } from '../components/ConfirmModal';
 
 interface PostsStudioPageProps {
   currentUser?: UserProfile | null;
@@ -70,6 +69,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
   onNavigate,
 }) => {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const canModerate = currentUser
     ? hasPermission(currentUser, 'posts:moderate') || isAdminOrSuper(currentUser)
     : currentUserRole === 'admin' ||
@@ -87,6 +87,10 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
     'all' | 'published' | 'pending_review' | 'draft' | 'rejected'
   >('all');
   const [selectedPostIds, setSelectedPostIds] = useState<Set<number>>(new Set());
+  const [reviewRequiredDraft, setReviewRequiredDraft] = useState(false);
+  const [blockedTermsDraft, setBlockedTermsDraft] = useState<string[]>([]);
+  const [newBlockedTerm, setNewBlockedTerm] = useState('');
+  const [policyDirty, setPolicyDirty] = useState(false);
 
   // Post Metadata State
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -111,10 +115,23 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
   const [isPreviewMode, setIsPreviewMode] = useState(false);
   const [showSidebars, setShowSidebars] = useState(true);
   const [mediaModalCallback, setMediaModalCallback] = useState<((url: string) => void) | null>(null);
+  const mediaDialogRef = useRef<HTMLDivElement>(null);
+  const mediaTitleId = useId();
+  useDialogAccessibility({
+    isOpen: Boolean(mediaModalCallback),
+    onClose: () => setMediaModalCallback(null),
+    containerRef: mediaDialogRef,
+  });
   const [autoSaveState, setAutoSaveState] = useState<'saved' | 'saving' | 'idle'>('saved');
-  const [activeStudioView, setActiveStudioView] = useState<'composer' | 'feed'>(
+  const [activeStudioView, setActiveStudioView] = useState<'composer' | 'feed' | 'ops'>(
     canPublish ? 'composer' : 'feed'
   );
+  const canWriteFlags = currentUser
+    ? hasPermission(currentUser, 'settings:write') || currentUser.role === 'super_admin'
+    : currentUserRole === 'super_admin';
+  const canDeleteTierLists = currentUser
+    ? isAdminOrSuper(currentUser)
+    : currentUserRole === 'admin' || currentUserRole === 'super_admin';
 
   // History Undo / Redo Stacks
   const [history, setHistory] = useState<BlockDocument[]>([]);
@@ -242,11 +259,62 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
     queryFn: () =>
       adminApi.listCommunityPosts({
         post_type: filterType,
-        status: statusFilter === 'all' ? undefined : statusFilter,
+        status: statusFilter,
         sort: 'latest',
         per_page: 30,
       }),
   });
+
+  const policyQuery = useQuery({
+    queryKey: ['admin-community-moderation-policy'],
+    queryFn: adminApi.getModerationPolicy,
+    enabled: canModerate,
+  });
+
+  useEffect(() => {
+    if (policyQuery.data && !policyDirty) {
+      setReviewRequiredDraft(policyQuery.data.social_post_review_required);
+      setBlockedTermsDraft(policyQuery.data.blocked_post_terms);
+    }
+  }, [policyQuery.data, policyDirty]);
+
+  const savePolicyMut = useMutation({
+    mutationFn: (payload: { social_post_review_required: boolean; blocked_post_terms: string[] }) =>
+      adminApi.updateModerationPolicy(payload),
+    onSuccess: (res) => {
+      setReviewRequiredDraft(res.social_post_review_required);
+      setBlockedTermsDraft(res.blocked_post_terms);
+      setPolicyDirty(false);
+      qc.invalidateQueries({ queryKey: ['admin-community-moderation-policy'] });
+      qc.invalidateQueries({ queryKey: ['admin-settings'] });
+      onToast(
+        `Saved moderation rules (${res.social_post_review_required ? 'Review ON' : 'Auto-Publish'}, ${res.blocked_post_terms.length} blocked term(s)).`,
+        'success'
+      );
+    },
+    onError: (err: unknown) => {
+      onToast(extractErrorMessage(err, 'Failed to save moderation policy'), 'err');
+    },
+  });
+
+  const handleAddBlockedTerm = () => {
+    const rawParts = newBlockedTerm
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (rawParts.length === 0) return;
+    const seen = new Set(blockedTermsDraft.map((t) => t.toLowerCase()));
+    const next = [...blockedTermsDraft];
+    for (const part of rawParts) {
+      if (!seen.has(part.toLowerCase())) {
+        seen.add(part.toLowerCase());
+        next.push(part);
+      }
+    }
+    setBlockedTermsDraft(next);
+    setNewBlockedTerm('');
+    setPolicyDirty(true);
+  };
 
   // Calculate Word Stats
   const wordStats = useMemo(() => {
@@ -417,7 +485,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2 border-b border-slate-200/80 dark:border-white/10">
         <div className="flex items-center gap-2.5">
           <div className="p-2 rounded-xl bg-orange-500/10 text-orange-600 dark:text-orange-400">
-            <Newspaper className="w-5 h-5" />
+            <IconNewspaper className="w-5 h-5" />
           </div>
           <div>
             <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-white">
@@ -440,7 +508,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
               }`}
             >
-              <Edit3 className="w-3.5 h-3.5" />
+              <IconEditMinimal className="w-3.5 h-3.5" />
               <span>Studio Composer</span>
             </button>
           )}
@@ -453,7 +521,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                 : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
             }`}
           >
-            <Newspaper className="w-3.5 h-3.5" />
+            <IconNewspaper className="w-3.5 h-3.5" />
             <span>Feed &amp; Moderation</span>
             {postsQuery.data?.total ? (
               <span className="ml-1 px-1.5 py-0.2 rounded-full text-[10px] bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300 font-bold">
@@ -461,6 +529,20 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
               </span>
             ) : null}
           </button>
+          {canModerate && (
+            <button
+              type="button"
+              onClick={() => setActiveStudioView('ops')}
+              className={`inline-flex items-center gap-2 px-3.5 py-1.5 rounded-lg transition ${
+                activeStudioView === 'ops'
+                  ? 'bg-white dark:bg-slate-800 text-orange-600 dark:text-orange-400 shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+              }`}
+            >
+              <IconShield className="w-3.5 h-3.5" />
+              <span>Community Ops</span>
+            </button>
+          )}
         </div>
       </div>
 
@@ -485,7 +567,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                     {wordStats.words} words · ~{wordStats.minutes} min
                   </span>
                   <span className="text-[11px] font-mono text-slate-400 flex items-center gap-1">
-                    <CheckCircle2 className="w-3 h-3 text-emerald-500" />
+                    <IconCheckCircle className="w-3 h-3 text-emerald-500" />
                     {autoSaveState === 'saving' ? 'Saving...' : 'Draft Autosaved'}
                   </span>
                 </div>
@@ -505,9 +587,10 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                     type="button"
                     disabled={historyIndex <= 0}
                     onClick={handleUndo}
+                    aria-label="Undo change"
                     className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-30 transition"
                   >
-                    <Undo2 className="w-4 h-4" />
+                    <IconUndo className="w-4 h-4" />
                   </button>
                 </Tooltip>
                 <Tooltip content="Redo (Ctrl+Y)" side="bottom">
@@ -515,9 +598,10 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                     type="button"
                     disabled={historyIndex >= history.length - 1}
                     onClick={handleRedo}
+                    aria-label="Redo change"
                     className="p-1.5 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-30 transition"
                   >
-                    <Redo2 className="w-4 h-4" />
+                    <IconRedo className="w-4 h-4" />
                   </button>
                 </Tooltip>
               </div>
@@ -528,39 +612,42 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                   <button
                     type="button"
                     onClick={() => setViewportMode('desktop')}
+                    aria-label="Switch preview to desktop width"
                     className={`p-1.5 rounded-lg transition ${
                       viewportMode === 'desktop'
                         ? 'bg-orange-500 text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Monitor className="w-4 h-4" />
+                    <IconMonitor className="w-4 h-4" />
                   </button>
                 </Tooltip>
                 <Tooltip content="Tablet Preview (768px)" side="bottom">
                   <button
                     type="button"
                     onClick={() => setViewportMode('tablet')}
+                    aria-label="Switch preview to tablet width"
                     className={`p-1.5 rounded-lg transition ${
                       viewportMode === 'tablet'
                         ? 'bg-orange-500 text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Tablet className="w-4 h-4" />
+                    <IconTablet className="w-4 h-4" />
                   </button>
                 </Tooltip>
                 <Tooltip content="Mobile Preview (390px)" side="bottom">
                   <button
                     type="button"
                     onClick={() => setViewportMode('mobile')}
+                    aria-label="Switch preview to mobile width"
                     className={`p-1.5 rounded-lg transition ${
                       viewportMode === 'mobile'
                         ? 'bg-orange-500 text-white shadow-sm'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                     }`}
                   >
-                    <Smartphone className="w-4 h-4" />
+                    <IconSmartphone className="w-4 h-4" />
                   </button>
                 </Tooltip>
               </div>
@@ -577,7 +664,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                       : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-orange-500'
                   }`}
                 >
-                  <Layout className="w-3.5 h-3.5" />
+                  <IconLayout className="w-3.5 h-3.5" />
                   <span>{showSidebars ? 'Focus Mode' : 'Show Panels'}</span>
                 </button>
               )}
@@ -592,7 +679,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                     : 'bg-white dark:bg-slate-800 text-slate-700 dark:text-slate-300 border-slate-200 dark:border-white/10 hover:border-orange-500'
                 }`}
               >
-                <Eye className="w-3.5 h-3.5" />
+                <IconEye className="w-3.5 h-3.5" />
                 <span>{isPreviewMode ? 'Exit Preview' : 'Live Reader Preview'}</span>
               </button>
 
@@ -655,7 +742,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                 onClick={() => saveMut.mutate()}
                 className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white px-4 py-1.5 text-xs font-semibold shadow-md transition disabled:opacity-50"
               >
-                <Save className="h-3.5 w-3.5" />
+                <IconSave className="h-3.5 w-3.5" />
                 {saveMut.isPending
                   ? 'Saving...'
                   : editingId
@@ -737,7 +824,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                   onChange={(e) => setIsPinned(e.target.checked)}
                   className="accent-orange-600 rounded cursor-pointer"
                 />
-                <Pin className="w-3 h-3 text-amber-500" />
+                <IconPin className="w-3 h-3 text-amber-500" />
                 Pin to Top
               </label>
             </div>
@@ -746,6 +833,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
               <input
                 type="text"
+                aria-label="Article title or editorial headline"
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
                 placeholder="Article Title or Editorial Headline..."
@@ -753,6 +841,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
               />
               <input
                 type="text"
+                aria-label="Source or publication name"
                 value={sourceName}
                 onChange={(e) => setSourceName(e.target.value)}
                 placeholder="Source / Publication..."
@@ -761,6 +850,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
               <div className="md:col-span-4 flex items-center gap-2">
                 <input
                   type="text"
+                  aria-label="Cover image URL"
                   value={coverUrl}
                   onChange={(e) => setCoverUrl(e.target.value)}
                   placeholder="Cover Image URL or browse storage..."
@@ -771,7 +861,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                   onClick={() => setMediaModalCallback(() => (url: string) => setCoverUrl(url))}
                   className="px-3 py-2 rounded-xl bg-orange-500/10 text-orange-600 dark:text-orange-400 text-xs font-semibold hover:bg-orange-500/20 transition flex items-center gap-1.5 shrink-0"
                 >
-                  <FolderOpen className="w-3.5 h-3.5" />
+                  <IconFolderOpen className="w-3.5 h-3.5" />
                   <span>Media</span>
                 </button>
               </div>
@@ -983,28 +1073,31 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
       {/* ======================================================== */}
       {mediaModalCallback && (
         <div
+          ref={mediaDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={mediaTitleId}
+          tabIndex={-1}
           className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in"
-          onClick={() => setMediaModalCallback(null)}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setMediaModalCallback(null);
+          }}
         >
-          <div
-            role="dialog"
-            aria-modal="true"
-            className="glass-surface-overlay w-full max-w-4xl h-[650px] rounded-3xl border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="glass-surface-overlay w-full max-w-4xl h-[650px] rounded-3xl border border-slate-200 dark:border-white/10 overflow-hidden flex flex-col">
             <div className="flex items-center justify-between p-4 border-b border-slate-200 dark:border-white/10">
               <div className="flex items-center gap-2">
-                <FolderOpen className="w-5 h-5 text-orange-500" />
-                <h3 className="font-bold text-base text-slate-900 dark:text-white">
+                <IconFolderOpen className="w-5 h-5 text-orange-500" />
+                <h3 id={mediaTitleId} className="font-bold text-base text-slate-900 dark:text-white">
                   Cloud Media Library
                 </h3>
               </div>
               <button
                 type="button"
+                aria-label="Close media library dialog"
                 onClick={() => setMediaModalCallback(null)}
                 className="p-1 rounded-lg hover:bg-slate-100 dark:hover:bg-white/10 text-slate-500"
               >
-                <X className="w-5 h-5" />
+                <IconX className="w-5 h-5" />
               </button>
             </div>
             <div className="flex-1 overflow-y-auto">
@@ -1024,10 +1117,141 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
       {/* 4. COMMUNITY & EDITORIAL FEED MODERATION TABLE           */}
       {/* ======================================================== */}
       {activeStudioView === 'feed' && (
+      <div className="space-y-4">
+      {canModerate && (
+        <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-sm">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="p-2 rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400 shrink-0">
+                <IconSliders className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                  Post Review &amp; Blocked Text Rules
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                  Toggle pre-publish approval for user social posts and block posts or comments containing restricted words.
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={reviewRequiredDraft}
+                onClick={() => {
+                  const next = !reviewRequiredDraft;
+                  setReviewRequiredDraft(next);
+                  setPolicyDirty(true);
+                }}
+                className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold border transition cursor-pointer ${
+                  reviewRequiredDraft
+                    ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 border-amber-500/35'
+                    : 'bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border-emerald-500/30'
+                }`}
+              >
+                <span
+                  className={`h-2 w-2 rounded-full ${
+                    reviewRequiredDraft ? 'bg-amber-500' : 'bg-emerald-500'
+                  }`}
+                />
+                <span>
+                  {reviewRequiredDraft ? 'Review Required: ON' : 'Review Required: OFF'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                disabled={savePolicyMut.isPending}
+                onClick={() =>
+                  savePolicyMut.mutate({
+                    social_post_review_required: reviewRequiredDraft,
+                    blocked_post_terms: blockedTermsDraft,
+                  })
+                }
+                className="inline-flex items-center gap-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 disabled:opacity-50 text-white px-3 py-1.5 text-xs font-semibold shadow-xs transition cursor-pointer"
+              >
+                <IconSave className="h-3.5 w-3.5" />
+                <span>{savePolicyMut.isPending ? 'Saving...' : policyDirty ? 'Save Policy*' : 'Save Policy'}</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="pt-2 border-t border-slate-100 dark:border-white/5 space-y-2.5">
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                aria-label="Blocked words or phrases"
+                value={newBlockedTerm}
+                onChange={(e) => setNewBlockedTerm(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    handleAddBlockedTerm();
+                  }
+                }}
+                placeholder="Add blocked words or phrases (comma-separated)..."
+                className="flex-1 rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-slate-900 px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-orange-500/40"
+              />
+              <button
+                type="button"
+                onClick={handleAddBlockedTerm}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/15 bg-slate-100 dark:bg-white/5 hover:bg-slate-200 dark:hover:bg-white/10 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 transition cursor-pointer"
+              >
+                <IconPlus className="h-3.5 w-3.5" />
+                <span>Add Term</span>
+              </button>
+              {blockedTermsDraft.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBlockedTermsDraft([]);
+                    setPolicyDirty(true);
+                  }}
+                  className="inline-flex items-center justify-center gap-1 rounded-xl border border-rose-500/25 bg-rose-500/10 hover:bg-rose-500/20 px-3 py-2 text-xs font-semibold text-rose-600 dark:text-rose-400 transition cursor-pointer"
+                >
+                  <IconTrash className="h-3.5 w-3.5" />
+                  <span>Clear All</span>
+                </button>
+              )}
+            </div>
+
+            {blockedTermsDraft.length === 0 ? (
+              <p className="text-[11px] text-slate-400">
+                No blocked words configured. Any terms added here are rejected automatically on posts and comments.
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {blockedTermsDraft.map((term) => (
+                  <span
+                    key={term}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-rose-500/10 border border-rose-500/25 px-2.5 py-1 text-[11px] font-medium text-rose-700 dark:text-rose-300"
+                  >
+                    <span>{term}</span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setBlockedTermsDraft((prev) => prev.filter((t) => t !== term));
+                        setPolicyDirty(true);
+                      }}
+                      className="hover:text-rose-500 transition cursor-pointer"
+                      aria-label={`Remove ${term}`}
+                    >
+                      <IconX className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
       <div className="rounded-2xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] p-5 space-y-4 shadow-sm">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-2">
-            <Newspaper className="h-5 w-5 text-orange-500" />
+            <IconNewspaper className="h-5 w-5 text-orange-500" />
             <h3 className="text-base font-bold text-slate-900 dark:text-white">
               Published &amp; Pending Post Feed
             </h3>
@@ -1042,7 +1266,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                 }}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-semibold text-xs shadow-xs transition"
               >
-                <Plus className="w-3.5 h-3.5" />
+                <IconPlus className="w-3.5 h-3.5" />
                 <span>Create New Post</span>
               </button>
             )}
@@ -1117,7 +1341,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                 onClick={resetEditor}
                 className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-rose-500"
               >
-                <FileText className="h-3.5 w-3.5" /> Clear local draft
+                <IconFileText className="h-3.5 w-3.5" /> Clear local draft
               </button>
             )}
           </div>
@@ -1154,6 +1378,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                 <div className="flex items-start gap-2.5 min-w-0">
                   <input
                     type="checkbox"
+                    aria-label={`Select post ${p.title || `#${p.id}`}`}
                     checked={selectedPostIds.has(p.id)}
                     onChange={() =>
                       setSelectedPostIds((prev) => {
@@ -1167,7 +1392,7 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                   />
                   <div className="min-w-0">
                     <div className="font-semibold truncate flex items-center gap-1.5 text-slate-900 dark:text-slate-100">
-                      {p.is_pinned && <Pin className="h-3 w-3 text-amber-500 shrink-0" />}
+                      {p.is_pinned && <IconPin className="h-3 w-3 text-amber-500 shrink-0" />}
                       <span className="truncate">{p.title || '(Untitled Social Post)'}</span>
                       <span
                         className={`shrink-0 rounded px-1.5 py-0.2 text-[9px] font-mono font-bold uppercase border ${
@@ -1222,18 +1447,30 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
                     </>
                   )}
                   <button
+                    type="button"
                     onClick={() => loadIntoEditor(p)}
                     className="p-1.5 rounded-lg hover:bg-orange-500/10 text-orange-500 transition"
                     title="Load into Visual Editor"
+                    aria-label={`Load post ${p.title || `#${p.id}`} into editor`}
                   >
-                    <Edit3 className="h-4 w-4" />
+                    <IconEditMinimal className="h-4 w-4" />
                   </button>
                   <button
-                    onClick={() => deleteMut.mutate(p.id)}
+                    type="button"
+                    onClick={async () => {
+                      const ok = await confirm({
+                        title: 'Delete Post?',
+                        message: `Permanently delete post "${p.title || `#${p.id}`}"? This cannot be undone.`,
+                        confirmLabel: 'Delete Post',
+                        variant: 'danger',
+                      });
+                      if (ok) deleteMut.mutate(p.id);
+                    }}
                     className="p-1.5 rounded-lg hover:bg-rose-500/10 text-rose-500 transition"
                     title="Delete Post"
+                    aria-label="Delete Post"
                   >
-                    <Trash2 className="h-4 w-4" />
+                    <IconTrash className="h-4 w-4" />
                   </button>
                 </div>
               </div>
@@ -1241,6 +1478,14 @@ export const PostsStudioPage: React.FC<PostsStudioPageProps> = ({
           </div>
         )}
       </div>
+      </div>
+      )}
+      {activeStudioView === 'ops' && canModerate && (
+        <CommunityModerationConsole
+          canWriteFlags={canWriteFlags}
+          canDeleteTierLists={canDeleteTierLists}
+          onToast={onToast}
+        />
       )}
     </div>
   );

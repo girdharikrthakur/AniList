@@ -15,13 +15,25 @@ from app.auth.password import hash_password
 from app.auth.permissions import VALID_PERMISSION_SET, normalize_permissions
 from app.core.cache import cache_service
 from app.core.network import is_safe_external_url
+from app.core.time_utils import ensure_utc, format_utc_iso, utc_now
+from app.db.query_utils import escape_like
+from app.services.sync.http_pool import build_ssl_context
 from app.models.admin import (
     AdminAuditLog,
     EditorialCuration,
     SearchTelemetry,
     SystemSetting,
 )
-from app.models.anime import Anime, AnimeGenre, AnimeImage, AnimeStudio, AnimeTag, Studio
+from app.models.anime import (
+    AiringScheduleEntry,
+    Anime,
+    AnimeGenre,
+    AnimeImage,
+    AnimeStudio,
+    AnimeTag,
+    Studio,
+)
+from app.models.audio_track import AnimeAudioTrack
 from app.models.character import Character
 from app.models.community import FeedPost
 from app.models.episode import Episode
@@ -249,6 +261,52 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
         "description": "JSON payload defining the launch ad or sponsor card content.",
         "category": "core",
     },
+    "feature_detail_sidebar_ad_enabled": {
+        "value": True,
+        "description": "Display sponsor/ad card inside the Anime Detail right sidebar (bottom on mobile).",
+        "category": "core",
+    },
+    "detail_sidebar_ad_payload": {
+        "value": {
+            "title": "AniTrack Supporter Pro",
+            "subtitle": "Unlock custom workspace themes, priority sync alerts, and ad-free community perks.",
+            "image_url": "https://images.unsplash.com/photo-1578632767115-351597cf2477?w=800&auto=format&fit=crop&q=80",
+            "action_label": "Explore Perks",
+            "action_url": "https://github.com",
+            "badge_label": "Sponsored",
+        },
+        "description": "Primary JSON payload (#1) defining the Anime Detail sidebar sponsor/ad card.",
+        "category": "core",
+    },
+    "detail_sidebar_ad_secondary_payload": {
+        "value": {
+            "title": "AniTrack Desktop Companion",
+            "subtitle": "Auto-scrobble local anime playback from mpv & VLC directly to your AniList & AniTrack watchlist.",
+            "image_url": "https://images.unsplash.com/photo-1542751371-adc38448a05e?w=800&auto=format&fit=crop&q=80",
+            "action_label": "Get Companion",
+            "action_url": "https://github.com",
+            "badge_label": "Featured",
+        },
+        "description": "Secondary JSON payload (#2) defining an alternate Anime Detail sidebar sponsor/ad card.",
+        "category": "core",
+    },
+    "detail_sidebar_ad_default_slot": {
+        "value": "primary",
+        "description": "Default ad creative displayed on the Anime Detail page ('primary', 'secondary', or 'builtin').",
+        "category": "core",
+    },
+    "community_social_links": {
+        "value": [
+            {"id": "slot_1", "name": "Discord", "icon": "discord", "url": "https://discord.com", "enabled": True},
+            {"id": "slot_2", "name": "X / Twitter", "icon": "x", "url": "https://x.com", "enabled": True},
+            {"id": "slot_3", "name": "YouTube", "icon": "youtube", "url": "https://youtube.com", "enabled": True},
+            {"id": "slot_4", "name": "Instagram", "icon": "instagram", "url": "https://instagram.com", "enabled": True},
+            {"id": "slot_5", "name": "Reddit", "icon": "reddit", "url": "https://reddit.com", "enabled": True},
+            {"id": "slot_6", "name": "Telegram", "icon": "telegram", "url": "https://t.me", "enabled": True},
+        ],
+        "description": "6 configurable social link slots (3x2 grid) displayed in the Anime Detail sidebar and footer.",
+        "category": "core",
+    },
 
     "mvp_mode": {
         "value": False,
@@ -296,6 +354,144 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
         "description": "Enable Synced Live Watch Party companion rooms.",
         "category": "pages",
     },
+    "page_goblin_list_enabled": {
+        "value": True,
+        "description": "Show the Goblin List weekly curated recommendations tab in main navigation.",
+        "category": "pages",
+    },
+    "page_goblin_conspiracy_enabled": {
+        "value": True,
+        "description": "Show the Goblin Conspiracy puzzle game and gag dossiers tab in main navigation.",
+        "category": "pages",
+    },
+    # Goblin Module Granular Sub-Sections
+    "goblin_list_hero_enabled": {
+        "value": True,
+        "description": "Display the weekly Chief's Spotlight hero card in Goblin List.",
+        "category": "goblin_sections",
+    },
+    "goblin_list_weekly_picks_enabled": {
+        "value": True,
+        "description": "Display weekly pick, binge trap, and zero-filler recommendation cards in Goblin List.",
+        "category": "goblin_sections",
+    },
+    "goblin_list_hidden_gems_enabled": {
+        "value": True,
+        "description": "Display hidden gem and midnight chaos picks in Goblin List.",
+        "category": "goblin_sections",
+    },
+    "goblin_list_archives_enabled": {
+        "value": True,
+        "description": "Allow browsing past weekly drop editions inside Goblin List.",
+        "category": "goblin_sections",
+    },
+    "goblin_conspiracy_game_enabled": {
+        "value": True,
+        "description": "Enable the interactive Red-Yarn Deduction corkboard puzzle game.",
+        "category": "goblin_sections",
+    },
+    "goblin_conspiracy_daily_challenge_enabled": {
+        "value": True,
+        "description": "Enable the timed Daily Conspiracy Case spotlight and streak tracker.",
+        "category": "goblin_sections",
+    },
+    "goblin_conspiracy_stories_enabled": {
+        "value": True,
+        "description": "Display admin-authored intercepted Goblin gag memos and dossiers.",
+        "category": "goblin_sections",
+    },
+    "goblin_conspiracy_reactions_enabled": {
+        "value": True,
+        "description": "Allow Credible and Tin-Foil reaction voting on Goblin Conspiracy memos.",
+        "category": "goblin_sections",
+    },
+
+    # Community Granular Feature Flags & Moderation Controls
+    "community_hub_subnav_enabled": {
+        "value": True,
+        "description": "Show unified Community launcher pills for Tournaments, Tier Lists, and Watch Party inside Community Hub.",
+        "category": "pages",
+    },
+    "community_polls_enabled": {
+        "value": True,
+        "description": "Allow creating and voting on interactive polls inside Community posts.",
+        "category": "community",
+    },
+    "community_comment_likes_enabled": {
+        "value": True,
+        "description": "Allow liking and upvoting comments on Community posts.",
+        "category": "community",
+    },
+    "community_comment_editing_enabled": {
+        "value": True,
+        "description": "Allow authors to edit their own comments after posting.",
+        "category": "community",
+    },
+    "community_comment_edit_window_minutes": {
+        "value": 15,
+        "description": "Time window in minutes during which authors may edit their own comment (0 = unlimited).",
+        "category": "community",
+    },
+    "community_comment_pinning_enabled": {
+        "value": True,
+        "description": "Allow post authors and moderators to pin standout discussion comments.",
+        "category": "community",
+    },
+    "community_user_blocking_enabled": {
+        "value": True,
+        "description": "Allow users to mute/block other accounts across Feed, Social, Tier Lists, and Watch Party.",
+        "category": "community",
+    },
+    "community_reporting_enabled": {
+        "value": True,
+        "description": "Expose in-app reporting shortcuts on Community posts, comments, tier lists, and watch rooms.",
+        "category": "community",
+    },
+    "community_tier_list_social_enabled": {
+        "value": True,
+        "description": "Enable likes, bookmarks, comments, and Clone/Remix templates on public Tier Lists.",
+        "category": "community",
+    },
+    "community_tier_list_creation_enabled": {
+        "value": True,
+        "description": "Allow users to publish new Tier Lists in Community (read-only when disabled).",
+        "category": "community",
+    },
+    "community_watch_party_ws_enabled": {
+        "value": True,
+        "description": "Use real-time WebSocket synchronization for Watch Party playback and chat (falls back to REST polling when disabled).",
+        "category": "community",
+    },
+    "community_watch_party_embeds_enabled": {
+        "value": True,
+        "description": "Allow optional YouTube companion/trailer playback embeds inside Watch Party rooms.",
+        "category": "community",
+    },
+    "community_gif_chat_enabled": {
+        "value": True,
+        "description": "Allow attaching animated GIFs and rich Anime cards in Watch Party live chat and post comment replies.",
+        "category": "community",
+    },
+    "community_video_posts_enabled": {
+        "value": True,
+        "description": "Allow uploading and embedding MP4/WebM videos inside Community social posts and carousels.",
+        "category": "community",
+    },
+    "community_link_previews_enabled": {
+        "value": True,
+        "description": "Fetch and render Open Graph site preview cards for links shared in Community posts.",
+        "category": "community",
+    },
+    "community_public_profiles_enabled": {
+        "value": True,
+        "description": "Enable X-style visitable creator public profiles, profile tabs, and follower graphs.",
+        "category": "community",
+    },
+    "community_profile_banners_enabled": {
+        "value": True,
+        "description": "Allow members to upload and customize 3:1 cover banners on their public profile.",
+        "category": "community",
+    },
 
     # Discover Screen Sections
     "section_hero_slideshow_enabled": {
@@ -311,6 +507,11 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
     "section_recommendations_rail_enabled": {
         "value": True,
         "description": "Display adaptive personalized recommendations rail on Discover.",
+        "category": "discover_sections",
+    },
+    "section_new_episodes_rail_enabled": {
+        "value": True,
+        "description": "Display recently dropped new episodes rail on Discover and enable the /new-episodes page shortcut.",
         "category": "discover_sections",
     },
     "section_schedule_bar_enabled": {
@@ -372,6 +573,78 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
     "feature_calendar_sync_enabled": {
         "value": True,
         "description": "Enable 1-click Google Calendar & iCal sync buttons.",
+        "category": "detail_features",
+    },
+
+    # Anime Detail Page Sections (Client App Visibility Toggles)
+    "detail_section_trailer_enabled": {
+        "value": True,
+        "description": "Show Watch Trailer button & video preview card on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_ratings_enabled": {
+        "value": True,
+        "description": "Show Community Score, External Rating, Taste Match, and 10-point rating bar.",
+        "category": "detail_features",
+    },
+    "detail_section_audio_tracks_enabled": {
+        "value": True,
+        "description": "Show Spoken Audio / Dub Languages strip on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_specs_enabled": {
+        "value": True,
+        "description": "Show Key Specs grid, metadata chips, and Genres strip on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_alt_titles_enabled": {
+        "value": True,
+        "description": "Show Alternative Titles & Synonyms section on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_synopsis_enabled": {
+        "value": True,
+        "description": "Show Synopsis / Storyline section on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_tags_enabled": {
+        "value": True,
+        "description": "Show Popular Tags cloud on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_gallery_enabled": {
+        "value": True,
+        "description": "Show Screenshots & Stills gallery strip on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_streaming_enabled": {
+        "value": True,
+        "description": "Show Where to Watch streaming platforms section on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_characters_enabled": {
+        "value": True,
+        "description": "Show Characters & Voice Cast section on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_episode_guide_enabled": {
+        "value": True,
+        "description": "Show Smart Episode Guide (episodes, canon/filler, stills) on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_staff_enabled": {
+        "value": True,
+        "description": "Show Production Staff & Studios section on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_recommendations_enabled": {
+        "value": True,
+        "description": "Show Recommended For You grid on Anime Detail.",
+        "category": "detail_features",
+    },
+    "detail_section_social_links_enabled": {
+        "value": True,
+        "description": "Show Our Social Links community grid on Anime Detail.",
         "category": "detail_features",
     },
 
@@ -518,7 +791,7 @@ DEFAULT_SYSTEM_SETTINGS: Dict[str, Dict[str, Any]] = {
         "category": "auth",
     },
     "admin_max_concurrent_sessions": {
-        "value": 1,
+        "value": 5,
         "description": "Maximum concurrent active sessions allowed per admin/staff account (1 = strict single login lock, up to 5). Older sessions are revoked on new login.",
         "category": "auth",
     },
@@ -564,6 +837,7 @@ _PRIVATE_PUBLIC_FLAG_KEYS: Set[str] = {
     "auth_oauth_config",
     "redis_config",
     "content_studio_settings",
+    "gif_provider_config",
     "discord_webhook_url",
     "telegram_bot_token",
     "telegram_channel_id",
@@ -649,6 +923,7 @@ class AdminService:
                 selectinload(Anime.episodes_list),
                 selectinload(Anime.images),
             )
+            .execution_options(populate_existing=True)
         )
         res = await db.execute(stmt)
         anime = res.scalar_one_or_none()
@@ -779,25 +1054,35 @@ class AdminService:
 
         async def _compute_overview() -> dict:
             stats = await AdminService.get_dashboard_stats(db)
-            since = datetime.utcnow() - timedelta(days=13)
+            since = utc_now() - timedelta(days=13)
 
-            # Daily signups (last 14 days)
-            user_dates = (
-                await db.execute(select(User.created_at).where(User.created_at >= since))
-            ).scalars().all()
-            signup_buckets: Dict[str, int] = defaultdict(int)
-            for dt in user_dates:
-                signup_buckets[dt.strftime("%m-%d")] += 1
-
-            # Daily ratings (last 14 days)
-            rating_dates = (
+            # Daily signups (last 14 days, SQL GROUP BY)
+            user_day_rows = (
                 await db.execute(
-                    select(AnimeRating.created_at).where(AnimeRating.created_at >= since)
+                    select(func.date(User.created_at), func.count(User.id))
+                    .where(User.created_at >= since)
+                    .group_by(func.date(User.created_at))
                 )
-            ).scalars().all()
+            ).all()
+            signup_buckets: Dict[str, int] = defaultdict(int)
+            for raw_date, cnt in user_day_rows:
+                if raw_date is not None:
+                    label = raw_date.strftime("%m-%d") if hasattr(raw_date, "strftime") else str(raw_date)[-5:]
+                    signup_buckets[label] += int(cnt)
+
+            # Daily ratings (last 14 days, SQL GROUP BY)
+            rating_day_rows = (
+                await db.execute(
+                    select(func.date(AnimeRating.created_at), func.count(AnimeRating.id))
+                    .where(AnimeRating.created_at >= since)
+                    .group_by(func.date(AnimeRating.created_at))
+                )
+            ).all()
             rating_buckets: Dict[str, int] = defaultdict(int)
-            for dt in rating_dates:
-                rating_buckets[dt.strftime("%m-%d")] += 1
+            for raw_date, cnt in rating_day_rows:
+                if raw_date is not None:
+                    label = raw_date.strftime("%m-%d") if hasattr(raw_date, "strftime") else str(raw_date)[-5:]
+                    rating_buckets[label] += int(cnt)
 
             daily_signups: List[TimeSeriesPoint] = []
             daily_ratings: List[TimeSeriesPoint] = []
@@ -896,11 +1181,11 @@ class AdminService:
 
         conditions = []
         if q and q.strip():
-            term = f"%{q.strip()}%"
+            term = f"%{escape_like(q.strip())}%"
             cond = or_(
-                Anime.title_romaji.ilike(term),
-                Anime.title_english.ilike(term),
-                Anime.title_native.ilike(term),
+                Anime.title_romaji.ilike(term, escape="\\"),
+                Anime.title_english.ilike(term, escape="\\"),
+                Anime.title_native.ilike(term, escape="\\"),
             )
             conditions.append(cond)
 
@@ -1000,6 +1285,34 @@ class AdminService:
         )
 
     @staticmethod
+    async def invalidate_anime_caches(
+        db: AsyncSession,
+        anime_id: int,
+        anilist_id: Optional[int] = None,
+    ) -> None:
+        """Clear all backend detail/list/search/schedule caches for a mutated anime and bump sync_version."""
+        keys = [
+            f"detail:{anime_id}",
+            f"episodes:{anime_id}",
+            f"anime_ext:{anime_id}",
+            f"anime_refresh_cd:{anime_id}",
+            "admin:dashboard_stats",
+        ]
+        if anilist_id is not None:
+            keys.append(f"detail:al:{anilist_id}")
+        await cache_service.delete(*keys)
+        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
+        await cache_service.delete_prefix("search:")
+        await cache_service.delete_prefix("catalog:discover_bundle:")
+        await cache_service.delete_prefix("catalog:featured:")
+        from app.services.search_service import SearchService
+        from app.services.upcoming_schedule_service import UpcomingScheduleService
+
+        SearchService.invalidate_title_corpus()
+        await UpcomingScheduleService.invalidate_caches()
+        await SyncVersionService.bump_domains(db, ["catalog"])
+
+    @staticmethod
     async def create_custom_anime(
         db: AsyncSession,
         data: CustomAnimeCreate,
@@ -1010,6 +1323,26 @@ class AdminService:
         relations_payload = None
         if data.relations:
             relations_payload = json.dumps([r.model_dump() for r in data.relations])
+
+        synonyms_clean = [s.strip() for s in (data.synonyms or []) if isinstance(s, str) and s.strip()]
+        synonyms_payload = json.dumps(list(dict.fromkeys(synonyms_clean))) if synonyms_clean else None
+        staff_payload = json.dumps(data.staff) if data.staff else None
+        themes_payload = None
+        if data.themes and (data.themes.openings or data.themes.endings):
+            themes_payload = json.dumps(data.themes.model_dump())
+
+        next_airing_payload = None
+        if data.next_airing_at is not None or data.next_airing_episode is not None:
+            ep_val = data.next_airing_episode or 1
+            air_val = data.next_airing_at or 0
+            now_ts = int(utc_now().timestamp())
+            next_airing_payload = json.dumps(
+                {
+                    "episode": ep_val,
+                    "airingAt": air_val,
+                    "timeUntilAiring": max(0, air_val - now_ts) if air_val else 0,
+                }
+            )
 
         anime = Anime(
             title_romaji=data.title_romaji,
@@ -1028,8 +1361,24 @@ class AdminService:
             start_date=data.start_date,
             end_date=data.end_date,
             avg_score=data.avg_score,
+            popularity=data.popularity,
+            trending=data.trending,
             imdb_id=data.imdb_id,
             imdb_rating=data.imdb_rating,
+            imdb_votes=data.imdb_votes,
+            age_rating=data.age_rating,
+            age_rating_guide=data.age_rating_guide,
+            country_of_origin=data.country_of_origin,
+            original_source=data.original_source,
+            broadcast_day=data.broadcast_day,
+            broadcast_time=data.broadcast_time,
+            trailer_url=data.trailer_url,
+            trailer_site=data.trailer_site,
+            trailer_thumbnail=data.trailer_thumbnail,
+            synonyms_json=synonyms_payload,
+            staff_json=staff_payload,
+            themes_json=themes_payload,
+            next_airing_episode_json=next_airing_payload,
             manga_source_type=data.manga_source_type,
             manga_start_chapter=data.manga_start_chapter,
             manga_start_volume=data.manga_start_volume,
@@ -1042,7 +1391,7 @@ class AdminService:
             relations_json=relations_payload,
             source="custom",
             is_custom=True,
-            fetched_at=datetime.utcnow(),
+            fetched_at=utc_now(),
         )
         anime.genres = [
             AnimeGenre(genre=g)
@@ -1065,6 +1414,75 @@ class AdminService:
                 await db.flush()
             db.add(AnimeStudio(anime_id=anime.id, studio_id=studio.id, is_main=True))
 
+        for tr in data.audio_tracks or []:
+            lang = tr.language.strip()
+            if not lang:
+                continue
+            db.add(
+                AnimeAudioTrack(
+                    anime_id=anime.id,
+                    language=lang,
+                    dub_status=tr.dub_status,
+                    platform=tr.platform.strip(),
+                    verified_source="admin",
+                )
+            )
+
+        from app.services.audio_streaming_service import _FREE_AD_SUPPORTED_SITES
+
+        for link_item in data.streaming_links or []:
+            site_clean = link_item.site.strip()
+            if not site_clean or not link_item.url.strip():
+                continue
+            is_free = (
+                link_item.is_free_with_ads
+                if link_item.is_free_with_ads is not None
+                else (site_clean.lower() in _FREE_AD_SUPPORTED_SITES)
+            )
+            audio_csv = (
+                ",".join(
+                    dict.fromkeys(l.strip() for l in link_item.audio_languages if l and l.strip())
+                )
+                or None
+            )
+            db.add(
+                StreamingLink(
+                    anime_id=anime.id,
+                    site=site_clean,
+                    url=link_item.url.strip(),
+                    icon_url=link_item.icon_url,
+                    color=link_item.color,
+                    type=link_item.type,
+                    region_codes=(link_item.region_codes or "").strip() or None,
+                    is_free_with_ads=is_free,
+                    audio_languages_csv=audio_csv,
+                )
+            )
+
+        for shot_url in dict.fromkeys(s.strip() for s in (data.screenshots or []) if s and s.strip()):
+            db.add(
+                AnimeImage(
+                    anime_id=anime.id,
+                    image_url=shot_url,
+                    image_type="screenshot",
+                    source="admin",
+                    is_custom=True,
+                )
+            )
+
+        if data.next_airing_at is not None and data.next_airing_at > 0:
+            db.add(
+                AiringScheduleEntry(
+                    anime_id=anime.id,
+                    anilist_id=anime.anilist_id,
+                    episode=data.next_airing_episode or 1,
+                    airing_at=data.next_airing_at,
+                    is_custom_override=True,
+                    source="admin",
+                    synced_at=utc_now(),
+                )
+            )
+
         await db.commit()
 
         await AdminService.record_audit_log(
@@ -1077,8 +1495,7 @@ class AdminService:
             changes={"title_romaji": anime.title_romaji, "format": anime.format},
             ip_address=ip_address,
         )
-        await SyncVersionService.bump_domains(db, ["catalog"])
-        await cache_service.delete("admin:dashboard_stats")
+        await AdminService.invalidate_anime_caches(db, anime.id, anime.anilist_id)
         return await AdminService._reload_anime(db, anime.id)
 
     @staticmethod
@@ -1112,8 +1529,19 @@ class AdminService:
             "banner_image",
             "avg_score",
             "popularity",
+            "trending",
             "imdb_id",
             "imdb_rating",
+            "imdb_votes",
+            "age_rating",
+            "age_rating_guide",
+            "country_of_origin",
+            "original_source",
+            "broadcast_day",
+            "broadcast_time",
+            "trailer_url",
+            "trailer_site",
+            "trailer_thumbnail",
             "manga_source_type",
             "manga_start_chapter",
             "manga_start_volume",
@@ -1139,6 +1567,28 @@ class AdminService:
 
         if "cover_image_large" in payload and "cover_image_medium" not in payload:
             anime.cover_image_medium = payload["cover_image_large"]
+
+        if "synonyms" in payload:
+            syns = payload["synonyms"] or []
+            clean_syns = list(dict.fromkeys(s.strip() for s in syns if isinstance(s, str) and s.strip()))
+            new_syns_json = json.dumps(clean_syns) if clean_syns else None
+            diff["synonyms"] = {"before": anime.synonyms_json, "after": new_syns_json}
+            anime.synonyms_json = new_syns_json
+
+        if "staff" in payload:
+            staff_items = payload["staff"] or []
+            new_staff_json = json.dumps(staff_items) if staff_items else None
+            diff["staff"] = {"before": anime.staff_json, "after": new_staff_json}
+            anime.staff_json = new_staff_json
+
+        if "themes" in payload:
+            raw_themes = payload["themes"]
+            if raw_themes and (raw_themes.get("openings") or raw_themes.get("endings")):
+                new_themes_json = json.dumps(raw_themes)
+            else:
+                new_themes_json = None
+            diff["themes"] = {"before": anime.themes_json, "after": new_themes_json}
+            anime.themes_json = new_themes_json
 
         if "relations" in payload and payload["relations"] is not None:
             relations_list = [
@@ -1176,6 +1626,56 @@ class AdminService:
                 db.add(AnimeStudio(anime_id=anime.id, studio_id=studio.id, is_main=True))
             diff["studios"] = {"after": unique_studios}
 
+        if payload.get("clear_next_airing"):
+            anime.next_airing_episode_json = None
+            diff["next_airing_episode"] = {"before": "set", "after": None}
+        elif "next_airing_episode" in payload or "next_airing_at" in payload:
+            cur_ep, cur_at = 1, 0
+            if anime.next_airing_episode_json:
+                try:
+                    cur_obj = json.loads(anime.next_airing_episode_json)
+                    cur_ep = int(cur_obj.get("episode") or 1)
+                    cur_at = int(cur_obj.get("airingAt") or cur_obj.get("airing_at") or 0)
+                except Exception:
+                    pass
+            new_ep = payload.get("next_airing_episode") or cur_ep
+            new_at = payload["next_airing_at"] if payload.get("next_airing_at") is not None else cur_at
+            now_ts = int(utc_now().timestamp())
+            anime.next_airing_episode_json = json.dumps(
+                {
+                    "episode": new_ep,
+                    "airingAt": new_at,
+                    "timeUntilAiring": max(0, new_at - now_ts) if new_at else 0,
+                }
+            )
+            diff["next_airing_episode"] = {"episode": new_ep, "airing_at": new_at}
+            if new_at > 0:
+                existing_slot = (
+                    await db.execute(
+                        select(AiringScheduleEntry).where(
+                            AiringScheduleEntry.anime_id == anime_id,
+                            AiringScheduleEntry.episode == new_ep,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if existing_slot:
+                    existing_slot.airing_at = new_at
+                    existing_slot.is_custom_override = True
+                    existing_slot.source = "admin"
+                    existing_slot.synced_at = utc_now()
+                else:
+                    db.add(
+                        AiringScheduleEntry(
+                            anime_id=anime_id,
+                            anilist_id=anime.anilist_id,
+                            episode=new_ep,
+                            airing_at=new_at,
+                            is_custom_override=True,
+                            source="admin",
+                            synced_at=utc_now(),
+                        )
+                    )
+
         await db.commit()
 
         await AdminService.record_audit_log(
@@ -1188,16 +1688,7 @@ class AdminService:
             changes=diff or {"no_changes": True},
             ip_address=ip_address,
         )
-        await cache_service.delete(
-            f"detail:{anime_id}",
-            f"episodes:{anime_id}",
-            f"anime_ext:{anime_id}",
-            f"anime_refresh_cd:{anime_id}",
-            "admin:dashboard_stats",
-        )
-        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
-        await cache_service.delete_prefix("search:")
-        await SyncVersionService.bump_domains(db, ["catalog"])
+        await AdminService.invalidate_anime_caches(db, anime_id, anime.anilist_id)
         return await AdminService._reload_anime(db, anime_id)
 
     @staticmethod
@@ -1370,7 +1861,9 @@ class AdminService:
             ip_address=ip_address,
         )
         await SyncVersionService.bump_domains(db, ["catalog"])
-        await cache_service.delete("admin:dashboard_stats")
+        from app.services.upcoming_schedule_service import UpcomingScheduleService
+
+        await UpcomingScheduleService.invalidate_caches()
         return await AdminService._reload_anime(db, anime.id)
 
     @staticmethod
@@ -1466,7 +1959,7 @@ class AdminService:
                     repaired += 1
                 else:
                     # Update fetched_at so invalid/404 dummy records don't get selected repeatedly
-                    anime.fetched_at = datetime.utcnow()
+                    anime.fetched_at = utc_now()
                     await db.commit()
             except Exception:
                 await db.rollback()
@@ -1508,7 +2001,7 @@ class AdminService:
             )
         title = anime.title_romaji
         anime.is_deleted = True
-        anime.deleted_at = datetime.utcnow()
+        anime.deleted_at = utc_now()
         anime.deleted_by_id = actor.id if actor else None
         await db.commit()
 
@@ -1519,6 +2012,9 @@ class AdminService:
             f"anime_refresh_cd:{anime_id}",
             "admin:dashboard_stats",
         )
+        from app.services.search_service import SearchService
+
+        SearchService.invalidate_title_corpus()
         await cache_service.delete_prefix(f"anime:detail:{anime_id}")
         await cache_service.delete_prefix("search:")
         await SyncVersionService.bump_domains(db, ["catalog"])
@@ -1561,12 +2057,17 @@ class AdminService:
         await db.commit()
         await db.refresh(anime)
 
+        from app.services.search_service import SearchService
+
+        SearchService.invalidate_title_corpus()
         await cache_service.delete(
             f"detail:{anime_id}",
             f"episodes:{anime_id}",
             f"anime_ext:{anime_id}",
             "admin:dashboard_stats",
         )
+        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
+        await cache_service.delete_prefix("search:")
         await SyncVersionService.bump_domains(db, ["catalog"])
 
         await AdminService.record_audit_log(
@@ -1618,7 +2119,7 @@ class AdminService:
             await db.execute(select(Anime).where(Anime.id.in_(unique_ids)))
         ).scalars().all()
         deleted_ids: List[int] = []
-        now = datetime.utcnow()
+        now = utc_now()
         for anime in targets:
             deleted_ids.append(anime.id)
             anime.is_deleted = True
@@ -1697,8 +2198,7 @@ class AdminService:
             db.add(ep)
         await db.commit()
         await db.refresh(ep)
-        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
-        await SyncVersionService.bump_domains(db, ["catalog"])
+        await AdminService.invalidate_anime_caches(db, anime_id)
 
         await AdminService.record_audit_log(
             db,
@@ -1737,6 +2237,7 @@ class AdminService:
             )
         await db.delete(ep)
         await db.commit()
+        await AdminService.invalidate_anime_caches(db, anime_id)
         await AdminService.record_audit_log(
             db,
             actor=actor,
@@ -1783,9 +2284,7 @@ class AdminService:
         db.add(link)
         await db.commit()
         await db.refresh(link)
-        await cache_service.delete_prefix(f"anime:detail:{anime_id}")
-        await cache_service.delete_prefix("search:")
-        await SyncVersionService.bump_domains(db, ["catalog"])
+        await AdminService.invalidate_anime_caches(db, anime_id)
 
         await AdminService.record_audit_log(
             db,
@@ -1824,6 +2323,7 @@ class AdminService:
             )
         await db.delete(link)
         await db.commit()
+        await AdminService.invalidate_anime_caches(db, anime_id)
 
         await AdminService.record_audit_log(
             db,
@@ -1876,12 +2376,7 @@ class AdminService:
             summary=f"Added {image.image_type} ({image.image_url[:60]}) to anime #{anime_id}",
             ip_address=ip_address,
         )
-        await cache_service.delete(
-            f"detail:{anime_id}",
-            f"anime_ext:{anime_id}",
-            f"anime_refresh_cd:{anime_id}",
-        )
-        await SyncVersionService.bump_domains(db, ["catalog"])
+        await AdminService.invalidate_anime_caches(db, anime_id)
         return image
 
     @staticmethod
@@ -1922,12 +2417,7 @@ class AdminService:
             summary=f"Removed image #{image_id} ({img_url[:60]}) from anime #{anime_id}",
             ip_address=ip_address,
         )
-        await cache_service.delete(
-            f"detail:{anime_id}",
-            f"anime_ext:{anime_id}",
-            f"anime_refresh_cd:{anime_id}",
-        )
-        await SyncVersionService.bump_domains(db, ["catalog"])
+        await AdminService.invalidate_anime_caches(db, anime_id)
 
     @staticmethod
     async def list_users(
@@ -1942,8 +2432,11 @@ class AdminService:
         count_stmt = select(func.count(User.id))
 
         if q and q.strip():
-            term = f"%{q.strip()}%"
-            cond = or_(User.username.ilike(term), User.email.ilike(term))
+            term = f"%{escape_like(q.strip())}%"
+            cond = or_(
+                User.username.ilike(term, escape="\\"),
+                User.email.ilike(term, escape="\\"),
+            )
             stmt = stmt.where(cond)
             count_stmt = count_stmt.where(cond)
         if role and role != "all":
@@ -2023,6 +2516,7 @@ class AdminService:
             email=user.email,
             username=user.username,
             role=user.role,
+            is_pro=bool(getattr(user, "is_pro", False)),
             is_active=user.is_active,
             is_verified=user.is_verified,
             permissions=user.permissions,
@@ -2383,11 +2877,11 @@ class AdminService:
             count_stmt = count_stmt.where(AnimeRating.user_id == user_id)
 
         if q and q.strip():
-            term = f"%{q.strip()}%"
+            term = f"%{escape_like(q.strip())}%"
             cond = or_(
-                User.username.ilike(term),
-                Anime.title_romaji.ilike(term),
-                Anime.title_english.ilike(term),
+                User.username.ilike(term, escape="\\"),
+                Anime.title_romaji.ilike(term, escape="\\"),
+                Anime.title_english.ilike(term, escape="\\"),
             )
             stmt = stmt.where(cond)
             count_stmt = count_stmt.where(cond)
@@ -2711,7 +3205,7 @@ class AdminService:
         info = f"{c.surface}:{c.slot_key} anime #{c.anime_id}"
         c.is_deleted = True
         c.is_active = False
-        c.deleted_at = datetime.utcnow()
+        c.deleted_at = utc_now()
         c.deleted_by_id = actor.id
         await db.commit()
 
@@ -2783,7 +3277,7 @@ class AdminService:
             await db.execute(select(EditorialCuration).where(EditorialCuration.id.in_(unique_ids)))
         ).scalars().all()
         deleted_ids: List[int] = []
-        now = datetime.utcnow()
+        now = utc_now()
         for item in targets:
             deleted_ids.append(item.id)
             item.is_deleted = True
@@ -2826,8 +3320,9 @@ class AdminService:
         count_stmt = select(func.count(AdminAuditLog.id))
 
         if action and action != "all":
-            stmt = stmt.where(AdminAuditLog.action.ilike(f"%{action}%"))
-            count_stmt = count_stmt.where(AdminAuditLog.action.ilike(f"%{action}%"))
+            act_like = f"%{escape_like(action.strip())}%"
+            stmt = stmt.where(AdminAuditLog.action.ilike(act_like, escape="\\"))
+            count_stmt = count_stmt.where(AdminAuditLog.action.ilike(act_like, escape="\\"))
         if target_type and target_type != "all":
             stmt = stmt.where(AdminAuditLog.target_type == target_type)
             count_stmt = count_stmt.where(AdminAuditLog.target_type == target_type)
@@ -2892,7 +3387,7 @@ class AdminService:
                     description=s.description,
                     category=cat,
                     updated_by=s.updated_by,
-                    updated_at=s.updated_at or datetime.utcnow(),
+                    updated_at=ensure_utc(s.updated_at) or utc_now(),
                 )
             )
         return result
@@ -2902,6 +3397,7 @@ class AdminService:
         """Invalidate cached discover bundles and public flags and bump catalog sync version."""
         try:
             await cache_service.delete_prefix("catalog:")
+            await cache_service.delete_prefix("goblin:")
             await cache_service.delete("system:flags")
             await cache_service.delete("sys:maintenance_mode")
             await SyncVersionService.bump_domains(db, ["catalog"], commit=True)
@@ -2941,16 +3437,113 @@ class AdminService:
     async def get_public_flags(db: AsyncSession) -> PublicFeatureFlagsResponse:
         settings_list = await AdminService.list_settings(db)
         flags: Dict[str, Any] = {}
-        latest_update = datetime.min
+        latest_update: Optional[datetime] = None
         for s in settings_list:
             if AdminService._is_private_setting_key(s.key):
                 continue
             flags[s.key] = s.value
-            if s.updated_at and s.updated_at > latest_update:
-                latest_update = s.updated_at
-        if latest_update == datetime.min:
-            latest_update = datetime.utcnow()
+            if s.updated_at:
+                s_updated = ensure_utc(s.updated_at)
+                if latest_update is None or s_updated > latest_update:
+                    latest_update = s_updated
+        if latest_update is None:
+            latest_update = utc_now()
         return PublicFeatureFlagsResponse(flags=flags, updated_at=latest_update)
+
+    @staticmethod
+    def _validate_setting_value(key: str, val: Any) -> None:
+        if key.startswith("sync_meta:"):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Internal synchronization metadata keys cannot be modified directly",
+            )
+        if key in DEFAULT_SYSTEM_SETTINGS:
+            expected = DEFAULT_SYSTEM_SETTINGS[key]["value"]
+            if isinstance(expected, bool) and not isinstance(val, bool):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Setting '{key}' requires a boolean value",
+                )
+            if isinstance(expected, int) and not isinstance(expected, bool):
+                min_allowed = 0 if key == "community_comment_edit_window_minutes" else 1
+                if isinstance(val, bool) or not isinstance(val, int) or val < min_allowed:
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=(
+                            f"Setting '{key}' requires a non-negative integer value"
+                            if min_allowed == 0
+                            else f"Setting '{key}' requires a positive integer value"
+                        ),
+                    )
+
+    @staticmethod
+    def _normalize_and_encrypt_setting(key: str, raw_value: Any) -> tuple[Any, Any]:
+        """Validate, normalize, and encrypt secret settings consistently across single and bulk writes."""
+        AdminService._validate_setting_value(key, raw_value)
+        normalized = raw_value
+
+        if key == "community_social_links":
+            from urllib.parse import urlparse
+
+            if not isinstance(normalized, list) or len(normalized) > 6:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="community_social_links must be a list of up to 6 link objects",
+                )
+            sanitized_links = []
+            for idx, item in enumerate(normalized):
+                if not isinstance(item, dict):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail="Each social link entry must be an object",
+                    )
+                url_val = str(item.get("url") or "").strip()
+                if url_val:
+                    parsed_u = urlparse(url_val)
+                    if parsed_u.scheme.lower() not in {"http", "https"} or not parsed_u.netloc:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"Social link #{idx + 1} URL must use http:// or https://",
+                        )
+                sanitized_links.append({
+                    "id": str(item.get("id") or f"slot_{idx + 1}")[:32],
+                    "name": str(item.get("name") or f"Social {idx + 1}").strip()[:40],
+                    "icon": str(item.get("icon") or "globe").strip()[:32],
+                    "url": url_val,
+                    "enabled": bool(item.get("enabled", True)),
+                })
+            normalized = sanitized_links
+
+        if key in (
+            "detail_sidebar_ad_payload",
+            "detail_sidebar_ad_secondary_payload",
+            "launch_ad_payload",
+        ) and isinstance(normalized, dict):
+            from urllib.parse import urlparse
+
+            for url_field in ("image_url", "action_url"):
+                u_val = str(normalized.get(url_field) or "").strip()
+                if u_val:
+                    parsed_u = urlparse(u_val)
+                    if parsed_u.scheme.lower() not in {"http", "https"} or not parsed_u.netloc:
+                        raise HTTPException(
+                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            detail=f"{url_field} must use http:// or https://",
+                        )
+
+        if key == "detail_sidebar_ad_default_slot":
+            slot_val = str(normalized or "").strip().lower()
+            if slot_val not in {"primary", "secondary", "builtin"}:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="detail_sidebar_ad_default_slot must be 'primary', 'secondary', or 'builtin'",
+                )
+            normalized = slot_val
+
+        persisted = normalized
+        if key in ("discord_webhook_url", "telegram_bot_token") and isinstance(normalized, str) and normalized.strip():
+            persisted = encrypt_setting_secret(normalized.strip())
+        return normalized, persisted
 
     @staticmethod
     async def update_setting(
@@ -2960,32 +3553,13 @@ class AdminService:
         actor: User,
         ip_address: Optional[str] = None,
     ) -> SystemSettingItem:
-        if key.startswith("sync_meta:"):
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Internal synchronization metadata keys cannot be modified directly",
-            )
-        if key in DEFAULT_SYSTEM_SETTINGS:
-            expected = DEFAULT_SYSTEM_SETTINGS[key]["value"]
-            if isinstance(expected, bool) and not isinstance(data.value, bool):
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Setting '{key}' requires a boolean value",
-                )
-            if isinstance(expected, int) and not isinstance(expected, bool):
-                if isinstance(data.value, bool) or not isinstance(data.value, int) or data.value < 1:
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail=f"Setting '{key}' requires a positive integer value",
-                    )
+        normalized_val, persisted_val = AdminService._normalize_and_encrypt_setting(key, data.value)
+        data.value = normalized_val
 
         setting = (
             await db.execute(select(SystemSetting).where(SystemSetting.key == key))
         ).scalar_one_or_none()
         old_val = json.loads(setting.value_json) if setting else None
-        persisted_val = data.value
-        if key in ("discord_webhook_url", "telegram_bot_token") and isinstance(data.value, str) and data.value.strip():
-            persisted_val = encrypt_setting_secret(data.value.strip())
         if setting:
             setting.value_json = json.dumps(persisted_val)
             if data.description is not None:
@@ -3003,11 +3577,11 @@ class AdminService:
         await db.refresh(setting)
 
         if not key.startswith("sync_meta:"):
-            AdminService._apply_runtime_setting(key, data.value)
+            AdminService._apply_runtime_setting(key, normalized_val)
             await AdminService._invalidate_catalog_and_flags(db)
 
         redacted_old = _redact_setting_value(key, old_val)
-        redacted_new = _redact_setting_value(key, data.value)
+        redacted_new = _redact_setting_value(key, normalized_val)
         await AdminService.record_audit_log(
             db,
             actor=actor,
@@ -3038,26 +3612,10 @@ class AdminService:
         if not updates:
             return await AdminService.list_settings(db)
 
-        # Pre-validate all settings before applying
+        # Pre-validate, normalize, and encrypt all settings identically to update_setting
+        prepared: Dict[str, tuple[Any, Any]] = {}
         for key, val in updates.items():
-            if key.startswith("sync_meta:"):
-                raise HTTPException(
-                    status_code=status.HTTP_403_FORBIDDEN,
-                    detail="Internal synchronization metadata keys cannot be modified directly",
-                )
-            if key in DEFAULT_SYSTEM_SETTINGS:
-                expected = DEFAULT_SYSTEM_SETTINGS[key]["value"]
-                if isinstance(expected, bool) and not isinstance(val, bool):
-                    raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                        detail=f"Setting '{key}' requires a boolean value",
-                    )
-                if isinstance(expected, int) and not isinstance(expected, bool):
-                    if isinstance(val, bool) or not isinstance(val, int) or val < 1:
-                        raise HTTPException(
-                            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            detail=f"Setting '{key}' requires a positive integer value",
-                        )
+            prepared[key] = AdminService._normalize_and_encrypt_setting(key, val)
 
         rows = (
             await db.execute(
@@ -3066,33 +3624,36 @@ class AdminService:
         ).scalars().all()
         existing = {r.key: r for r in rows}
 
-        before_vals: Dict[str, Any] = {}
-        for key, val in updates.items():
+        redacted_before: Dict[str, Any] = {}
+        redacted_after: Dict[str, Any] = {}
+        for key, (norm_val, persisted_val) in prepared.items():
             s = existing.get(key)
             if s:
                 try:
-                    before_vals[key] = json.loads(s.value_json)
+                    raw_old = json.loads(s.value_json)
                 except Exception:
-                    before_vals[key] = s.value_json
-                s.value_json = json.dumps(val)
+                    raw_old = s.value_json
+                redacted_before[key] = _redact_setting_value(key, raw_old)
+                s.value_json = json.dumps(persisted_val)
                 s.updated_by = actor.username
             else:
                 desc = DEFAULT_SYSTEM_SETTINGS.get(key, {}).get("description")
                 s = SystemSetting(
                     key=key,
-                    value_json=json.dumps(val),
+                    value_json=json.dumps(persisted_val),
                     description=desc,
                     updated_by=actor.username,
                 )
                 db.add(s)
-                before_vals[key] = None
+                redacted_before[key] = None
+            redacted_after[key] = _redact_setting_value(key, norm_val)
 
         await db.commit()
 
-        for key, val in updates.items():
+        for key, (norm_val, _) in prepared.items():
             if not key.startswith("sync_meta:"):
-                AdminService._apply_runtime_setting(key, val)
-        if any(not k.startswith("sync_meta:") for k in updates):
+                AdminService._apply_runtime_setting(key, norm_val)
+        if any(not k.startswith("sync_meta:") for k in prepared):
             await AdminService._invalidate_catalog_and_flags(db)
 
         await AdminService.record_audit_log(
@@ -3101,8 +3662,8 @@ class AdminService:
             action="setting.bulk_update",
             target_type="setting",
             target_id="bulk",
-            summary=f"Bulk updated {len(updates)} system settings",
-            changes={"before": before_vals, "after": updates},
+            summary=f"Bulk updated {len(prepared)} system settings",
+            changes={"before": redacted_before, "after": redacted_after},
             ip_address=ip_address,
         )
 
@@ -3120,6 +3681,17 @@ class AdminService:
             _track_background_task(sync_trending_anime())
         if job in ("all", "airing"):
             _track_background_task(sync_airing_anime())
+        if job in ("all", "upcoming_schedule"):
+            from app.db.database import async_session_factory
+            from app.services.upcoming_schedule_service import UpcomingScheduleService
+
+            async def _bg_upcoming_schedule():
+                async with async_session_factory() as bg_db:
+                    await UpcomingScheduleService.run_daily_sync(
+                        bg_db, force=(job == "upcoming_schedule"), actor=None
+                    )
+
+            _track_background_task(_bg_upcoming_schedule())
         if job == "metadata":
             from app.db.database import async_session_factory
 
@@ -3179,12 +3751,12 @@ class AdminService:
             else:
                 filters.append(ExternalSourceLog.status == status.strip().upper())
         if search and search.strip():
-            term = f"%{search.strip().lower()}%"
+            term = f"%{escape_like(search.strip().lower())}%"
             filters.append(
                 or_(
-                    func.lower(ExternalSourceLog.item_identifier).like(term),
-                    func.lower(ExternalSourceLog.action).like(term),
-                    func.lower(ExternalSourceLog.error_message).like(term),
+                    func.lower(ExternalSourceLog.item_identifier).like(term, escape="\\"),
+                    func.lower(ExternalSourceLog.action).like(term, escape="\\"),
+                    func.lower(ExternalSourceLog.error_message).like(term, escape="\\"),
                 )
             )
 
@@ -3223,7 +3795,7 @@ class AdminService:
             ("local_db", "Local DB & Cache"),
         ]
 
-        now = datetime.utcnow()
+        now = utc_now()
         cutoff_24h = now - timedelta(hours=24)
         items: List[SourceHealthItem] = []
 
@@ -3574,7 +4146,7 @@ class AdminService:
         import httpx
 
         broadcast_id = f"bc_{uuid.uuid4().hex[:8]}"
-        timestamp = datetime.utcnow().isoformat()
+        timestamp = format_utc_iso(utc_now())
         results: List[WebhookBroadcastResult] = []
 
         anime_title = None
@@ -3668,7 +4240,9 @@ class AdminService:
                                 )
                             )
                         else:
-                            async with httpx.AsyncClient(timeout=10.0, follow_redirects=False) as client:
+                            async with httpx.AsyncClient(
+                                timeout=10.0, follow_redirects=False, verify=build_ssl_context()
+                            ) as client:
                                 resp = await client.post(discord_url, json=payload)
                                 if resp.status_code in (200, 204):
                                     results.append(
@@ -3709,7 +4283,7 @@ class AdminService:
                     if anime_title:
                         text_msg += f"\n\n📺 *Featured Anime*: {anime_title}"
                     try:
-                        async with httpx.AsyncClient(timeout=10.0) as client:
+                        async with httpx.AsyncClient(timeout=10.0, verify=build_ssl_context()) as client:
                             tg_url = f"https://api.telegram.org/bot{telegram_token}/sendMessage"
                             resp = await client.post(
                                 tg_url,
@@ -3828,7 +4402,7 @@ class AdminService:
         else:
             row.value_json = json.dumps(persisted_storage)
             row.updated_by = actor.username
-            row.updated_at = datetime.utcnow()
+            row.updated_at = utc_now()
 
         await db.commit()
 
@@ -3861,6 +4435,23 @@ class AdminService:
         saved_config = await get_storage_config(db)
         test_dict = dict(saved_config)
 
+        custom_endpoint = req.endpoint_url.strip() if req.endpoint_url is not None else None
+        saved_endpoint = (saved_config.get("endpoint_url") or "").strip()
+        if custom_endpoint and custom_endpoint != saved_endpoint:
+            from app.core.network import is_safe_external_url
+
+            if not is_safe_external_url(custom_endpoint):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Blocked unsafe storage endpoint URL by SSRF policy.",
+                )
+
+        endpoint_changed = (
+            (custom_endpoint is not None and custom_endpoint != saved_endpoint)
+            or (req.account_id is not None and req.account_id.strip() != (saved_config.get("account_id") or "").strip())
+            or (req.provider and req.provider != saved_config.get("provider"))
+        )
+
         test_dict["provider"] = req.provider or saved_config.get("provider", "r2")
         if req.bucket_name is not None and req.bucket_name.strip():
             test_dict["bucket_name"] = req.bucket_name.strip()
@@ -3875,25 +4466,34 @@ class AdminService:
         if req.public_base_url is not None:
             test_dict["public_base_url"] = req.public_base_url.strip()
 
-        # Handle secret: if omitted or masked, use saved secret
+        # Secret protection: never transmit saved storage secret to a different endpoint/account
         if req.secret_access_key and not req.secret_access_key.startswith("••••"):
             test_dict["secret_access_key"] = req.secret_access_key.strip()
+        elif endpoint_changed:
+            test_dict["secret_access_key"] = ""
 
         provider = create_storage_provider(test_dict)
         test_result = await asyncio.to_thread(provider.test_connection)
 
-        # Update saved test status in db
-        saved_config["last_tested_at"] = datetime.utcnow().isoformat()
-        saved_config["last_test_status"] = "success" if test_result.success else "error"
-        saved_config["last_test_message"] = test_result.message
-        saved_config["last_test_latency_ms"] = test_result.latency_ms
-
+        # Update ONLY test status metadata on the stored row without wiping encrypted secret_access_key
         row = (
             await db.execute(select(SystemSetting).where(SystemSetting.key == "storage_config"))
         ).scalar_one_or_none()
         if row:
-            row.value_json = json.dumps(saved_config)
-            row.updated_at = datetime.utcnow()
+            try:
+                raw_stored = json.loads(row.value_json)
+                if not isinstance(raw_stored, dict):
+                    raw_stored = {}
+            except Exception:
+                raw_stored = {}
+            if raw_stored.get("secret_access_key") and not str(raw_stored["secret_access_key"]).startswith("enc:"):
+                raw_stored["secret_access_key"] = encrypt_setting_secret(str(raw_stored["secret_access_key"]))
+            raw_stored["last_tested_at"] = format_utc_iso(utc_now())
+            raw_stored["last_test_status"] = "success" if test_result.success else "error"
+            raw_stored["last_test_message"] = test_result.message
+            raw_stored["last_test_latency_ms"] = test_result.latency_ms
+            row.value_json = json.dumps(raw_stored)
+            row.updated_at = utc_now()
             await db.commit()
 
         eff_provider = str(test_dict.get("provider") or "local").lower()
@@ -4130,7 +4730,7 @@ class AdminService:
                 select(SystemSetting).where(SystemSetting.key == "admin_max_concurrent_sessions")
             )
         ).scalar_one_or_none()
-        max_sessions = 1
+        max_sessions = 5
         if row_sessions and row_sessions.value_json:
             try:
                 parsed_val = json.loads(row_sessions.value_json)
@@ -4214,7 +4814,7 @@ class AdminService:
         else:
             row_email.value_json = json.dumps(email_data)
             row_email.updated_by = actor.username
-            row_email.updated_at = datetime.utcnow()
+            row_email.updated_at = utc_now()
 
         # Upsert auth_sms_config
         row_sms = (
@@ -4231,7 +4831,7 @@ class AdminService:
         else:
             row_sms.value_json = json.dumps(sms_data)
             row_sms.updated_by = actor.username
-            row_sms.updated_at = datetime.utcnow()
+            row_sms.updated_at = utc_now()
 
         # Upsert auth_oauth_config
         row_oauth = (
@@ -4248,7 +4848,7 @@ class AdminService:
         else:
             row_oauth.value_json = json.dumps(oauth_data)
             row_oauth.updated_by = actor.username
-            row_oauth.updated_at = datetime.utcnow()
+            row_oauth.updated_at = utc_now()
 
         # Upsert admin_max_concurrent_sessions
         row_sessions = (
@@ -4267,7 +4867,7 @@ class AdminService:
         else:
             row_sessions.value_json = json.dumps(max_sessions)
             row_sessions.updated_by = actor.username
-            row_sessions.updated_at = datetime.utcnow()
+            row_sessions.updated_at = utc_now()
 
         await db.commit()
 
@@ -4301,13 +4901,37 @@ class AdminService:
     ) -> AuthSecurityTestEmailResponse:
         saved_email = await AdminService.get_auth_email_raw_config(db)
         test_cfg = dict(saved_email)
+        password_overridden = False
         if req.smtp_config:
             candidate = req.smtp_config.model_dump()
             for k, v in candidate.items():
                 if v is not None and v != "":
-                    if k == "smtp_password" and str(v).startswith("••••"):
-                        continue
+                    if k == "smtp_password":
+                        if str(v).startswith("••••"):
+                            continue
+                        password_overridden = True
                     test_cfg[k] = v
+
+        target_host = str(test_cfg.get("smtp_host") or "").strip()
+        target_port = int(test_cfg.get("smtp_port") or 587)
+        target_user = str(test_cfg.get("smtp_username") or "").strip()
+        saved_host = str(saved_email.get("smtp_host") or "").strip()
+        saved_port = int(saved_email.get("smtp_port") or 587)
+        saved_user = str(saved_email.get("smtp_username") or "").strip()
+
+        if target_host and target_host != saved_host:
+            from app.core.network import resolve_public_host_ips
+
+            if not resolve_public_host_ips(target_host, target_port):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Blocked unsafe SMTP host by SSRF policy.",
+                )
+
+        if not password_overridden and (
+            target_host != saved_host or target_port != saved_port or target_user != saved_user
+        ):
+            test_cfg["smtp_password"] = ""
 
         res = await asyncio.to_thread(EmailService.test_connection_sync, req.to_email, test_cfg)
 
@@ -4344,13 +4968,32 @@ class AdminService:
     ) -> ServiceVerificationProbeResponse:
         saved_sms = await AdminService.get_auth_sms_raw_config(db)
         test_cfg = dict(saved_sms)
+        overridden_secrets: set[str] = set()
         if req.sms_config:
             candidate = req.sms_config.model_dump()
             for k, v in candidate.items():
                 if v is not None and v != "":
-                    if k in {"twilio_auth_token", "webhook_secret"} and str(v).startswith("••••"):
-                        continue
+                    if k in {"twilio_auth_token", "webhook_secret"}:
+                        if str(v).startswith("••••"):
+                            continue
+                        overridden_secrets.add(k)
                     test_cfg[k] = v
+
+        target_webhook = str(test_cfg.get("webhook_url") or "").strip()
+        saved_webhook = str(saved_sms.get("webhook_url") or "").strip()
+        if target_webhook and target_webhook != saved_webhook:
+            from app.core.network import is_safe_external_url
+
+            if not is_safe_external_url(target_webhook):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Blocked unsafe SMS webhook URL by SSRF policy.",
+                )
+            if "webhook_secret" not in overridden_secrets:
+                test_cfg["webhook_secret"] = ""
+        if str(test_cfg.get("twilio_account_sid") or "") != str(saved_sms.get("twilio_account_sid") or ""):
+            if "twilio_auth_token" not in overridden_secrets:
+                test_cfg["twilio_auth_token"] = ""
 
         res = await SMSService.test_connection(to_phone=req.to_phone, config=test_cfg)
 
@@ -4551,7 +5194,7 @@ class AdminService:
         ).scalar_one() or 0
         password_users = max(0, total_users - oauth_users)
 
-        now = datetime.utcnow()
+        now = utc_now()
         pending_otps = (
             await db.execute(
                 select(func.count(EmailOTP.id)).where(
@@ -4687,6 +5330,23 @@ class AdminService:
         if not url_to_test or "••••" in url_to_test:
             saved = await AdminService.get_redis_config_raw(db)
             url_to_test = saved.get("redis_url")
+        elif url_to_test.strip():
+            from urllib.parse import urlparse
+            from app.core.network import resolve_public_host_ips
+
+            saved = await AdminService.get_redis_config_raw(db)
+            saved_url = (saved.get("redis_url") or "").strip()
+            parsed_cand = urlparse(url_to_test.strip())
+            parsed_saved = urlparse(saved_url) if saved_url else None
+            same_host = bool(
+                parsed_saved
+                and (parsed_cand.hostname or "").lower() == (parsed_saved.hostname or "").lower()
+            )
+            if parsed_cand.scheme not in ("redis", "rediss") or not parsed_cand.hostname:
+                raise HTTPException(status_code=400, detail="Invalid Redis URL scheme or host.")
+            if not same_host and not resolve_public_host_ips(parsed_cand.hostname, parsed_cand.port or 6379):
+                if (parsed_cand.hostname or "").lower() not in ("localhost", "127.0.0.1", "::1"):
+                    raise HTTPException(status_code=400, detail="Blocked unsafe Redis host by SSRF policy.")
 
         res = await cache_service.test_connection(url_to_test)
         return RedisTestResponse(**res)
@@ -4698,64 +5358,23 @@ class AdminService:
 
     @staticmethod
     def list_backups() -> List[Dict[str, Any]]:
-        import os
-        backup_dir = BACKEND_DIR / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        backups = []
-        for f in backup_dir.glob("anitrack_backup_*.db"):
-            stat = f.stat()
-            backups.append({
-                "filename": f.name,
-                "size_bytes": stat.st_size,
-                "size_mb": round(stat.st_size / (1024 * 1024), 2),
-                "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
-            })
-        backups.sort(key=lambda x: x["created_at"], reverse=True)
-        return backups
+        from app.services.backup_service import BackupService
+
+        return BackupService.list_backups()
 
     @staticmethod
     def prune_old_backups(keep_count: int = 7) -> int:
-        backups = AdminService.list_backups()
-        pruned = 0
-        if len(backups) > keep_count:
-            backup_dir = BACKEND_DIR / "backups"
-            for b in backups[keep_count:]:
-                p = backup_dir / b["filename"]
-                if p.exists():
-                    p.unlink()
-                    pruned += 1
-        return pruned
+        from app.services.backup_service import BackupService
+
+        return BackupService.prune_old_backups(keep_count=keep_count)
 
     @staticmethod
     def create_managed_snapshot() -> Dict[str, Any]:
-        import os
-        import sqlite3
-        backup_dir = BACKEND_DIR / "backups"
-        backup_dir.mkdir(parents=True, exist_ok=True)
-        url = settings.resolved_database_url
-        db_path = url.replace("sqlite+aiosqlite:///", "")
-        if not os.path.exists(db_path):
-            db_path = str((BACKEND_DIR / "anitrack.db").resolve())
-        timestamp = datetime.utcnow().strftime("%Y%m%d_%H%M%S")
-        filename = f"anitrack_backup_{timestamp}.db"
-        dest_path = backup_dir / filename
+        from app.services.backup_service import BackupService
 
-        with sqlite3.connect(db_path) as src_conn, sqlite3.connect(str(dest_path)) as dst_conn:
-            src_conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            src_conn.backup(dst_conn)
-            c = dst_conn.cursor()
-            c.execute("PRAGMA integrity_check;")
-            integrity = c.fetchone()[0]
-
-        AdminService.prune_old_backups(keep_count=7)
-        stat = dest_path.stat()
-        return {
-            "filename": filename,
-            "size_bytes": stat.st_size,
-            "size_mb": round(stat.st_size / (1024 * 1024), 2),
-            "created_at": datetime.fromtimestamp(stat.st_mtime).isoformat(),
-            "integrity": integrity,
-        }
+        snapshot = BackupService.create_sqlite_snapshot()
+        snapshot.pop("path", None)
+        return snapshot
 
     @staticmethod
     def verify_database_integrity() -> Dict[str, Any]:
@@ -4777,7 +5396,7 @@ class AdminService:
             "integrity": integrity,
             "anime_count": anime_count,
             "user_count": user_count,
-            "verified_at": datetime.utcnow().isoformat(),
+            "verified_at": format_utc_iso(utc_now()),
         }
 
 

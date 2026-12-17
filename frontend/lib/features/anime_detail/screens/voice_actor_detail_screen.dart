@@ -1,15 +1,19 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/router/guarded_navigation.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/features/anime_detail/models/voice_actor_model.dart';
 import 'package:anitrack/features/anime_detail/providers/voice_actor_provider.dart';
+import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/anime_grid_delegate.dart';
 import 'package:anitrack/shared/widgets/empty_state.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
@@ -43,7 +47,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
     return Scaffold(
       appBar: AppBar(
         title: Text(
-          widget.initialName ?? 'Voice Actor Profile',
+          widget.initialName ?? context.l10n.voiceActorProfileTitle,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
         ),
@@ -71,43 +75,133 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
   }
 
   Widget _buildLoading(BuildContext context) {
-    return Center(
-      child: ConstrainedBox(
-        constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
-        child: Padding(
-          padding: const EdgeInsets.all(AppSpacing.md),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.center,
-            children: [
-              const SizedBox(height: 24),
-              ShimmerBox(
-                width: 120,
-                height: 120,
-                borderRadius: BorderRadius.circular(60),
+    final screenW = MediaQuery.sizeOf(context).width;
+    final isMobile = screenW < AppBreakpoints.tablet;
+    final horizontalPad = isMobile ? AppSpacing.md : AppSpacing.lg;
+    final avatarSize = isMobile ? 110.0 : 130.0;
+
+    return ShimmerTickerScope(
+      child: Align(
+        alignment: Alignment.topCenter,
+        child: ConstrainedBox(
+          constraints: BoxConstraints(
+            maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+          ),
+          child: CustomScrollView(
+            physics: const NeverScrollableScrollPhysics(),
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  AppSpacing.md,
+                  horizontalPad,
+                  0,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SkeletonSurfaceCard(
+                        padding: EdgeInsets.all(isMobile ? 16 : 24),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.center,
+                          children: [
+                            ShimmerBox(
+                              width: avatarSize,
+                              height: avatarSize,
+                              borderRadius: BorderRadius.circular(avatarSize / 2),
+                            ),
+                            const SizedBox(height: 16),
+                            ShimmerBox(
+                              width: 210,
+                              height: 26,
+                              borderRadius: BorderRadius.circular(8),
+                            ),
+                            const SizedBox(height: 8),
+                            ShimmerBox(
+                              width: 120,
+                              height: 16,
+                              borderRadius: BorderRadius.circular(6),
+                            ),
+                            const SizedBox(height: 14),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                for (final w in const [84.0, 96.0, 74.0])
+                                  ShimmerBox(
+                                    width: w,
+                                    height: 26,
+                                    borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 8,
+                              alignment: WrapAlignment.center,
+                              children: [
+                                for (final w in const [96.0, 82.0])
+                                  ShimmerBox(
+                                    width: w,
+                                    height: 30,
+                                    borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(height: 24),
+                      Row(
+                        children: [
+                          ShimmerBox(
+                            width: 22,
+                            height: 22,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                          const SizedBox(width: 8),
+                          ShimmerBox(
+                            width: 190,
+                            height: 18,
+                            borderRadius: BorderRadius.circular(6),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                    ],
+                  ),
+                ),
               ),
-              const SizedBox(height: 16),
-              ShimmerBox(width: 220, height: 26, borderRadius: BorderRadius.circular(8)),
-              const SizedBox(height: 8),
-              ShimmerBox(width: 140, height: 16, borderRadius: BorderRadius.circular(6)),
-              const SizedBox(height: 24),
-              Expanded(
-                child: LayoutBuilder(
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  0,
+                  horizontalPad,
+                  24,
+                ),
+                sliver: SliverLayoutBuilder(
                   builder: (context, constraints) {
                     final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-                    return GridView.builder(
+                    final maxWidth = constraints.crossAxisExtent;
+                    return SliverGrid.builder(
+                      addAutomaticKeepAlives: false,
+                      addRepaintBoundaries: true,
                       gridDelegate: AnimeGridDelegate.posterGrid(
-                        maxWidth: constraints.maxWidth,
+                        maxWidth: maxWidth,
                         textScale: textScale,
                         targetExtent: 130.0,
                         horizontalPadding: 0,
-                        crossAxisSpacing: constraints.maxWidth < 600 ? 8 : 12,
+                        crossAxisSpacing: maxWidth < 600 ? 8 : 12,
                         mainAxisSpacing: 12,
                         minColumns: 3,
                         maxColumns: 8,
                         extraBottomExtent: 28.0,
                       ),
                       itemCount: 8,
-                      itemBuilder: (_, _) => const ShimmerAnimeCard(),
+                      itemBuilder: (_, _) => const ShimmerRoleCard(),
                     );
                   },
                 ),
@@ -122,8 +216,9 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
   Widget _buildContent(BuildContext context, VoiceActorDetailModel va) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final screenW = MediaQuery.of(context).size.width;
+    final screenW = MediaQuery.sizeOf(context).width;
     final isMobile = screenW < AppBreakpoints.tablet;
+    final horizontalPad = isMobile ? AppSpacing.md : AppSpacing.lg;
 
     return RefreshIndicator(
       onRefresh: () async {
@@ -132,40 +227,70 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
       child: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
-          child: ListView(
-            padding: EdgeInsets.symmetric(
-              horizontal: isMobile ? AppSpacing.md : AppSpacing.lg,
-              vertical: AppSpacing.md,
-            ),
-            children: [
-              // Header Profile Card
-              _buildProfileHeader(context, va, isMobile),
-              const SizedBox(height: 24),
+          constraints: BoxConstraints(
+            maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+          ),
+          child: CustomScrollView(
+            physics: const AlwaysScrollableScrollPhysics(),
+            scrollCacheExtent: adaptiveScrollCacheExtent(),
+            slivers: [
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(
+                  horizontalPad,
+                  AppSpacing.md,
+                  horizontalPad,
+                  0,
+                ),
+                sliver: SliverToBoxAdapter(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Header Profile Card
+                      _buildProfileHeader(context, va, isMobile),
+                      const SizedBox(height: 24),
 
-              // Roles & Filmography Section Header
-              Row(
-                children: [
-                  Icon(Symbols.movie_filter, size: 22, color: colorScheme.primary),
-                  const SizedBox(width: 8),
-                  Text(
-                    'Voiced Roles & Works (${va.roles.length})',
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                      // Roles & Filmography Section Header
+                      Row(
+                        children: [
+                          Icon(Symbols.movie_filter, size: 22, color: colorScheme.primary),
+                          const SizedBox(width: 8),
+                          Text(
+                            'Voiced Roles & Works (${va.roles.length})',
+                            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 14),
+                    ],
                   ),
-                ],
+                ),
               ),
-              const SizedBox(height: 14),
-
               if (va.roles.isEmpty)
-                const EmptyStateWidget(
-                  icon: Symbols.mic_off,
-                  title: 'No Recorded Roles',
-                  message: 'No voiced roles currently cataloged for this artist.',
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPad,
+                    0,
+                    horizontalPad,
+                    24,
+                  ),
+                  sliver: SliverToBoxAdapter(
+                    child: EmptyStateWidget(
+                      icon: Symbols.mic_off,
+                      title: context.l10n.voiceActorNoRolesTitle,
+                      message: context.l10n.voiceActorNoRolesMsg,
+                    ),
+                  ),
                 )
               else
-                _buildRolesGrid(context, va.roles, isMobile),
-
-              const SizedBox(height: 24),
+                SliverPadding(
+                  padding: EdgeInsets.fromLTRB(
+                    horizontalPad,
+                    0,
+                    horizontalPad,
+                    24,
+                  ),
+                  sliver: _buildRolesSliverGrid(context, va.roles),
+                ),
             ],
           ),
         ),
@@ -180,7 +305,6 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
 
     return GlassContainer(
       padding: EdgeInsets.all(isMobile ? 16 : 24),
-      borderRadius: BorderRadius.circular(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
@@ -201,11 +325,13 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
             ),
             child: ClipOval(
               child: photoUrl != null
-                  ? CachedNetworkImage(
+                  ? AniNetworkImage(
                       imageUrl: photoUrl,
+                      semanticLabel: '${va.nameFull} portrait',
+                      memCacheWidth: 320,
                       fit: BoxFit.cover,
-                      placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
-                      errorWidget: (_, _, _) => _buildAvatarFallback(colorScheme, va.nameFull),
+                      placeholder: Container(color: colorScheme.surfaceContainerHighest),
+                      errorWidget: _buildAvatarFallback(colorScheme, va.nameFull),
                     )
                   : _buildAvatarFallback(colorScheme, va.nameFull),
             ),
@@ -333,7 +459,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
                   const SizedBox(height: 4),
                   InkWell(
                     onTap: () => setState(() => _bioExpanded = !_bioExpanded),
-                    borderRadius: BorderRadius.circular(4),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 8),
                       child: Text(
@@ -431,7 +557,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.12),
-        borderRadius: BorderRadius.circular(8),
+        borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
         border: Border.all(color: color.withValues(alpha: 0.3)),
       ),
       child: Row(
@@ -453,9 +579,6 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
   }
 
   Widget _buildSocialPill(BuildContext context, VoiceActorSocialLinkModel link) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
     IconData getIcon(String? iconType) {
       final low = (iconType ?? link.site).toLowerCase();
       if (low.contains('twitter') || low.contains('x')) return Symbols.public;
@@ -466,43 +589,39 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
       return Symbols.link;
     }
 
-    return ActionChip(
-      avatar: Icon(getIcon(link.icon), size: 16, color: colorScheme.primary),
-      label: Text(
-        link.site,
-        style: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
-      ),
-      backgroundColor: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-      side: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.4)),
-      onPressed: () async {
+    return AniFilterChip(
+      icon: getIcon(link.icon),
+      label: link.site,
+      onTap: () async {
         await safeLaunchExternalUrl(link.url, context: context);
       },
     );
   }
 
-  Widget _buildRolesGrid(BuildContext context, List<VoiceActorRoleItemModel> roles, bool isMobile) {
-    return LayoutBuilder(
+  Widget _buildRolesSliverGrid(
+    BuildContext context,
+    List<VoiceActorRoleItemModel> roles,
+  ) {
+    final textScale = MediaQuery.textScalerOf(context).scale(1.0);
+    return SliverLayoutBuilder(
       builder: (context, constraints) {
-        final textScale = MediaQuery.textScalerOf(context).scale(1.0);
-        return GridView.builder(
-          shrinkWrap: true,
-          physics: const NeverScrollableScrollPhysics(),
+        final maxWidth = constraints.crossAxisExtent;
+        return SliverGrid.builder(
+          addAutomaticKeepAlives: false,
+          addRepaintBoundaries: true,
           gridDelegate: AnimeGridDelegate.posterGrid(
-            maxWidth: constraints.maxWidth,
+            maxWidth: maxWidth,
             textScale: textScale,
             targetExtent: 130.0,
             horizontalPadding: 0,
-            crossAxisSpacing: constraints.maxWidth < 600 ? 8 : 12,
+            crossAxisSpacing: maxWidth < 600 ? 8 : 12,
             mainAxisSpacing: 12,
             minColumns: 3,
             maxColumns: 8,
             extraBottomExtent: 28.0,
           ),
           itemCount: roles.length,
-          itemBuilder: (context, index) {
-            final role = roles[index];
-            return _buildRoleCard(context, role);
-          },
+          itemBuilder: (context, index) => _buildRoleCard(context, roles[index]),
         );
       },
     );
@@ -538,14 +657,14 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
           context.push('/search?q=${Uri.encodeComponent(role.animeTitle)}');
         }
       },
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
       child: Container(
         decoration: BoxDecoration(
           color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
           border: Border.all(color: colorScheme.outlineVariant.withValues(alpha: 0.2)),
         ),
-        clipBehavior: Clip.antiAlias,
+        clipBehavior: PlatformGuard.cardClipBehavior,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -556,11 +675,13 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
                 fit: StackFit.expand,
                 children: [
                   role.animeCover != null
-                      ? CachedNetworkImage(
+                      ? AniNetworkImage(
                           imageUrl: role.animeCover!,
+                          memCacheWidth: 280,
                           fit: BoxFit.cover,
-                          placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
-                          errorWidget: (_, _, _) => Container(color: colorScheme.surfaceContainerHighest),
+                          showRetryOnError: false,
+                          placeholder: Container(color: colorScheme.surfaceContainerHighest),
+                          errorWidget: Container(color: colorScheme.surfaceContainerHighest),
                         )
                       : Container(color: colorScheme.surfaceContainerHighest),
 
@@ -573,7 +694,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.75),
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                         ),
                         child: Text(
                           role.format!,
@@ -603,7 +724,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.7),
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                         ),
                         child: Text(
                           '${role.year}',
@@ -640,7 +761,7 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
                       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2.5),
                       decoration: BoxDecoration(
                         color: colorScheme.primaryContainer.withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(6),
+                        borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                       ),
                       child: Row(
                         children: [
@@ -652,10 +773,12 @@ class _VoiceActorDetailScreenState extends ConsumerState<VoiceActorDetailScreen>
                                 child: SizedBox(
                                   width: 14,
                                   height: 14,
-                                  child: CachedNetworkImage(
+                                  child: AniNetworkImage(
                                     imageUrl: role.characterImage!,
+                                    memCacheWidth: 64,
                                     fit: BoxFit.cover,
-                                    errorWidget: (_, _, _) => const Icon(Symbols.person, size: 10),
+                                    showRetryOnError: false,
+                                    errorWidget: const Icon(Symbols.person, size: 10),
                                   ),
                                 ),
                               ),

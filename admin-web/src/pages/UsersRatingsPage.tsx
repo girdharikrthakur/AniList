@@ -1,6 +1,14 @@
-import React, { useMemo, useState } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { adminApi, resetUserTwoFactor } from '../lib/api';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
+import {
+  adminApi,
+  getAdminUserSessions,
+  resetUserTwoFactor,
+  revokeAdminUserSession,
+  revokeAllAdminUserSessions,
+  updateUserProStatus,
+} from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
 import { BulkActionBar } from '../components/BulkActionBar';
 import { PermissionMatrix } from '../components/PermissionMatrix';
@@ -68,6 +76,35 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
   const [permModalUser, setPermModalUser] = useState<AdminUserItem | null>(null);
   const [modalPerms, setModalPerms] = useState<string[]>([]);
 
+  // Active sessions & security events modal state
+  const [sessionsModalUser, setSessionsModalUser] = useState<AdminUserItem | null>(null);
+
+  const createDialogRef = useRef<HTMLDivElement>(null);
+  const permDialogRef = useRef<HTMLDivElement>(null);
+  const sessionsDialogRef = useRef<HTMLDivElement>(null);
+  const createTitleId = useId();
+  const permTitleId = useId();
+  const sessionsTitleId = useId();
+  const newEmailId = useId();
+  const newUsernameId = useId();
+  const newPasswordId = useId();
+
+  useDialogAccessibility({
+    isOpen: createOpen,
+    onClose: () => setCreateOpen(false),
+    containerRef: createDialogRef,
+  });
+  useDialogAccessibility({
+    isOpen: Boolean(permModalUser),
+    onClose: () => setPermModalUser(null),
+    containerRef: permDialogRef,
+  });
+  useDialogAccessibility({
+    isOpen: Boolean(sessionsModalUser),
+    onClose: () => setSessionsModalUser(null),
+    containerRef: sessionsDialogRef,
+  });
+
   const catalogQuery = useQuery({
     queryKey: ['admin-permissions-catalog'],
     queryFn: () => adminApi.getPermissionsCatalog(),
@@ -122,6 +159,41 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
       onToast(res.message);
     },
     onError: (err: unknown) => onToast(errMsg(err, 'Failed to reset 2FA'), 'err'),
+  });
+
+  const proMut = useMutation({
+    mutationFn: ({ userId, isPro }: { userId: number; isPro: boolean }) =>
+      updateUserProStatus(userId, isPro),
+    onSuccess: (u) => {
+      qc.invalidateQueries({ queryKey: ['admin-users'] });
+      onToast(`${u.username} Pro status: ${u.is_pro ? 'Enabled' : 'Disabled'}`);
+    },
+    onError: (err: unknown) => onToast(errMsg(err, 'Failed to update Pro status'), 'err'),
+  });
+
+  const sessionsQuery = useQuery({
+    queryKey: ['admin-user-sessions', sessionsModalUser?.id],
+    queryFn: () => getAdminUserSessions(sessionsModalUser!.id),
+    enabled: Boolean(sessionsModalUser),
+  });
+
+  const revokeOneSessionMut = useMutation({
+    mutationFn: ({ userId, sessionId }: { userId: number; sessionId: number }) =>
+      revokeAdminUserSession(userId, sessionId),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['admin-user-sessions', sessionsModalUser?.id] });
+      onToast(res.message);
+    },
+    onError: (err: unknown) => onToast(errMsg(err, 'Failed to revoke session'), 'err'),
+  });
+
+  const revokeAllSessionsMut = useMutation({
+    mutationFn: (userId: number) => revokeAllAdminUserSessions(userId),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['admin-user-sessions', sessionsModalUser?.id] });
+      onToast(res.message);
+    },
+    onError: (err: unknown) => onToast(errMsg(err, 'Failed to revoke sessions'), 'err'),
   });
 
   const createUserMut = useMutation({
@@ -387,7 +459,7 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
             <div className="flex-1 overflow-auto focus:outline-none" tabIndex={0} role="region" aria-label="User directory table">
               <table className="w-full text-left border-collapse text-xs">
                 <thead className="sticky top-0 z-20 bg-slate-50 dark:bg-[#141b29] border-b border-slate-200 dark:border-white/10 shadow-xs">
-                  <tr className="bg-slate-50 dark:bg-[#141b29] text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+                  <tr className="bg-slate-50 dark:bg-[#141b29] text-[11px] font-semibold uppercase tracking-wider text-slate-600 dark:text-slate-300">
                     <th className="px-4 py-3 w-8 bg-slate-50 dark:bg-[#141b29]">
                       <input
                         type="checkbox"
@@ -460,6 +532,7 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
                             type="checkbox"
                             disabled={!canManageUsers || isSelf}
                             checked={selectedUserIds.has(u.id)}
+                            aria-label={`Select user ${u.username}`}
                             onChange={() =>
                               setSelectedUserIds((prev) => {
                                 const next = new Set(prev);
@@ -490,6 +563,7 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
                             </span>
                           ) : (
                             <CustomSelect
+                              ariaLabel={`Change role for ${u.username}`}
                               disabled={!canManageUsers || isSelf || roleMut.isPending}
                               value={u.role}
                               onChange={(val) => roleMut.mutate({ id: u.id, role: val })}
@@ -565,6 +639,37 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
                         </td>
                         <td className="px-4 py-3 text-right">
                           <div className="inline-flex items-center justify-end gap-1.5">
+                            {canManageUsers && (
+                              <button
+                                type="button"
+                                disabled={proMut.isPending && proMut.variables?.userId === u.id}
+                                onClick={() =>
+                                  proMut.mutate({ userId: u.id, isPro: !u.is_pro })
+                                }
+                                className={`rounded-lg border px-2.5 py-1 text-xs font-semibold transition cursor-pointer disabled:opacity-50 ${
+                                  u.is_pro
+                                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25'
+                                    : 'border-slate-300/80 dark:border-white/15 text-slate-600 dark:text-slate-300 hover:bg-slate-200/70 dark:hover:bg-white/10'
+                                }`}
+                                title="Toggle Pro membership (unlimited edits & PRO badge)"
+                              >
+                                {proMut.isPending && proMut.variables?.userId === u.id
+                                  ? '...'
+                                  : u.is_pro
+                                    ? 'PRO'
+                                    : 'Set Pro'}
+                              </button>
+                            )}
+                            {canManageUsers && (
+                              <button
+                                type="button"
+                                onClick={() => setSessionsModalUser(u)}
+                                className="rounded-lg border border-slate-300/80 dark:border-white/15 bg-slate-100/70 dark:bg-white/[0.04] hover:bg-slate-200/80 dark:hover:bg-white/10 text-slate-700 dark:text-slate-200 px-2.5 py-1 text-xs font-medium transition cursor-pointer"
+                                title="Inspect active device sessions and security log"
+                              >
+                                Sessions
+                              </button>
+                            )}
                             {canManageUsers && u.is_two_factor_enabled && (
                               <button
                                 type="button"
@@ -623,13 +728,23 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
 
       {/* Create User + Permissions Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <div
+          ref={createDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={createTitleId}
+          tabIndex={-1}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setCreateOpen(false);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        >
           <div className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-5 py-3.5">
-              <div className="flex items-center gap-2 font-bold text-sm">
+              <h3 id={createTitleId} className="flex items-center gap-2 font-bold text-sm text-slate-900 dark:text-white">
                 <IconUserPlus className="h-4 w-4 text-orange-500" />
                 Create User &amp; Assign Permissions
-              </div>
+              </h3>
               <AppButton
                 type="button"
                 variant="icon"
@@ -644,8 +759,9 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
             <div className="p-5 space-y-4 max-h-[80vh] overflow-y-auto text-xs">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block font-medium text-slate-500 mb-1">Email *</label>
+                  <label htmlFor={newEmailId} className="block font-medium text-slate-500 mb-1">Email *</label>
                   <input
+                    id={newEmailId}
                     type="email"
                     value={newEmail}
                     onChange={(e) => setNewEmail(e.target.value)}
@@ -654,8 +770,9 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-500 mb-1">Username *</label>
+                  <label htmlFor={newUsernameId} className="block font-medium text-slate-500 mb-1">Username *</label>
                   <input
+                    id={newUsernameId}
                     value={newUsername}
                     onChange={(e) => setNewUsername(e.target.value)}
                     placeholder="editorial_lead"
@@ -663,9 +780,10 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
                   />
                 </div>
                 <div>
-                  <label className="block font-medium text-slate-500 mb-1">Initial Password *</label>
+                  <label htmlFor={newPasswordId} className="block font-medium text-slate-500 mb-1">Initial Password *</label>
                   <div className="flex gap-1.5">
                     <input
+                      id={newPasswordId}
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
                       className="flex-1 rounded-lg border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] px-3 py-2 font-mono outline-none focus:border-orange-500"
@@ -766,14 +884,24 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
 
       {/* Edit Existing User Permissions Modal */}
       {permModalUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm">
+        <div
+          ref={permDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={permTitleId}
+          tabIndex={-1}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setPermModalUser(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+        >
           <div className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200 dark:border-white/10 overflow-hidden">
             <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-5 py-3.5">
               <div>
-                <div className="font-bold text-sm flex items-center gap-2">
+                <h3 id={permTitleId} className="font-bold text-sm flex items-center gap-2 text-slate-900 dark:text-white">
                   <IconKeyRound className="h-4 w-4 text-orange-500" />
                   Permissions for {permModalUser.username}
-                </div>
+                </h3>
                 <div className="text-[11px] text-slate-400">
                   Role: {permModalUser.role} · {permModalUser.email}
                 </div>
@@ -827,6 +955,174 @@ export const UsersRatingsPage: React.FC<UsersRatingsPageProps> = ({
                 leftIcon={!savePermsMut.isPending ? <IconCheck className="h-3.5 w-3.5" /> : undefined}
               >
                 {savePermsMut.isPending ? 'Saving...' : 'Save Permissions'}
+              </AppButton>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {sessionsModalUser && (
+        <div
+          ref={sessionsDialogRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={sessionsTitleId}
+          tabIndex={-1}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setSessionsModalUser(null);
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-sm"
+        >
+          <div className="glass-surface-overlay w-full max-w-2xl rounded-2xl border border-slate-200/80 dark:border-white/10 overflow-hidden">
+            <div className="flex items-center justify-between border-b border-slate-200/80 dark:border-white/10 px-5 py-3.5">
+              <div className="space-y-0.5">
+                <h3 id={sessionsTitleId} className="text-sm font-semibold text-slate-900 dark:text-white flex items-center gap-2">
+                  <IconShield className="h-4 w-4 text-orange-500" />
+                  <span>Active Sessions — {sessionsModalUser.username}</span>
+                </h3>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {sessionsQuery.data?.is_staff_capped
+                    ? `Staff role (${sessionsModalUser.role}): capped at ${sessionsQuery.data.max_concurrent_sessions ?? 5} concurrent device(s).`
+                    : `Member role (${sessionsModalUser.role}): unlimited concurrent devices with isolated token families.`}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSessionsModalUser(null)}
+                className="rounded-lg p-1 text-slate-500 hover:bg-slate-200/60 dark:hover:bg-white/10 cursor-pointer"
+                aria-label="Close sessions dialog"
+              >
+                <IconX className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="max-h-[65vh] overflow-y-auto p-5 space-y-4 text-xs">
+              {sessionsQuery.isLoading ? (
+                <div className="py-6 text-center text-slate-500">Loading sessions...</div>
+              ) : sessionsQuery.isError ? (
+                <div className="py-4 text-rose-500">
+                  {errMsg(sessionsQuery.error, 'Failed to load sessions')}
+                </div>
+              ) : (
+                <>
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        Active Devices ({sessionsQuery.data?.sessions.length ?? 0})
+                      </span>
+                      {(sessionsQuery.data?.sessions.length ?? 0) > 0 && (
+                        <AppButton
+                          type="button"
+                          variant="destructive"
+                          size="sm"
+                          isLoading={revokeAllSessionsMut.isPending}
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: `Sign out all devices for "${sessionsModalUser.username}"?`,
+                              message: 'Every active refresh token and session ID will be immediately revoked.',
+                              confirmLabel: 'Revoke All',
+                              variant: 'danger',
+                            });
+                            if (ok) {
+                              revokeAllSessionsMut.mutate(sessionsModalUser.id);
+                            }
+                          }}
+                        >
+                          Revoke All
+                        </AppButton>
+                      )}
+                    </div>
+                    {(sessionsQuery.data?.sessions.length ?? 0) === 0 ? (
+                      <div className="rounded-lg border border-slate-200/70 dark:border-white/10 px-3 py-3 text-slate-500">
+                        No active device sessions.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200/70 dark:divide-white/10 rounded-lg border border-slate-200/70 dark:border-white/10">
+                        {sessionsQuery.data!.sessions.map((s) => (
+                          <div key={s.id} className="flex items-center justify-between gap-3 px-3 py-2.5">
+                            <div className="min-w-0">
+                              <div className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                                {s.device_name} <span className="text-[10px] font-mono text-slate-400 uppercase">{s.device_type}</span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono">
+                                IP: {s.last_ip_address || s.ip_address || 'Unknown'} | Active: {new Date(s.last_used_at || s.created_at).toLocaleString()}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              disabled={revokeOneSessionMut.isPending}
+                              onClick={() => revokeOneSessionMut.mutate({ userId: sessionsModalUser.id, sessionId: s.id })}
+                              className="shrink-0 rounded-lg border border-rose-500/30 px-2.5 py-1 text-[11px] font-medium text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                            >
+                              Revoke
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="space-y-2">
+                    <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                      Recent Security Events ({sessionsQuery.data?.security_events.length ?? 0})
+                    </span>
+                    {(sessionsQuery.data?.security_events.length ?? 0) === 0 ? (
+                      <div className="rounded-lg border border-slate-200/70 dark:border-white/10 px-3 py-3 text-slate-500">
+                        No security events recorded yet.
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200/70 dark:divide-white/10 rounded-lg border border-slate-200/70 dark:border-white/10">
+                        {sessionsQuery.data!.security_events.map((ev) => (
+                          <div key={ev.id} className="px-3 py-2 flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span
+                                  className={`px-1.5 py-0.5 rounded text-[9px] font-mono font-bold uppercase ${
+                                    ev.severity === 'critical'
+                                      ? 'bg-rose-500/15 text-rose-500'
+                                      : ev.severity === 'warning'
+                                      ? 'bg-amber-500/15 text-amber-500'
+                                      : 'bg-blue-500/15 text-blue-500'
+                                  }`}
+                                >
+                                  {ev.severity}
+                                </span>
+                                <span className="font-medium text-slate-800 dark:text-slate-200">
+                                  {ev.event_type}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono truncate">
+                                {ev.device_name || 'Unknown Device'} | {ev.ip_address || 'Unknown IP'}
+                              </div>
+                            </div>
+                            <span className="shrink-0 text-[10px] font-mono text-slate-400">
+                              {new Date(ev.created_at).toLocaleString()}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-slate-200/80 dark:border-white/10 px-5 py-3 text-xs">
+              <AppButton
+                type="button"
+                variant="secondary"
+                size="sm"
+                leftIcon={<IconRefresh className="h-3.5 w-3.5" />}
+                onClick={() => sessionsQuery.refetch()}
+              >
+                Refresh
+              </AppButton>
+              <AppButton
+                type="button"
+                size="sm"
+                onClick={() => setSessionsModalUser(null)}
+              >
+                Done
               </AppButton>
             </div>
           </div>

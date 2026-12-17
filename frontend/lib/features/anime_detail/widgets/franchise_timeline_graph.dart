@@ -1,15 +1,16 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/router/guarded_navigation.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
-import 'package:anitrack/core/utils/external_url_launcher.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/features/watchlist/models/watchlist_model.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
+import 'package:anitrack/shared/widgets/ani_horizontal_scroll_arrows.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 enum FranchiseOrderMode { release, story, canon }
@@ -25,8 +26,6 @@ class _TimelineNode {
   final String? coverImage;
   final int? anilistId;
   final int? malId;
-  final String? externalUrl;
-  final bool isMangaOrNovel;
   final bool isCurrent;
   final bool isCanonCore;
   final int storyOrderWeight;
@@ -42,8 +41,6 @@ class _TimelineNode {
     this.coverImage,
     this.anilistId,
     this.malId,
-    this.externalUrl,
-    this.isMangaOrNovel = false,
     this.isCurrent = false,
     this.isCanonCore = true,
     this.storyOrderWeight = 0,
@@ -88,7 +85,7 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
         upper.contains('MAIN');
   }
 
-  List<_TimelineNode> _buildNodes() {
+  List<_TimelineNode> _buildNodes(List<AnimeRelationModel> animeRelations) {
     final anime = widget.anime;
     final currentNode = _TimelineNode(
       animeId: anime.id,
@@ -105,14 +102,11 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
       storyOrderWeight: 0,
     );
 
-    final relNodes = anime.relations.map((rel) {
-      final isSourcePrint = rel.isMangaOrNovel;
+    final relNodes = animeRelations.map((rel) {
       return _TimelineNode(
-        animeId: isSourcePrint ? null : rel.animeId,
+        animeId: rel.animeId,
         title: rel.title,
-        relationLabel: isSourcePrint
-            ? 'SOURCE (${rel.relation.toUpperCase()})'
-            : rel.relation.toUpperCase(),
+        relationLabel: rel.relation.toUpperCase(),
         format: rel.type ?? rel.mediaType,
         year: rel.seasonYear,
         episodes: rel.episodes,
@@ -120,8 +114,6 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
         coverImage: rel.coverImage,
         anilistId: rel.anilistId,
         malId: rel.malId,
-        externalUrl: rel.url,
-        isMangaOrNovel: isSourcePrint,
         isCurrent: false,
         isCanonCore: rel.isCanon ?? _isCanonRelation(rel.relation),
         storyOrderWeight: rel.storyOrderWeight ?? _weightForRelation(rel.relation),
@@ -159,8 +151,9 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final anime = widget.anime;
+    final animeRelations = anime.animeWatchOrderRelations;
 
-    if (anime.relations.isEmpty) {
+    if (animeRelations.isEmpty) {
       return const SizedBox.shrink();
     }
 
@@ -169,7 +162,7 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
         ? watchlistState.data.items
         : <WatchlistEntryModel>[];
 
-    final nodes = _buildNodes();
+    final nodes = _buildNodes(animeRelations);
     final sequelNodes = nodes.where((n) => n.relationLabel.contains('SEQUEL')).toList();
     final nextSequel = sequelNodes.isNotEmpty ? sequelNodes.first : null;
     final isNearEndOrDone = widget.currentWatchlistEntry != null &&
@@ -188,7 +181,7 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
             const SizedBox(width: 8),
             Expanded(
               child: Text(
-                'Franchise Watch Order (${anime.relations.length})',
+                'Franchise Watch Order (${animeRelations.length})',
                 style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
               ),
             ),
@@ -269,7 +262,7 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                     decoration: BoxDecoration(
                       color: colorScheme.primary.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     ),
                     child: Text(
                       'Open Sequel',
@@ -297,28 +290,32 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
                 : 210.0;
             return SizedBox(
               height: isNarrow ? 148 : 158,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: nodes.length,
-                separatorBuilder: (_, index) => SizedBox(
-                  width: connectorW,
-                  child: CustomPaint(
-                    painter: _BezierConnectorPainter(
-                      color: colorScheme.primary.withValues(alpha: 0.55),
+              child: AniHorizontalScrollArrows(
+                arrowSize: 28,
+                builder: (context, scrollCtrl) => ListView.separated(
+                  controller: scrollCtrl,
+                  scrollDirection: Axis.horizontal,
+                  itemCount: nodes.length,
+                  separatorBuilder: (_, index) => SizedBox(
+                    width: connectorW,
+                    child: CustomPaint(
+                      painter: _BezierConnectorPainter(
+                        color: colorScheme.primary.withValues(alpha: 0.55),
+                      ),
                     ),
                   ),
-                ),
-                itemBuilder: (context, index) {
-                  final node = nodes[index];
-                  final WatchlistEntryModel? matchEntry = _findWatchlistMatch(watchlistItems, node);
+                  itemBuilder: (context, index) {
+                    final node = nodes[index];
+                    final WatchlistEntryModel? matchEntry = _findWatchlistMatch(watchlistItems, node);
 
-                  return _FranchiseNodeCard(
-                    node: node,
-                    cardWidth: nodeW,
-                    watchlistEntry: matchEntry,
-                    onTap: () => _openNode(context, node),
-                  );
-                },
+                    return _FranchiseNodeCard(
+                      node: node,
+                      cardWidth: nodeW,
+                      watchlistEntry: matchEntry,
+                      onTap: () => _openNode(context, node),
+                    );
+                  },
+                ),
               ),
             );
           },
@@ -350,21 +347,6 @@ class _FranchiseTimelineGraphState extends ConsumerState<FranchiseTimelineGraph>
 
   Future<void> _openNode(BuildContext context, _TimelineNode node) async {
     if (node.isCurrent || _isResolvingNode) return;
-    if (node.isMangaOrNovel) {
-      final targetUrl = node.externalUrl ??
-          (node.anilistId != null
-              ? 'https://anilist.co/manga/${node.anilistId}'
-              : null);
-      if (targetUrl != null && targetUrl.isNotEmpty) {
-        await safeLaunchExternalUrl(targetUrl, context: context);
-      } else if (context.mounted) {
-        InAppNotification.info(
-          context,
-          'Source reference "${node.title}" has no external link available.',
-        );
-      }
-      return;
-    }
     if (node.animeId != null && node.animeId! > 0) {
       await GuardedNavigation.openAnimeDetail(
         context,
@@ -413,8 +395,9 @@ class _ModeButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final chipRadius = AniSurfaceStyle.chipBorderRadiusOf(context);
     return InkWell(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: chipRadius,
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
@@ -422,7 +405,7 @@ class _ModeButton extends StatelessWidget {
           color: selected
               ? colorScheme.primary.withValues(alpha: 0.16)
               : AppSurfaces.panelFill(context),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: chipRadius,
           border: Border.all(
             color: selected
                 ? colorScheme.primary.withValues(alpha: 0.55)
@@ -492,11 +475,11 @@ class _FranchiseNodeCard extends StatelessWidget {
       width: cardWidth,
       child: GlassContainer(
         padding: EdgeInsets.zero,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
         enableBlur: false,
         customBorder: Border.all(color: borderColor),
         child: InkWell(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
           onTap: onTap,
           child: Padding(
             padding: EdgeInsets.all(isCompact ? 7 : 10),
@@ -516,7 +499,7 @@ class _FranchiseNodeCard extends StatelessWidget {
                           color: node.isCurrent
                               ? colorScheme.primary.withValues(alpha: 0.18)
                               : AppSurfaces.panelFill(context),
-                          borderRadius: BorderRadius.circular(5),
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                         ),
                         child: Text(
                           node.relationLabel,
@@ -541,7 +524,7 @@ class _FranchiseNodeCard extends StatelessWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
                         decoration: BoxDecoration(
                           color: AppColors.adaptAccent(context, const Color(0xFFFBBF24)).withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                           border: Border.all(color: AppColors.adaptAccent(context, const Color(0xFFFBBF24)).withValues(alpha: 0.35)),
                         ),
                         child: Text(
@@ -562,15 +545,19 @@ class _FranchiseNodeCard extends StatelessWidget {
                 if (isCompact) ...[
                   Expanded(
                     child: ClipRRect(
-                      borderRadius: BorderRadius.circular(7),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                        context,
+                        compact: true,
+                      ),
                       child: SizedBox(
                         width: double.infinity,
                         child: node.coverImage != null
-                            ? CachedNetworkImage(
+                            ? AniNetworkImage(
                                 imageUrl: node.coverImage!,
                                 memCacheWidth: 140,
                                 fit: BoxFit.cover,
-                                errorWidget: (_, _, _) => Container(
+                                showRetryOnError: false,
+                                errorWidget: Container(
                                   color: colorScheme.surfaceContainerHighest,
                                   child: const Icon(Symbols.movie, size: 16),
                                 ),
@@ -598,16 +585,20 @@ class _FranchiseNodeCard extends StatelessWidget {
                     child: Row(
                       children: [
                         ClipRRect(
-                          borderRadius: BorderRadius.circular(7),
+                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                            context,
+                            compact: true,
+                          ),
                           child: SizedBox(
                             width: 48,
                             height: 68,
                             child: node.coverImage != null
-                                ? CachedNetworkImage(
+                                ? AniNetworkImage(
                                     imageUrl: node.coverImage!,
                                     memCacheWidth: 140,
                                     fit: BoxFit.cover,
-                                    errorWidget: (_, _, _) => Container(
+                                    showRetryOnError: false,
+                                    errorWidget: Container(
                                       color: colorScheme.surfaceContainerHighest,
                                       child: const Icon(Symbols.movie, size: 18),
                                     ),
@@ -666,11 +657,7 @@ class _FranchiseNodeCard extends StatelessWidget {
                   )
                 else
                   Text(
-                    node.isCurrent
-                        ? 'Viewing Now'
-                        : (node.isMangaOrNovel
-                            ? 'Open Source Reference'
-                            : 'Tap to explore'),
+                    node.isCurrent ? 'Viewing Now' : 'Tap to explore',
                     style: TextStyle(
                       fontSize: 10,
                       color: colorScheme.onSurfaceVariant.withValues(alpha: 0.7),

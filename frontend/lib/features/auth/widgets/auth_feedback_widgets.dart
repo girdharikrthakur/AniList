@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/features/auth/utils/auth_validators.dart';
 
 enum AuthBannerTone { warning, info, error }
@@ -42,7 +43,7 @@ class AuthWarningBanner extends StatelessWidget {
       padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 9),
       decoration: BoxDecoration(
         color: accent.withValues(alpha: 0.11),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
         border: Border.all(color: accent.withValues(alpha: 0.35)),
       ),
       child: Row(
@@ -140,7 +141,7 @@ class PasswordRequirementsChecklist extends StatelessWidget {
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
           decoration: BoxDecoration(
             color: cs.surfaceContainerHighest.withValues(alpha: 0.35),
-            borderRadius: BorderRadius.circular(10),
+            borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
             border: Border.all(
               color: (edgeSpaceWarning || mismatchWarning)
                   ? AppColors.adaptAccent(context, Colors.amber.shade700)

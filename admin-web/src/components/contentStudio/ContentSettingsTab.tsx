@@ -1,18 +1,18 @@
 import React, { useState, useEffect } from 'react';
 import {
   IconSettings,
-  IconCheckCircle,
-  IconAlertTriangle,
   IconRefresh,
-  IconLayers,
-  IconSliders,
+  IconAlertTriangle,
 } from '../MinimalistIcons';
+import { CustomSelect } from '../CustomDropdown';
 import { LlmProviderConfigPanel } from '../LlmProviderConfigPanel';
 import type { ContentStudioSettings, LlmProviderType } from '../../types/admin';
 
 interface ContentSettingsTabProps {
   settings?: ContentStudioSettings;
   isLoading: boolean;
+  isSaving?: boolean;
+  canEdit?: boolean;
   onSaveSettings: (settings: Partial<ContentStudioSettings>) => void;
   onToast: (msg: string, type?: 'success' | 'error') => void;
 }
@@ -20,6 +20,8 @@ interface ContentSettingsTabProps {
 export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
   settings,
   isLoading,
+  isSaving = false,
+  canEdit = true,
   onSaveSettings,
   onToast,
 }) => {
@@ -50,6 +52,9 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
   const [defaultAudience, setDefaultAudience] = useState<string>(
     settings?.default_audience ?? 'lore'
   );
+  const [minOpportunityScore, setMinOpportunityScore] = useState<number>(
+    settings?.min_opportunity_score ?? 75
+  );
   const [autoFactCheck, setAutoFactCheck] = useState<boolean>(
     settings?.auto_fact_check ?? true
   );
@@ -72,21 +77,29 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
       setOllamaEndpoint(settings.ollama_endpoint);
       setDefaultTone(settings.default_tone);
       setDefaultAudience(settings.default_audience);
+      setMinOpportunityScore(settings.min_opportunity_score ?? 75);
       setAutoFactCheck(settings.auto_fact_check);
     }
   }, [settings]);
 
-  const totalWeight =
-    internalInterest +
-    momentum +
-    externalSignals +
-    contentGap +
-    searchInterest +
-    freshness;
+  const totalWeight = Number(
+    (
+      internalInterest +
+      momentum +
+      externalSignals +
+      contentGap +
+      searchInterest +
+      freshness
+    ).toFixed(2)
+  );
 
   const handleSave = (e: React.FormEvent) => {
     e.preventDefault();
-    if (totalWeight !== 100) {
+    if (!canEdit) {
+      onToast('You do not have permission (settings:write) to save Content Studio settings', 'error');
+      return;
+    }
+    if (Math.abs(totalWeight - 100) > 0.01) {
       onToast(`Signal weights must sum to exactly 100% (currently ${totalWeight}%)`, 'error');
       return;
     }
@@ -109,6 +122,7 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
       ollama_endpoint: ollamaEndpoint,
       default_tone: defaultTone,
       default_audience: defaultAudience,
+      min_opportunity_score: minOpportunityScore,
       auto_fact_check: autoFactCheck,
     });
   };
@@ -142,13 +156,24 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
         </div>
 
         <button
+          type="button"
+          disabled={!canEdit}
           onClick={handleResetDefaults}
-          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition"
+          className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 transition disabled:opacity-50"
         >
           <IconRefresh size={13} />
           <span>Restore Default Weights</span>
         </button>
       </div>
+
+      {!canEdit && (
+        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-700 dark:text-amber-300 flex items-center gap-2">
+          <IconAlertTriangle size={15} className="shrink-0" />
+          <span>
+            Read-only mode: your role does not include <code>settings:write</code> permission. Contact a Super Admin to save configuration changes.
+          </span>
+        </div>
+      )}
 
       <form onSubmit={handleSave} className="space-y-6">
         {/* Signal Weight Tuning Card */}
@@ -189,11 +214,13 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="Internal User Interest weight percentage"
                 min="0"
-                max="50"
+                max="100"
+                disabled={!canEdit}
                 value={internalInterest}
                 onChange={(e) => setInternalInterest(Number(e.target.value))}
-                className="w-full accent-orange-600 cursor-pointer"
+                className="w-full accent-orange-600 cursor-pointer disabled:opacity-50"
               />
               <p className="text-[11px] text-slate-500">
                 Watchlist adds, anime catalog page views, and character bookmark rates.
@@ -212,11 +239,13 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="Momentum and Velocity weight percentage"
                 min="0"
-                max="50"
+                max="100"
+                disabled={!canEdit}
                 value={momentum}
                 onChange={(e) => setMomentum(Number(e.target.value))}
-                className="w-full accent-emerald-600 cursor-pointer"
+                className="w-full accent-emerald-600 cursor-pointer disabled:opacity-50"
               />
               <p className="text-[11px] text-slate-500">
                 Week-over-week growth acceleration across user activity events.
@@ -235,14 +264,16 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="External Signals weight percentage"
                 min="0"
-                max="50"
+                max="100"
+                disabled={!canEdit}
                 value={externalSignals}
                 onChange={(e) => setExternalSignals(Number(e.target.value))}
-                className="w-full accent-blue-600 cursor-pointer"
+                className="w-full accent-blue-600 cursor-pointer disabled:opacity-50"
               />
               <p className="text-[11px] text-slate-500">
-                Reddit discussions, AniList trending tags, and social volume.
+                AniList/MAL average rating, tracking popularity, trending rank, and IMDb score.
               </p>
             </div>
 
@@ -258,11 +289,13 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="Content Gap and Underserved Topics weight percentage"
                 min="0"
-                max="50"
+                max="100"
+                disabled={!canEdit}
                 value={contentGap}
                 onChange={(e) => setContentGap(Number(e.target.value))}
-                className="w-full accent-purple-600 cursor-pointer"
+                className="w-full accent-purple-600 cursor-pointer disabled:opacity-50"
               />
               <p className="text-[11px] text-slate-500">
                 High user search volume with low competition and few published guides.
@@ -281,11 +314,13 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="Search Intent and Queries weight percentage"
                 min="0"
-                max="50"
+                max="100"
+                disabled={!canEdit}
                 value={searchInterest}
                 onChange={(e) => setSearchInterest(Number(e.target.value))}
-                className="w-full accent-amber-600 cursor-pointer"
+                className="w-full accent-amber-600 cursor-pointer disabled:opacity-50"
               />
               <p className="text-[11px] text-slate-500">
                 Direct in-app search query frequency and zero-result search spikes.
@@ -304,11 +339,13 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
               </div>
               <input
                 type="range"
+                aria-label="Freshness and News Recency weight percentage"
                 min="0"
-                max="50"
+                max="100"
+                disabled={!canEdit}
                 value={freshness}
                 onChange={(e) => setFreshness(Number(e.target.value))}
-                className="w-full accent-rose-600 cursor-pointer"
+                className="w-full accent-rose-600 cursor-pointer disabled:opacity-50"
               />
               <p className="text-[11px] text-slate-500">
                 Recency of official releases, trailers, or studio broadcast announcements.
@@ -321,6 +358,7 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
         <LlmProviderConfigPanel
           externalSettings={settings}
           showSaveButton={false}
+          disabled={!canEdit}
           onToast={(msg, tone) => onToast(msg, tone === 'err' ? 'error' : 'success')}
           onFieldChange={(partial) => {
             if (partial.llm_provider) setLlmProvider(partial.llm_provider);
@@ -334,13 +372,80 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
           }}
         />
 
-        <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141b29]/80 p-5 backdrop-blur-md shadow-xs">
-          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer">
+        {/* Editorial Generation Defaults */}
+        <div className="rounded-2xl border border-slate-200/80 dark:border-white/[0.08] bg-white/70 dark:bg-[#141b29]/80 p-5 backdrop-blur-md shadow-xs space-y-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+              Default Production &amp; Filtering Preferences
+            </h3>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              Defaults pre-filled in Content Generator and opportunity thresholds
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+            <div className="space-y-1">
+              <label className="font-semibold text-slate-700 dark:text-slate-300">
+                Default Editorial Tone
+              </label>
+              <CustomSelect
+                value={defaultTone}
+                onChange={setDefaultTone}
+                disabled={!canEdit}
+                size="md"
+                className="w-full"
+                options={[
+                  { value: 'analytical', label: 'Analytical & Insightful' },
+                  { value: 'hype', label: 'High Energy & Hype' },
+                  { value: 'storyteller', label: 'Narrative & Emotion-Driven' },
+                  { value: 'critical', label: 'Debate Trigger & Critical' },
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-semibold text-slate-700 dark:text-slate-300">
+                Default Target Audience
+              </label>
+              <CustomSelect
+                value={defaultAudience}
+                onChange={setDefaultAudience}
+                disabled={!canEdit}
+                size="md"
+                className="w-full"
+                options={[
+                  { value: 'general', label: 'General / Casual Anime Watchers' },
+                  { value: 'lore', label: 'Lore Enthusiasts & Manga Readers' },
+                  { value: 'hardcore', label: 'Battle Power Scalers & Critics' },
+                  { value: 'industry', label: 'Animation Sakuga & Studio Craft' },
+                ]}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="csettings-min-opp-score" className="font-semibold text-slate-700 dark:text-slate-300">
+                Min Opportunity Score ({minOpportunityScore})
+              </label>
+              <input
+                id="csettings-min-opp-score"
+                type="number"
+                min={0}
+                max={100}
+                disabled={!canEdit}
+                value={minOpportunityScore}
+                onChange={(e) => setMinOpportunityScore(Math.max(0, Math.min(100, Number(e.target.value))))}
+                className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-slate-50 dark:bg-white/[0.03] p-2.5 text-xs font-mono text-slate-900 dark:text-white disabled:opacity-50"
+              />
+            </div>
+          </div>
+
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 dark:text-slate-300 cursor-pointer pt-1">
             <input
               type="checkbox"
+              disabled={!canEdit}
               checked={autoFactCheck}
               onChange={(e) => setAutoFactCheck(e.target.checked)}
-              className="h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500"
+              className="h-4 w-4 rounded border-slate-300 text-orange-600 focus:ring-orange-500 disabled:opacity-50"
             />
             <span>Automated Cross-Verification Against Fact-Check Database</span>
           </label>
@@ -350,9 +455,11 @@ export const ContentSettingsTab: React.FC<ContentSettingsTabProps> = ({
         <div className="flex items-center justify-end gap-3">
           <button
             type="submit"
-            className="rounded-xl bg-orange-600 px-6 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-orange-500 transition"
+            disabled={!canEdit || isSaving || isLoading}
+            className="inline-flex items-center gap-2 rounded-xl bg-orange-600 px-6 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-orange-500 transition disabled:opacity-50"
           >
-            Save Configuration
+            {isSaving && <IconRefresh size={13} className="animate-spin" />}
+            <span>{isSaving ? 'Saving Configuration...' : 'Save Configuration'}</span>
           </button>
         </div>
       </form>

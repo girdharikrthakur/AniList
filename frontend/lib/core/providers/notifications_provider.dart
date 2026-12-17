@@ -81,6 +81,25 @@ class AppNotification {
     return match != null ? int.tryParse(match.group(1)!) : null;
   }
 
+  static DateTime _parseServerTimestamp(String? raw) {
+    if (raw == null || raw.trim().isEmpty) return DateTime.now();
+    final trimmed = raw.trim();
+    final hasExplicitZone = RegExp(r'(Z|[+-]\d{2}:?\d{2})$').hasMatch(trimmed);
+    final parsed = DateTime.tryParse(trimmed);
+    if (parsed == null) return DateTime.now();
+    if (hasExplicitZone) return parsed.toLocal();
+    return DateTime.utc(
+      parsed.year,
+      parsed.month,
+      parsed.day,
+      parsed.hour,
+      parsed.minute,
+      parsed.second,
+      parsed.millisecond,
+      parsed.microsecond,
+    ).toLocal();
+  }
+
   factory AppNotification.fromServerJson(Map<String, dynamic> json) {
     final idNum = (json['id'] as num?)?.toInt() ?? 0;
     final createdRaw = json['created_at'] as String?;
@@ -98,9 +117,7 @@ class AppNotification {
       title: (json['title'] as String?) ?? 'AniTrack Update',
       body: (json['body'] as String?) ?? '',
       type: typeFromServerCategory(json['category'] as String?),
-      createdAt: (createdRaw != null ? DateTime.tryParse(createdRaw) : null)
-              ?.toLocal() ??
-          DateTime.now(),
+      createdAt: _parseServerTimestamp(createdRaw),
       route: resolvedRoute,
       imageUrl: resolveMediaUrl(json['image_url']),
       animeId: parsedAnimeId,
@@ -189,10 +206,31 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
   int? _registeredUserId;
   bool _fetching = false;
   DateTime? _lastFetchAt;
+  Timer? _pollTimer;
+  Map<int, String> _cachedHiveCoverById = const {};
+  Map<String, int> _cachedHiveIdByTitle = const {};
+  DateTime? _hiveIndexBuiltAt;
 
   NotificationsNotifier(this._ref) : super(const NotificationsState()) {
     _rebuild();
     Future.microtask(syncFromServer);
+  }
+
+  void startPolling() {
+    _pollTimer?.cancel();
+    _pollTimer = Timer.periodic(const Duration(seconds: 30), (_) {
+      if (!mounted) return;
+      if (_ref.read(authStateProvider) is Authenticated) {
+        unawaited(syncFromServer(force: true));
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _pollTimer?.cancel();
+    _pollTimer = null;
+    super.dispose();
   }
 
   String get _readIdsKey {
@@ -315,11 +353,12 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
           : const <int>{};
       final subscribedIds = subs.subscriptions.keys.toSet();
       final List<AiringScheduleItem> todayAiring = scheduleAsync.value ?? [];
+      final now = DateTime.now();
       for (final item in todayAiring) {
         final isSub = subscribedIds.contains(item.animeId);
         final isWatching = watchingIds.contains(item.animeId);
         if (!isSub && !isWatching) continue;
-        final isSoon = item.timeUntilAiring > 0;
+        final isSoon = item.airingDateTime.isAfter(now);
         final notifType = !isSoon
             ? AppNotificationType.episodeDrop
             : isSub
@@ -473,18 +512,66 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
         );
       }
     }
-    try {
-      for (final rawMap in _ref.read(dataCacheServiceProvider).readCachedAnimeMaps()) {
-        final id = (rawMap['id'] as num?)?.toInt();
-        if (id == null) continue;
-        registerAnime(
-          id: id,
-          cover: (rawMap['cover_image_medium'] ?? rawMap['cover_image_large']) as String?,
-          titleRomaji: rawMap['title_romaji'] as String?,
-          titleEnglish: rawMap['title_english'] as String?,
-        );
+
+    // Only touch the Hive catalog index if an item still lacks an ID or cover
+    // after checking in-memory watchlist + schedule providers.
+    final stillUnresolved = items.any((n) {
+      if (n.type == AppNotificationType.verification ||
+          n.type == AppNotificationType.blogNews) {
+        return false;
       }
-    } catch (_) {}
+      var aid = n.animeId ?? AppNotification.parseAnimeIdFromRoute(n.route);
+      if (aid == null) {
+        final candidate = _extractCandidateTitle(n);
+        if (candidate != null) aid = idByTitle[candidate];
+      }
+      final hasCover = (n.imageUrl != null && n.imageUrl!.isNotEmpty) ||
+          (aid != null && coverById.containsKey(aid));
+      final hasRoute =
+          (n.route != null && n.route!.trim().isNotEmpty) || aid != null;
+      return !hasCover || !hasRoute;
+    });
+
+    if (stillUnresolved) {
+      final now = DateTime.now();
+      final indexStale = _hiveIndexBuiltAt == null ||
+          now.difference(_hiveIndexBuiltAt!).inSeconds >= 60;
+      if (indexStale) {
+        final hiveCovers = <int, String>{};
+        final hiveTitles = <String, int>{};
+        try {
+          for (final rawMap
+              in _ref.read(dataCacheServiceProvider).readCachedAnimeMaps()) {
+            final id = (rawMap['id'] as num?)?.toInt();
+            if (id == null) continue;
+            final resolvedCover = resolveMediaUrl(
+              (rawMap['cover_image_medium'] ?? rawMap['cover_image_large'])
+                  as String?,
+            );
+            if (resolvedCover != null && resolvedCover.isNotEmpty) {
+              hiveCovers.putIfAbsent(id, () => resolvedCover);
+            }
+            final romaji = rawMap['title_romaji'] as String?;
+            if (romaji != null && romaji.trim().isNotEmpty) {
+              hiveTitles.putIfAbsent(romaji.trim().toLowerCase(), () => id);
+            }
+            final english = rawMap['title_english'] as String?;
+            if (english != null && english.trim().isNotEmpty) {
+              hiveTitles.putIfAbsent(english.trim().toLowerCase(), () => id);
+            }
+          }
+        } catch (_) {}
+        _cachedHiveCoverById = hiveCovers;
+        _cachedHiveIdByTitle = hiveTitles;
+        _hiveIndexBuiltAt = now;
+      }
+      for (final e in _cachedHiveCoverById.entries) {
+        coverById.putIfAbsent(e.key, () => e.value);
+      }
+      for (final e in _cachedHiveIdByTitle.entries) {
+        idByTitle.putIfAbsent(e.key, () => e.value);
+      }
+    }
 
     return items.map((n) {
       if (n.type == AppNotificationType.verification ||
@@ -530,8 +617,8 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
     }
 
     final now = DateTime.now();
+    if (_fetching) return;
     if (!force &&
-        _fetching &&
         _lastFetchAt != null &&
         now.difference(_lastFetchAt!).inSeconds < 10) {
       return;
@@ -732,6 +819,7 @@ class NotificationsNotifier extends StateNotifier<NotificationsState> {
 final notificationsProvider =
     StateNotifierProvider<NotificationsNotifier, NotificationsState>((ref) {
   final notifier = NotificationsNotifier(ref);
+  notifier.startPolling();
   ref.listen(currentUserProvider, (prev, next) {
     notifier.refreshFromContext();
     if (prev?.id != next?.id) {

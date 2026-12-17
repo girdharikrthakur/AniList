@@ -1007,6 +1007,12 @@ class AppLocalizationsJa extends AppLocalizations {
   String get upcomingViewAll => 'すべての新作予定を表示';
 
   @override
+  String get upcomingViewAllShort => 'すべて表示';
+
+  @override
+  String get upcomingBackToHome => '公開予定ホームに戻る';
+
+  @override
   String get quickPeekCloseTooltip => 'クイックプレビューを閉じる';
 
   @override
@@ -1582,4 +1588,130 @@ class AppLocalizationsJa extends AppLocalizations {
 
   @override
   String get communityEditPostTitle => '投稿を編集';
+
+  @override
+  String get watchlistEditEntryTitle => '視聴リスト項目を編集';
+
+  @override
+  String get watchlistEpisodeProgress => '視聴エピソード進捗';
+
+  @override
+  String get watchlistMyScore => '自分のスコア';
+
+  @override
+  String get watchlistTotalRewatches => '再視聴回数';
+
+  @override
+  String get watchlistPrivateEntry => '非公開エントリ';
+
+  @override
+  String get watchlistPrivateEntrySub => '公開プロフィールとアクティビティから非表示にする';
+
+  @override
+  String get watchlistRemove => '削除';
+
+  @override
+  String get watchlistSaving => '保存中...';
+
+  @override
+  String get newEpisodesTitle => '新着エピソード配信';
+
+  @override
+  String get newEpisodesToday => '今日';
+
+  @override
+  String get newEpisodesLast3Days => '直近3日間';
+
+  @override
+  String get newEpisodesThisWeek => '今週';
+
+  @override
+  String get goblinListHeaderTag => 'ゴブリンリスト';
+
+  @override
+  String get goblinListSubtitle => '週間厳選おすすめ作品';
+
+  @override
+  String get goblinViewGrid => 'グリッド表示';
+
+  @override
+  String get goblinViewList => 'リスト表示';
+
+  @override
+  String get goblinConspiracyTitle => 'ゴブリン陰謀ボード';
+
+  @override
+  String get goblinConspiracyBadge => 'ゴブリン手がかり推理ゲーム';
+
+  @override
+  String get goblinMysteryOffline => 'ミステリーボード接続エラー';
+
+  @override
+  String get goblinMysteryOfflineSub => '現在ゴブリンの手がかりを読み込めません。';
+
+  @override
+  String goblinMysteryBoardTab(int count) {
+    return '推理ボード ($count)';
+  }
+
+  @override
+  String goblinGossipTab(int count) {
+    return 'ゴブリン噂話 ($count)';
+  }
+
+  @override
+  String get profilePublicProfilesTitle => '公開プロフィール';
+
+  @override
+  String get profilePublicProfilesDisabled => '公開プロフィールは無効です';
+
+  @override
+  String get profilePublicProfilesDisabledMsg =>
+      '公開ユーザープロフィールは管理者により一時的に無効化されています。';
+
+  @override
+  String get profileTabPosts => '投稿';
+
+  @override
+  String get profileTabReplies => '返信';
+
+  @override
+  String get profileTabMedia => 'メディア';
+
+  @override
+  String get profileTabLikes => 'いいね';
+
+  @override
+  String get profileTabAnimeLists => 'アニメとリスト';
+
+  @override
+  String get voiceActorProfileTitle => '声優プロフィール';
+
+  @override
+  String get voiceActorNoRolesTitle => '登録された出演作品なし';
+
+  @override
+  String get voiceActorNoRolesMsg => 'この声優の出演キャラクターはまだ登録されていません。';
+
+  @override
+  String get onboardingPersonalizeTitle => 'アカウントをカスタマイズ';
+
+  @override
+  String get onboardingPersonalizeSubtitle =>
+      'プロフィール画像を設定し、ユーザー名と地域を選んでAniTrackの初期設定を完了してください。';
+
+  @override
+  String get onboardingFinishContinue => '完了して続行';
+
+  @override
+  String get onboardingSavingSetup => '設定を保存中...';
+
+  @override
+  String get anilistCompletingSignIn => 'AniListログインを完了中';
+
+  @override
+  String get anilistConnectionIssue => 'AniList接続エラー';
+
+  @override
+  String get anilistReturnToSignIn => 'ログイン画面に戻る';
 }

@@ -5,15 +5,12 @@ import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/storage_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
-import 'package:anitrack/features/admin/models/admin_models.dart';
-import 'package:anitrack/features/admin/providers/admin_provider.dart';
-import 'package:anitrack/features/admin/screens/admin_dashboard_screen.dart';
-import 'package:anitrack/features/admin/widgets/creator_studio_card_exporter.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/screens/post_editor_screen.dart';
 import 'package:anitrack/features/discover/providers/discover_providers.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/creator_studio_card_exporter.dart';
 
 class _StubAuthNotifier extends AuthStateNotifier {
   _StubAuthNotifier(AuthState initial, Ref ref)
@@ -147,108 +144,6 @@ void main() {
     await tester.tap(find.byTooltip('Duplicate Block').first);
     await tester.pump();
     expect(find.text('PARAGRAPH'), findsNWidgets(2));
-  });
-
-  testWidgets('AdminDashboardScreen Users tab shows Create User, Permissions, and bulk selection',
-      (tester) async {
-    tester.view.physicalSize = const Size(1280, 900);
-    tester.view.devicePixelRatio = 1.0;
-    addTearDown(tester.view.resetPhysicalSize);
-
-    const catalog = AdminPermissionsCatalogModel(
-      permissions: [
-        AdminPermissionMetaModel(
-          key: 'catalog:write',
-          label: 'Catalog Management',
-          description: 'Manage catalog titles',
-        ),
-        AdminPermissionMetaModel(
-          key: 'posts:moderate',
-          label: 'Content Moderation',
-          description: 'Moderate posts and ratings',
-        ),
-      ],
-      roleDefaults: {
-        'user': [],
-        'moderator': ['posts:moderate'],
-      },
-    );
-
-    const users = [
-      AdminUserItemModel(
-        id: 10,
-        email: 'editor@anitrack.local',
-        username: 'editor_user',
-        role: 'user',
-        isActive: true,
-        permissions: ['catalog:write'],
-        hasCustomPermissions: true,
-        watchlistCount: 3,
-        ratingsCount: 1,
-      ),
-    ];
-
-    const overview = AdminAnalyticsOverviewModel(
-      stats: AdminDashboardModel(
-        totalAnime: 100,
-        customAnime: 5,
-        totalUsers: 25,
-        lastSyncStatus: 'SUCCESS',
-        apiHealth: {'anilist': 'ONLINE', 'jikan': 'ONLINE'},
-      ),
-      formatBreakdown: [],
-      topGenres: [],
-      zeroResultSearches: [],
-    );
-
-    await tester.pumpWidget(
-      ProviderScope(
-        overrides: [
-          currentUserProvider.overrideWithValue(
-            const UserModel(
-              id: 1,
-              email: 'super@anitrack.local',
-              username: 'super_admin',
-              role: 'super_admin',
-            ),
-          ),
-          adminAnalyticsProvider.overrideWith((ref) async => overview),
-          adminBehaviorAnalyticsProvider.overrideWith(
-            (ref) async => const BehaviorAnalyticsSummaryModel(),
-          ),
-          creatorOpportunitiesProvider.overrideWith(
-            (ref) async => const CreatorOpportunitiesResponseModel(),
-          ),
-          adminPermissionsCatalogProvider.overrideWith((ref) async => catalog),
-          adminUsersProvider.overrideWith((ref, _) async => users),
-          adminRatingsProvider.overrideWith((ref, _) async => const []),
-        ],
-        child: const MaterialApp(
-          home: AdminDashboardScreen(),
-        ),
-      ),
-    );
-    await tester.pumpAndSettle();
-
-    // Switch to Users & Permissions tab in Sidebar
-    await tester.tap(find.text('Users & Permissions').first);
-    await tester.pumpAndSettle();
-
-    expect(find.text('Create User'), findsOneWidget);
-    expect(find.text('Permissions'), findsOneWidget);
-    expect(find.textContaining('1 perms (custom)'), findsOneWidget);
-
-    // Selecting row checkbox surfaces bulk action bar
-    await tester.tap(find.byType(Checkbox).first);
-    await tester.pump();
-    expect(find.text('1 user(s) selected'), findsOneWidget);
-    expect(find.text('Bulk Delete (1)'), findsOneWidget);
-
-    // Open Create User modal
-    await tester.tap(find.text('Create User'));
-    await tester.pumpAndSettle();
-    expect(find.text('Create User & Permissions'), findsOneWidget);
-    expect(find.text('Catalog Management'), findsOneWidget);
   });
 
   testWidgets(

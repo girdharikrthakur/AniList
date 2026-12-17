@@ -16,7 +16,9 @@ def rate_limit_dependency(
         if not settings.RATE_LIMIT_ENABLED:
             return
         client_ip = extract_client_ip(request)
-        key = f"rl:{bucket}:{request.url.path}:{client_ip}"
+        route_obj = request.scope.get("route")
+        route_key = getattr(route_obj, "path", None) or request.url.path
+        key = f"rl:{bucket}:{route_key}:{client_ip}"
         allowed, _, retry_after = await cache_service.check_rate_limit(
             key=key,
             limit=limit,

@@ -1,15 +1,17 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:hive_flutter/hive_flutter.dart';
 import 'package:material_symbols_icons/symbols.dart';
 
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/shared/design_system/ani_button.dart';
 import 'package:anitrack/shared/design_system/ani_dialog.dart';
+import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 
 class LaunchAdDialog extends StatelessWidget {
   final Map<String, dynamic>? payload;
@@ -57,8 +59,11 @@ class LaunchAdDialog extends StatelessWidget {
     final title = payload?['title'] as String? ?? 'AniTrack Supporter Pro';
     final subtitle = payload?['subtitle'] as String? ??
         'Support independent anime tracking & get exclusive badges, custom themes, and cloud backups.';
-    final imageUrl = payload?['image_url'] as String? ??
-        'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=800&auto=format&fit=crop&q=80';
+    final imageUrl = resolveAdImageUrl(
+      payload?['image_url'] as String?,
+      fallbackUrl:
+          'https://images.unsplash.com/photo-1578632767115-351597cf2477?w=800&auto=format&fit=crop&q=80',
+    );
     final actionLabel = payload?['action_label'] as String? ?? 'Learn More';
     final actionUrl = payload?['action_url'] as String? ?? 'https://github.com';
     final badgeLabel = payload?['badge_label'] as String? ?? 'Sponsored';
@@ -71,19 +76,20 @@ class LaunchAdDialog extends StatelessWidget {
         Stack(
           children: [
             ClipRRect(
-              borderRadius: BorderRadius.circular(AppRadius.md),
+              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
               child: AspectRatio(
                 aspectRatio: 16 / 9,
-                child: CachedNetworkImage(
+                child: AniNetworkImage(
                   imageUrl: imageUrl,
+                  memCacheWidth: 800,
                   fit: BoxFit.cover,
-                  placeholder: (_, _) => Container(
+                  placeholder: Container(
                     color: colorScheme.surfaceContainerHighest,
                     child: Center(
                       child: Icon(Symbols.image, color: colorScheme.onSurfaceVariant),
                     ),
                   ),
-                  errorWidget: (_, _, _) => Container(
+                  errorWidget: Container(
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         colors: [
@@ -107,7 +113,7 @@ class LaunchAdDialog extends StatelessWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                 decoration: BoxDecoration(
                   color: Colors.black.withValues(alpha: 0.75),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,

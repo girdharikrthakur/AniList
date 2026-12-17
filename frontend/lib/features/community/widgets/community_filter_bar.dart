@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/constants/app_breakpoints.dart';
 import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/l10n/app_locale.dart';
+import 'package:anitrack/core/providers/feature_flags_provider.dart';
+import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
 import 'package:anitrack/features/community/widgets/feed_post_card.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
@@ -51,12 +56,15 @@ class CommunityFilterBar extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
 
     return GlassContainer(
-      padding: const EdgeInsets.all(AppSpacing.md),
-      borderRadius: BorderRadius.circular(AppRadius.card),
+      enableBlur: false,
+      padding: const EdgeInsets.symmetric(
+        horizontal: AppSpacing.md,
+        vertical: AppSpacing.sm,
+      ),
       child: LayoutBuilder(
         builder: (context, constraints) {
           final availableWidth = constraints.maxWidth;
-          final isWideToolbar = availableWidth >= AppBreakpoints.compactDesktop;
+          final isWideToolbar = availableWidth >= 560.0;
 
           final searchField = AniTextField(
             controller: searchController,
@@ -67,35 +75,71 @@ class CommunityFilterBar extends StatelessWidget {
             onSubmitted: onSearchSubmitted,
           );
 
-          final sortGrid = _buildSortGrid(context, availableWidth);
-          final tagsSection = _buildTopicsSection(context, availableWidth);
+          final sortDropdown = _buildLabeledDropdown(
+            context,
+            label: 'Sort',
+            menuHeader: 'Sort By',
+            value: selectedSort,
+            items: sortOptions
+                .map(
+                  (opt) => AniDropdownItem<String>(
+                    value: opt.value,
+                    label: opt.label,
+                    icon: opt.icon ?? Symbols.sort,
+                  ),
+                )
+                .toList(),
+            onChanged: onSortSelected,
+          );
+
+          final topicDropdown = _buildLabeledDropdown(
+            context,
+            label: 'Topic',
+            menuHeader: 'Filter Topic',
+            value: selectedTag,
+            items: tags
+                .map(
+                  (t) => AniDropdownItem<String>(
+                    value: t,
+                    label: t,
+                    icon: t == 'All' ? Symbols.apps : Symbols.sell,
+                  ),
+                )
+                .toList(),
+            onChanged: onTagSelected,
+          );
+
+          if (isWideToolbar) {
+            return Row(
+              crossAxisAlignment: CrossAxisAlignment.center,
+              children: [
+                Expanded(flex: 5, child: searchField),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(flex: 3, child: sortDropdown),
+                const SizedBox(width: AppSpacing.sm),
+                Expanded(flex: 3, child: topicDropdown),
+              ],
+            );
+          }
 
           return Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (isWideToolbar)
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  crossAxisAlignment: CrossAxisAlignment.center,
-                  children: [
-                    Expanded(flex: 5, child: searchField),
-                    const SizedBox(width: AppSpacing.md),
-                    Expanded(flex: 6, child: sortGrid),
-                  ],
-                )
-              else ...[
-                searchField,
-                const SizedBox(height: AppSpacing.sm),
-                sortGrid,
-              ],
-              const SizedBox(height: AppSpacing.sm + 2),
+              searchField,
+              const SizedBox(height: AppSpacing.sm),
               Divider(
                 height: 1,
                 thickness: 0.5,
                 color: cs.outlineVariant.withValues(alpha: 0.2),
               ),
-              const SizedBox(height: AppSpacing.sm + 2),
-              tagsSection,
+              const SizedBox(height: AppSpacing.sm),
+              Row(
+                children: [
+                  Expanded(child: sortDropdown),
+                  const SizedBox(width: AppSpacing.sm),
+                  Expanded(child: topicDropdown),
+                ],
+              ),
             ],
           );
         },
@@ -103,213 +147,37 @@ class CommunityFilterBar extends StatelessWidget {
     );
   }
 
-  Widget _buildSortGrid(BuildContext context, double availableWidth) {
-    // Keep all sort options visible without horizontal scrolling/clipping.
-    // On mobile (< 460px) with 5 options (incl. Drafts), split into 3 + 2 equal rows.
-    final useTwoRows = availableWidth < 460 && sortOptions.length > 4;
-    if (!useTwoRows) {
-      return _buildEqualOptionRow(context, sortOptions);
-    }
-
-    final firstRow = sortOptions.take(3).toList();
-    final secondRow = sortOptions.skip(3).toList();
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        _buildEqualOptionRow(context, firstRow),
-        const SizedBox(height: AppSpacing.xs + 2),
-        _buildEqualOptionRow(context, secondRow),
-      ],
-    );
-  }
-
-  Widget _buildEqualOptionRow(BuildContext context, List<CommunitySortOption> options) {
-    final cs = Theme.of(context).colorScheme;
+  Widget _buildLabeledDropdown(
+    BuildContext context, {
+    required String label,
+    required String menuHeader,
+    required String value,
+    required List<AniDropdownItem<String>> items,
+    required ValueChanged<String> onChanged,
+  }) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     return Row(
       children: [
-        for (int i = 0; i < options.length; i++) ...[
-          if (i > 0) const SizedBox(width: AppSpacing.xs + 2),
-          Expanded(
-            child: _SortOptionTile(
-              option: options[i],
-              selected: options[i].value == selectedSort,
-              cs: cs,
-              onTap: () => onSortSelected(options[i].value),
-            ),
+        Text(
+          label,
+          style: theme.textTheme.labelMedium?.copyWith(
+            fontWeight: FontWeight.w700,
+            color: cs.onSurfaceVariant,
           ),
-        ],
+        ),
+        const SizedBox(width: 8),
+        Expanded(
+          child: AniDropdown<String>(
+            value: value,
+            items: items,
+            menuHeader: menuHeader,
+            height: AppDimensions.controlMd,
+            menuMinWidth: 190,
+            onChanged: onChanged,
+          ),
+        ),
       ],
-    );
-  }
-
-  Widget _buildTopicsSection(BuildContext context, double availableWidth) {
-    final cs = Theme.of(context).colorScheme;
-
-    // On wide desktop (>= 900px), render topics as an equal-column grid aligned edge-to-edge.
-    // On tablet/mobile (< 900px), wrap cleanly so long labels like "Recommendation" never clip.
-    if (availableWidth >= AppBreakpoints.tablet && tags.length <= 6) {
-      return Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            'TOPICS',
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w800,
-              letterSpacing: 0.8,
-              color: cs.onSurfaceVariant,
-            ),
-          ),
-          const SizedBox(width: AppSpacing.md),
-          Expanded(
-            child: Row(
-              children: [
-                for (int i = 0; i < tags.length; i++) ...[
-                  if (i > 0) const SizedBox(width: AppSpacing.sm),
-                  Expanded(
-                    child: _TopicTile(
-                      label: tags[i],
-                      selected: tags[i] == selectedTag,
-                      onTap: () => onTagSelected(tags[i]),
-                    ),
-                  ),
-                ],
-              ],
-            ),
-          ),
-        ],
-      );
-    }
-
-    return Wrap(
-      spacing: AppSpacing.sm,
-      runSpacing: AppSpacing.sm,
-      children: tags
-          .map(
-            (t) => AniFilterChip(
-              label: t,
-              isSelected: selectedTag == t,
-              onTap: () => onTagSelected(t),
-            ),
-          )
-          .toList(),
-    );
-  }
-}
-
-class _SortOptionTile extends StatelessWidget {
-  final CommunitySortOption option;
-  final bool selected;
-  final ColorScheme cs;
-  final VoidCallback onTap;
-
-  const _SortOptionTile({
-    required this.option,
-    required this.selected,
-    required this.cs,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.md),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          height: AppDimensions.controlMd,
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-          decoration: selected
-              ? BoxDecoration(
-                  color: cs.primary.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(AppRadius.md),
-                  border: Border.all(color: cs.primary.withValues(alpha: 0.55)),
-                )
-              : AppSurfaces.panelDecoration(
-                  context,
-                  radius: AppRadius.md,
-                  borderColor: cs.outlineVariant.withValues(alpha: 0.2),
-                ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              if (option.icon != null) ...[
-                Icon(
-                  option.icon,
-                  size: 14,
-                  color: selected ? cs.primary : cs.onSurfaceVariant,
-                ),
-                const SizedBox(width: 5),
-              ],
-              Flexible(
-                child: Text(
-                  option.label,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 12,
-                    fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-                    color: selected ? cs.primary : cs.onSurfaceVariant,
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _TopicTile extends StatelessWidget {
-  final String label;
-  final bool selected;
-  final VoidCallback onTap;
-
-  const _TopicTile({
-    required this.label,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(AppRadius.chip),
-        onTap: onTap,
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          height: 30,
-          padding: const EdgeInsets.symmetric(horizontal: AppSpacing.sm),
-          decoration: selected
-              ? BoxDecoration(
-                  color: cs.primary.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(AppRadius.chip),
-                  border: Border.all(color: cs.primary.withValues(alpha: 0.55)),
-                )
-              : AppSurfaces.panelDecoration(
-                  context,
-                  radius: AppRadius.chip,
-                  borderColor: cs.outlineVariant.withValues(alpha: 0.2),
-                ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              fontSize: 11.5,
-              fontWeight: selected ? FontWeight.w700 : FontWeight.w600,
-              color: selected ? cs.primary : cs.onSurfaceVariant,
-            ),
-          ),
-        ),
-      ),
     );
   }
 }
@@ -372,7 +240,36 @@ class CommunityPostGrid extends StatelessWidget {
   }
 }
 
-/// Clean top-anchored GlassContainer empty/auth state card for Social & Feed screens.
+/// Sliver-based X-style single-column timeline that lazily builds visible post rows
+/// separated by crisp hairline dividers instead of uneven multi-column boxes.
+class SliverCommunityPostGrid extends StatelessWidget {
+  final List<FeedPostCardModel> posts;
+  final int columns;
+  final bool showFollowButton;
+
+  const SliverCommunityPostGrid({
+    super.key,
+    required this.posts,
+    required this.columns,
+    this.showFollowButton = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return SliverList.separated(
+      itemCount: posts.length,
+      separatorBuilder: (_, _) => const SizedBox(height: 10),
+      itemBuilder: (context, index) => RepaintBoundary(
+        child: FeedPostCard(
+          post: posts[index],
+          showFollowButton: showFollowButton,
+        ),
+      ),
+    );
+  }
+}
+
+/// Centered, borderless empty/auth state for Social & Feed screens.
 class CommunityStateCard extends StatelessWidget {
   final IconData icon;
   final String title;
@@ -392,53 +289,199 @@ class CommunityStateCard extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
-    return Align(
-      alignment: Alignment.topCenter,
+    return Center(
       child: SingleChildScrollView(
-        padding: const EdgeInsets.only(top: AppSpacing.lg, bottom: AppSpacing.xl),
+        padding: const EdgeInsets.symmetric(
+          horizontal: AppSpacing.lg,
+          vertical: AppSpacing.xl,
+        ),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 480),
-          child: GlassContainer(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(
-              horizontal: AppSpacing.xl,
-              vertical: AppSpacing.xl,
-            ),
-            borderRadius: BorderRadius.circular(AppRadius.xl),
+          constraints: const BoxConstraints(maxWidth: 440),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                  color: cs.primary.withValues(alpha: 0.14),
+                  shape: BoxShape.circle,
+                ),
+                child: Icon(icon, size: 32, color: cs.primary, fill: 1),
+              ),
+              const SizedBox(height: AppSpacing.md),
+              Text(
+                title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: AppSpacing.xs + 2),
+              Text(
+                message,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.45,
+                ),
+              ),
+              if (action != null) ...[
+                const SizedBox(height: AppSpacing.lg),
+                action!,
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Floating circular "+" post composer button anchored to the bottom-right corner
+/// of Community screens (matching an X-style feed compose action).
+class CommunityCreatePostFab extends ConsumerWidget {
+  final bool isFeedTab;
+  final bool standaloneFeedOnly;
+
+  const CommunityCreatePostFab({
+    super.key,
+    required this.isFeedTab,
+    this.standaloneFeedOnly = false,
+  });
+
+  void _openSocialComposer(BuildContext context, bool isAuthenticated) {
+    if (!isAuthenticated) {
+      InAppNotification.info(
+        context,
+        'Sign in to write and publish community posts.',
+      );
+      context.push(AppRoutes.login);
+      return;
+    }
+    context.push('${AppRoutes.postEditor}?type=social');
+  }
+
+  Future<void> _showPublishChoiceSheet(
+    BuildContext context, {
+    required bool isAuthenticated,
+    required bool allowNews,
+    required bool allowSocial,
+  }) async {
+    final l10n = context.l10n;
+    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      backgroundColor: cs.surface,
+      builder: (sheetCtx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
             child: Column(
               mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Container(
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                    color: cs.primary.withValues(alpha: 0.14),
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(icon, size: 32, color: cs.primary, fill: 1),
-                ),
-                const SizedBox(height: AppSpacing.md),
                 Text(
-                  title,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w800),
-                ),
-                const SizedBox(height: AppSpacing.xs + 2),
-                Text(
-                  message,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                    height: 1.45,
+                  'Create Community Post',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w800,
                   ),
                 ),
-                if (action != null) ...[
-                  const SizedBox(height: AppSpacing.lg),
-                  action!,
-                ],
+                const SizedBox(height: 12),
+                if (allowSocial)
+                  ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: cs.primaryContainer,
+                      foregroundColor: cs.onPrimaryContainer,
+                      child: const Icon(Symbols.edit_note),
+                    ),
+                    title: Text(l10n.socialWritePost),
+                    subtitle: const Text(
+                      'Share a discussion, review, poll, or recommendation.',
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      _openSocialComposer(context, isAuthenticated);
+                    },
+                  ),
+                if (allowNews)
+                  ListTile(
+                    leading: CircleAvatar(
+                      backgroundColor: cs.secondaryContainer,
+                      foregroundColor: cs.onSecondaryContainer,
+                      child: const Icon(Symbols.newspaper),
+                    ),
+                    title: Text(l10n.feedPublishNews),
+                    subtitle: const Text(
+                      'Publish an official editorial or seasonal news article.',
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    onTap: () {
+                      Navigator.of(sheetCtx).pop();
+                      context.push('${AppRoutes.postEditor}?type=news');
+                    },
+                  ),
               ],
             ),
           ),
-        ),
+        );
+      },
+    );
+  }
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final cs = Theme.of(context).colorScheme;
+    final flags = ref.watch(featureFlagsProvider);
+    final user = ref.watch(currentUserProvider);
+    final isAuthenticated = user != null;
+    final canPublishNews = user?.canPublishPosts == true;
+
+    final allowNews = canPublishNews && flags.isNewsPublishingEnabled;
+    final allowSocial = !standaloneFeedOnly && flags.isCommunityPostsEnabled;
+
+    if (standaloneFeedOnly && !allowNews) {
+      return const SizedBox.shrink();
+    }
+    if (!allowNews && !allowSocial) {
+      return const SizedBox.shrink();
+    }
+
+    final tooltip = isFeedTab && allowNews
+        ? l10n.feedPublishNews
+        : l10n.socialWritePost;
+
+    return Tooltip(
+      message: tooltip,
+      child: FloatingActionButton(
+        key: const Key('community_create_post_fab'),
+        heroTag: 'community_create_post_fab',
+        shape: const CircleBorder(),
+        elevation: 4,
+        backgroundColor: cs.primary,
+        foregroundColor: cs.onPrimary,
+        onPressed: () {
+          if (isFeedTab && allowNews) {
+            if (allowSocial) {
+              _showPublishChoiceSheet(
+                context,
+                isAuthenticated: isAuthenticated,
+                allowNews: true,
+                allowSocial: true,
+              );
+            } else {
+              context.push('${AppRoutes.postEditor}?type=news');
+            }
+            return;
+          }
+          _openSocialComposer(context, isAuthenticated);
+        },
+        child: const Icon(Symbols.add, size: 26, weight: 600),
       ),
     );
   }

@@ -2,13 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:cached_network_image/cached_network_image.dart';
+import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/providers/feature_flags_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/discover/providers/vibe_search_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 
 class ConversationalVibeSheet extends ConsumerStatefulWidget {
   const ConversationalVibeSheet({super.key});
@@ -97,7 +99,7 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
         return Container(
           decoration: BoxDecoration(
             color: colorScheme.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+            borderRadius: AniSurfaceStyle.sheetBorderRadiusOf(context),
           ),
           child: Column(
             children: [
@@ -125,7 +127,10 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                         gradient: LinearGradient(
                           colors: [colorScheme.primary, colorScheme.tertiary],
                         ),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                          context,
+                          compact: true,
+                        ),
                       ),
                       child: Icon(Symbols.psychology, color: colorScheme.onPrimary, size: 20),
                     ),
@@ -151,6 +156,7 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                     ),
                     IconButton(
                       icon: const Icon(Symbols.close),
+                      tooltip: 'Close',
                       onPressed: () => Navigator.of(context).pop(),
                     ),
                   ],
@@ -175,7 +181,7 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
                         decoration: BoxDecoration(
                           color: colorScheme.errorContainer.withValues(alpha: 0.5),
-                          borderRadius: BorderRadius.circular(12),
+                          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                           border: Border.all(color: colorScheme.error.withValues(alpha: 0.3)),
                         ),
                         child: Row(
@@ -196,60 +202,34 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                       ),
 
                     // Search bar
-                    Container(
-                      decoration: BoxDecoration(
-                        color: colorScheme.surfaceContainerHighest.withValues(alpha: isVibeEnabled ? 0.5 : 0.2),
-                        borderRadius: BorderRadius.circular(14),
-                        border: Border.all(
-                          color: colorScheme.primary.withValues(alpha: isVibeEnabled ? 0.3 : 0.1),
-                          width: 1,
+                    AniTextField(
+                      controller: _promptController,
+                      readOnly: !isVibeEnabled,
+                      prefixIcon: Symbols.magic_button,
+                      hintText: isVibeEnabled
+                          ? 'e.g., "rainy cyberpunk detective thriller"...'
+                          : 'Vibe search disabled',
+                      showClearButton: isVibeEnabled,
+                      onChanged: (_) => setState(() {}),
+                      onSubmitted: isVibeEnabled
+                          ? (val) => _triggerSearch(val, _selectedMoodTags.toList())
+                          : null,
+                      suffix: Padding(
+                        padding: const EdgeInsets.only(right: 2),
+                        child: AniButton.tonal(
+                          size: AniButtonSize.small,
+                          label: 'Find',
+                          icon: Symbols.search,
+                          onPressed: isVibeEnabled
+                              ? () => _triggerSearch(
+                                    _promptController.text,
+                                    _selectedMoodTags.toList(),
+                                  )
+                              : null,
                         ),
                       ),
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-                      child: Row(
-                        children: [
-                          Icon(Symbols.magic_button, size: 22, color: isVibeEnabled ? null : colorScheme.outline),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: TextField(
-                              controller: _promptController,
-                              enabled: isVibeEnabled,
-                              style: const TextStyle(fontSize: 14),
-                              decoration: InputDecoration(
-                                hintText: isVibeEnabled
-                                    ? 'e.g., "rainy cyberpunk detective thriller"...'
-                                    : 'Vibe search disabled',
-                                border: InputBorder.none,
-                                isDense: true,
-                              ),
-                              onSubmitted: isVibeEnabled
-                                  ? (val) => _triggerSearch(val, _selectedMoodTags.toList())
-                                  : null,
-                            ),
-                          ),
-                          if (_promptController.text.isNotEmpty && isVibeEnabled)
-                            IconButton(
-                              icon: const Icon(Symbols.clear, size: 18),
-                              onPressed: () {
-                                _promptController.clear();
-                                setState(() {});
-                              },
-                            ),
-                          AniButton.tonal(
-                            size: AniButtonSize.small,
-                            label: 'Find',
-                            icon: Symbols.search,
-                            onPressed: isVibeEnabled
-                                ? () => _triggerSearch(
-                                      _promptController.text,
-                                      _selectedMoodTags.toList(),
-                                    )
-                                : null,
-                          ),
-                        ],
-                      ),
                     ),
-                    const SizedBox(height: 16),
+                    const SizedBox(height: AppSpacing.lg),
 
                     // Quick Vibe Presets (UI-DEF-03: Smooth collapse when keyboard is active)
                     AnimatedCrossFade(
@@ -272,13 +252,10 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                             spacing: 8,
                             runSpacing: 8,
                             children: _vibePresets.map((preset) {
-                              return ActionChip(
-                                avatar: Icon(preset['icon'] as IconData, size: 16),
-                                label: Text(
-                                  preset['label'] as String,
-                                  style: const TextStyle(fontSize: 12),
-                                ),
-                                onPressed: isVibeEnabled
+                              return AniFilterChip(
+                                icon: preset['icon'] as IconData,
+                                label: preset['label'] as String,
+                                onTap: isVibeEnabled
                                     ? () {
                                         _promptController.text = preset['prompt'] as String;
                                         _selectedMoodTags.clear();
@@ -305,11 +282,11 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                         if (response == null) {
                           return Center(
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 40),
+                              padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
                               child: Column(
                                 children: [
-                                  Icon(Symbols.radar, size: 48, color: colorScheme.outline),
-                                  const SizedBox(height: 12),
+                                  Icon(Symbols.radar, size: 42, color: colorScheme.outline),
+                                  const SizedBox(height: AppSpacing.md),
                                   Text(
                                     'Type an aesthetic prompt or pick a preset above',
                                     style: TextStyle(color: colorScheme.onSurfaceVariant),
@@ -323,7 +300,7 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                         if (response.results.isEmpty) {
                           return Center(
                             child: Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 32),
+                              padding: const EdgeInsets.symmetric(vertical: AppSpacing.xl),
                               child: Text(
                                 'No atmospheric matches found for "${response.interpretedVibe}". Try adjusting your prompt.',
                                 textAlign: TextAlign.center,
@@ -349,7 +326,7 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                                   decoration: BoxDecoration(
                                     color: colorScheme.primaryContainer,
-                                    borderRadius: BorderRadius.circular(12),
+                                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                   ),
                                   child: Text(
                                     response.interpretedVibe,
@@ -370,13 +347,13 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                                 margin: const EdgeInsets.only(bottom: 12),
                                 decoration: BoxDecoration(
                                   color: colorScheme.surfaceContainerLow,
-                                  borderRadius: BorderRadius.circular(14),
+                                  borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                                   border: Border.all(
                                     color: colorScheme.outlineVariant.withValues(alpha: 0.4),
                                   ),
                                 ),
                                 child: InkWell(
-                                  borderRadius: BorderRadius.circular(14),
+                                  borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                                   onTap: () {
                                     Navigator.of(context).pop();
                                     context.push(AppRoutes.animeDetailRoute(anime.id));
@@ -388,14 +365,19 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                                       children: [
                                         // Poster thumbnail
                                         ClipRRect(
-                                          borderRadius: BorderRadius.circular(8),
+                                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                                            context,
+                                            compact: true,
+                                          ),
                                           child: SizedBox(
                                             width: 60,
                                             height: 85,
-                                            child: CachedNetworkImage(
+                                            child: AniNetworkImage(
                                               imageUrl: anime.coverImageMedium ?? '',
+                                              memCacheWidth: 180,
                                               fit: BoxFit.cover,
-                                              errorWidget: (_, _, _) => Container(
+                                              showRetryOnError: false,
+                                              errorWidget: Container(
                                                 color: colorScheme.surfaceContainerHighest,
                                                 child: const Icon(Symbols.movie, size: 24),
                                               ),
@@ -421,20 +403,28 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                                                       ),
                                                     ),
                                                   ),
-                                                  Container(
-                                                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                                                    decoration: BoxDecoration(
-                                                      color: Colors.green.withValues(alpha: 0.15),
-                                                      borderRadius: BorderRadius.circular(6),
-                                                    ),
-                                                    child: Text(
-                                                      '${r.matchScore}% Match',
-                                                      style: const TextStyle(
-                                                        fontSize: 10,
-                                                        fontWeight: FontWeight.bold,
-                                                        color: Colors.green,
-                                                      ),
-                                                    ),
+                                                  Builder(
+                                                    builder: (ctx) {
+                                                      final matchColor = AppColors.adaptAccent(
+                                                        ctx,
+                                                        const Color(0xFF10B981),
+                                                      );
+                                                      return Container(
+                                                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                                                        decoration: BoxDecoration(
+                                                          color: matchColor.withValues(alpha: 0.15),
+                                                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(ctx),
+                                                        ),
+                                                        child: Text(
+                                                          '${r.matchScore}% Match',
+                                                          style: TextStyle(
+                                                            fontSize: 10,
+                                                            fontWeight: FontWeight.bold,
+                                                            color: matchColor,
+                                                          ),
+                                                        ),
+                                                      );
+                                                    },
                                                   ),
                                                 ],
                                               ),
@@ -456,7 +446,7 @@ class _ConversationalVibeSheetState extends ConsumerState<ConversationalVibeShee
                                                     padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                                                     decoration: BoxDecoration(
                                                       color: colorScheme.surfaceContainerHighest,
-                                                      borderRadius: BorderRadius.circular(4),
+                                                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                                     ),
                                                     child: Text(
                                                       reason,

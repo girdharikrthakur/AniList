@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:go_router/go_router.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/constants/app_breakpoints.dart';
+import 'package:anitrack/core/providers/shell_top_bar_provider.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
-import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/features/settings/models/setting_category.dart';
 import 'package:anitrack/features/settings/widgets/account_settings_section.dart';
 import 'package:anitrack/features/settings/widgets/appearance_settings_section.dart';
@@ -31,7 +31,7 @@ Widget buildSettingCategoryContent(SettingCategory category) {
 }
 
 /// Level 2 screen displaying the dedicated configuration controls for a selected [SettingCategory].
-class CategorySettingsScreen extends StatelessWidget {
+class CategorySettingsScreen extends ConsumerWidget {
   final SettingCategory category;
 
   const CategorySettingsScreen({
@@ -40,34 +40,35 @@ class CategorySettingsScreen extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final theme = Theme.of(context);
     final content = buildSettingCategoryContent(category);
 
     final l10n = context.l10n;
-    return Scaffold(
-      backgroundColor: theme.scaffoldBackgroundColor,
-      appBar: AppBar(
-        title: Text(category.localizedTitle(l10n)),
-        leading: IconButton(
-          icon: const Icon(Symbols.arrow_back),
-          tooltip: l10n.back,
-          onPressed: () {
-            if (context.canPop()) {
-              context.pop();
-            } else {
-              context.go(AppRoutes.discover);
-            }
-          },
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (didPop) return;
+        navigateBackFromSettings(context, ref);
+      },
+      child: Scaffold(
+        backgroundColor: theme.scaffoldBackgroundColor,
+        appBar: AppBar(
+          title: Text(category.localizedTitle(l10n)),
+          leading: IconButton(
+            icon: const Icon(Symbols.arrow_back, weight: 600),
+            tooltip: l10n.back,
+            onPressed: () => navigateBackFromSettings(context, ref),
+          ),
         ),
-      ),
-      body: Align(
-        alignment: Alignment.topCenter,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
-            child: content,
+        body: Align(
+          alignment: Alignment.topCenter,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: AniSurfaceStyle.maxContentWidthOf(context)),
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+              child: content,
+            ),
           ),
         ),
       ),

@@ -1,6 +1,7 @@
-import React, { useState, useMemo } from 'react';
+import React, { useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   IconRefresh,
   IconPlay,
@@ -22,6 +23,8 @@ import {
   IconBug,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
+import { ErrorStateCard } from '../components/ErrorStateCard';
+import { useActiveTabPolling } from '../context/TabVisibilityContext';
 import {
   formatSmartDateTime,
   formatRelativeTime,
@@ -107,16 +110,21 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
   // Selected log for detailed inspection drawer
   const [inspectedLog, setInspectedLog] = useState<SourceLogItem | null>(null);
 
-  // 1. Upstream sources health query (poll every 8 seconds)
+  const pollHealth = useActiveTabPolling(8_000);
+  const pollLogs = useActiveTabPolling(10_000, activeTab === 'sources');
+  const pollSyncLogs = useActiveTabPolling(12_000, activeTab === 'jobs');
+
+  // 1. Upstream sources health query (poll every 8 seconds while tab active & visible)
   const {
     data: healthData,
     isLoading: isHealthLoading,
+    isError: isHealthError,
     refetch: refetchHealth,
     isFetching: isHealthFetching,
   } = useQuery({
     queryKey: ['admin-sources-health'],
     queryFn: () => adminApi.getSourcesHealth(),
-    refetchInterval: 8_000,
+    refetchInterval: pollHealth,
   });
 
   // Ensure all 6 source cards always render in exact display order:
@@ -172,7 +180,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
         page,
         page_size: pageSize,
       }),
-    refetchInterval: 10_000,
+    refetchInterval: pollLogs,
   });
 
   // 3. Historical scheduler execution logs
@@ -183,7 +191,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
   } = useQuery({
     queryKey: ['admin-sync-logs'],
     queryFn: () => adminApi.listSyncLogs(30),
-    refetchInterval: 12_000,
+    refetchInterval: pollSyncLogs,
   });
 
   // Mutations
@@ -245,6 +253,13 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
   };
 
   const isAnyFetching = isHealthFetching || isLogsFetching;
+  const logModalRef = useRef<HTMLDivElement>(null);
+  const logTitleId = useId();
+  useDialogAccessibility({
+    isOpen: Boolean(inspectedLog),
+    onClose: () => setInspectedLog(null),
+    containerRef: logModalRef,
+  });
 
   // Parse request_meta safely
   const parsedInspectedMeta = useMemo(() => {
@@ -258,6 +273,13 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
 
   return (
     <div className="space-y-6">
+      {isHealthError && !healthData && (
+        <ErrorStateCard
+          title="Sync Telemetry Unavailable"
+          message="Could not retrieve upstream ingestion health metrics or source circuit-breaker state."
+          onRetry={handleRefreshAll}
+        />
+      )}
       {/* Top Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
@@ -598,6 +620,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                 <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
                 <input
                   type="text"
+                  aria-label="Search sync logs by title, ID, or error"
                   value={searchQuery}
                   onChange={(e) => {
                     setSearchQuery(e.target.value);
@@ -608,6 +631,8 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                 />
                 {searchQuery && (
                   <button
+                    type="button"
+                    aria-label="Clear sync log search"
                     onClick={() => setSearchQuery('')}
                     className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
                   >
@@ -685,8 +710,7 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                       return (
                         <tr
                           key={item.id}
-                          className="hover:bg-slate-50/80 dark:hover:bg-white/[0.02] transition cursor-pointer"
-                          onClick={() => setInspectedLog(item)}
+                          className="hover:bg-slate-50/80 dark:hover:bg-white/[0.02] transition"
                         >
                           {/* Source */}
                           <td className="px-4 py-2.5">
@@ -699,7 +723,13 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
 
                           {/* Operation */}
                           <td className="px-4 py-2.5 font-mono text-[11px] text-slate-800 dark:text-slate-200">
-                            {item.action}
+                            <button
+                              type="button"
+                              onClick={() => setInspectedLog(item)}
+                              className="text-left font-mono hover:text-orange-500 hover:underline focus:underline cursor-pointer"
+                            >
+                              {item.action}
+                            </button>
                           </td>
 
                           {/* Identifier / Target */}
@@ -1025,13 +1055,17 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
       {/* Inspect Log Drawer / Modal */}
       {inspectedLog && createPortal(
         <div
+          ref={logModalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={logTitleId}
+          tabIndex={-1}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs"
-          onClick={() => setInspectedLog(null)}
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setInspectedLog(null);
+          }}
         >
-          <div
-            className="glass-surface-overlay relative w-full max-w-2xl max-h-[85vh] rounded-2xl border border-slate-200/80 dark:border-white/10 p-6 flex flex-col gap-4 overflow-hidden animate-in fade-in zoom-in-95 duration-150"
-            onClick={(e) => e.stopPropagation()}
-          >
+          <div className="glass-surface-overlay relative w-full max-w-2xl max-h-[85vh] rounded-2xl border border-slate-200/80 dark:border-white/10 p-6 flex flex-col gap-4 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
             {/* Header */}
             <div className="flex items-start justify-between border-b border-slate-100 dark:border-white/10 pb-4">
               <div className="space-y-1">
@@ -1043,9 +1077,9 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
                   >
                     {SOURCE_BRAND_META[inspectedLog.source]?.label || inspectedLog.source}
                   </span>
-                  <span className="text-sm font-mono font-semibold text-slate-900 dark:text-slate-100">
+                  <h3 id={logTitleId} className="text-sm font-mono font-semibold text-slate-900 dark:text-slate-100">
                     {inspectedLog.action}
-                  </span>
+                  </h3>
                 </div>
                 <div className="text-xs text-slate-500">
                   Target: <strong className="font-mono text-slate-700 dark:text-slate-300">{inspectedLog.item_identifier || 'None'}</strong>
@@ -1053,6 +1087,8 @@ export const SyncTelemetryPage: React.FC<SyncTelemetryPageProps> = ({ onToast })
               </div>
 
               <button
+                type="button"
+                aria-label="Close sync log inspector"
                 onClick={() => setInspectedLog(null)}
                 className="rounded-lg p-1 text-slate-400 hover:text-slate-600 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-white/5 transition"
               >

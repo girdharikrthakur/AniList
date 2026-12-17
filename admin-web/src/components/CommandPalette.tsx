@@ -1,5 +1,6 @@
-import { useEffect } from 'react';
+import { useRef } from 'react';
 import { Command } from 'cmdk';
+import { useDialogAccessibility } from '../hooks/useDialogAccessibility';
 import {
   IconDashboard,
   IconAnalytics,
@@ -25,14 +26,18 @@ import {
   IconPalette,
   IconServer,
   IconTrophy,
+  IconCalendar,
+  IconGoblinCrest,
 } from './MinimalistIcons';
 
 export type NavSection =
   | 'overview'
   | 'analytics'
   | 'catalog'
+  | 'upcoming'
   | 'discover'
   | 'curations'
+  | 'goblin-studio'
   | 'tournaments'
   | 'posts'
   | 'content-studio'
@@ -71,15 +76,12 @@ export function CommandPalette({
   onTriggerSync,
   onRepairAssets,
 }: CommandPaletteProps) {
-  useEffect(() => {
-    const down = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && open) {
-        onOpenChange(false);
-      }
-    };
-    document.addEventListener('keydown', down);
-    return () => document.removeEventListener('keydown', down);
-  }, [open, onOpenChange]);
+  const paletteRef = useRef<HTMLDivElement>(null);
+  useDialogAccessibility({
+    isOpen: open,
+    onClose: () => onOpenChange(false),
+    containerRef: paletteRef,
+  });
 
   if (!open) return null;
 
@@ -90,16 +92,23 @@ export function CommandPalette({
 
   return (
     <div
+      ref={paletteRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Command palette"
+      tabIndex={-1}
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/60 backdrop-blur-sm pt-[14vh] px-4 animate-modal-backdrop gpu-layer"
-      onClick={() => onOpenChange(false)}
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onOpenChange(false);
+      }}
     >
       <div
         className="glass-surface-overlay w-full max-w-xl overflow-hidden rounded-xl border border-slate-200/80 dark:border-white/[0.08] animate-modal-dialog gpu-layer"
-        onClick={(e) => e.stopPropagation()}
       >
         <Command label="Command Palette" className="flex flex-col">
           <div className="flex items-center border-b border-slate-200/80 dark:border-white/[0.08] px-3">
             <Command.Input
+              aria-label="Command palette search"
               autoFocus
               placeholder="Jump to module, run action, or toggle theme..."
               className="w-full bg-transparent py-3.5 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none"
@@ -133,6 +142,11 @@ export function CommandPalette({
                 onSelect={() => run(() => onNavigate('catalog'))}
               />
               <Item
+                icon={<IconCalendar className="h-4 w-4 text-orange-500" />}
+                label="Upcoming Anime & Weekly Schedule"
+                onSelect={() => run(() => onNavigate('upcoming'))}
+              />
+              <Item
                 icon={<IconSliders className="h-4 w-4 text-orange-500" />}
                 label="Discover Rails & Category Shelves"
                 onSelect={() => run(() => onNavigate('discover'))}
@@ -141,6 +155,11 @@ export function CommandPalette({
                 icon={<IconSpotlights className="h-4 w-4 text-orange-500" />}
                 label="Editorial Curations (Hero & Podium)"
                 onSelect={() => run(() => onNavigate('curations'))}
+              />
+              <Item
+                icon={<IconGoblinCrest className="h-4 w-4 text-emerald-500" />}
+                label="Goblin List & Conspiracy Studio"
+                onSelect={() => run(() => onNavigate('goblin-studio'))}
               />
               <Item
                 icon={<IconTrophy className="h-4 w-4 text-orange-500" />}

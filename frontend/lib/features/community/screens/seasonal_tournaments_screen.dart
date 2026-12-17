@@ -1,5 +1,3 @@
-import 'dart:ui' show ImageFilter;
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -11,7 +9,9 @@ import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
 import 'package:anitrack/features/community/models/tournament_model.dart';
 import 'package:anitrack/features/community/providers/tournament_provider.dart';
+import 'package:anitrack/features/community/widgets/community_activity_strip.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/empty_state.dart';
 import 'package:anitrack/shared/widgets/error_state.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
@@ -56,7 +56,9 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
       body: Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: AppBreakpoints.maxContentWidth),
+          constraints: BoxConstraints(
+            maxWidth: AniSurfaceStyle.maxContentWidthOf(context),
+          ),
           child: tournamentAsync.when(
             loading: () => const Padding(
               padding: EdgeInsets.all(20),
@@ -107,6 +109,7 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
+                    const CommunityActivityStrip(activeId: 'tournaments'),
                     if (allTournaments.length > 1) ...[
                       SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
@@ -130,7 +133,6 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                     ],
                     GlassContainer(
                       width: double.infinity,
-                      borderRadius: BorderRadius.circular(20),
                       gradient: AppSurfaces.cardGradient(context, accentColor: colorScheme.primary),
                       padding: const EdgeInsets.all(20),
                       child: Column(
@@ -147,7 +149,7 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                                   color: tournament.status == 'draft'
                                       ? colorScheme.surfaceContainerHighest
                                       : (isCompleted ? Colors.amber : colorScheme.primary),
-                                  borderRadius: BorderRadius.circular(20),
+                                  borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                                 ),
                                 child: Text(
                                   '${tournament.season} ${tournament.year} · ${tournament.status == 'active' ? 'LIVE' : tournament.status.toUpperCase()}',
@@ -358,7 +360,6 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
     final c2Leading = total > 0 && c2.votes > c1.votes;
 
     return GlassContainer(
-      borderRadius: BorderRadius.circular(18),
       gradient: isChamp
           ? AppSurfaces.cardGradient(context, accentColor: Colors.amber)
           : AppSurfaces.cardGradient(context),
@@ -379,7 +380,7 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                       color: isChamp
                           ? Colors.amber.withValues(alpha: 0.16)
                           : colorScheme.primary.withValues(alpha: 0.12),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     ),
                     child: Text(
                       matchup.roundName.toUpperCase(),
@@ -513,7 +514,7 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
             Stack(
               children: [
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(14),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
                   child: Container(
                     height: 156,
                     width: double.infinity,
@@ -522,17 +523,22 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                         ? Stack(
                             fit: StackFit.expand,
                             children: [
-                              ImageFiltered(
-                                imageFilter: ImageFilter.blur(sigmaX: 14, sigmaY: 14),
-                                child: Opacity(
-                                  opacity: 0.35,
-                                  child: CachedNetworkImage(
+                              RepaintBoundary(
+                                child: ImageFiltered(
+                                  imageFilter: AppSurfaces.cachedBlurFilter(8.0),
+                                  child: AniNetworkImage(
                                     imageUrl: cover,
-                                    memCacheWidth: 240,
-                                    memCacheHeight: 160,
+                                    memCacheWidth: 120,
                                     fit: BoxFit.cover,
-                                    errorWidget: (_, _, _) => const SizedBox.shrink(),
+                                    showRetryOnError: false,
+                                    errorWidget: const SizedBox.shrink(),
                                   ),
+                                ),
+                              ),
+                              DecoratedBox(
+                                decoration: BoxDecoration(
+                                  color: colorScheme.surfaceContainerHigh
+                                      .withValues(alpha: 0.65),
                                 ),
                               ),
                               Center(
@@ -541,14 +547,14 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                                   child: AspectRatio(
                                     aspectRatio: 2 / 3,
                                     child: ClipRRect(
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: CachedNetworkImage(
+                                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
+                                      child: AniNetworkImage(
                                         imageUrl: cover,
                                         memCacheWidth: 240,
-                                        memCacheHeight: 360,
                                         fit: BoxFit.cover,
                                         alignment: const Alignment(0, -0.25),
-                                        errorWidget: (_, _, _) => Container(
+                                        showRetryOnError: false,
+                                        errorWidget: Container(
                                           color: colorScheme.surfaceContainerHighest,
                                           child: const Icon(Symbols.movie),
                                         ),
@@ -570,7 +576,7 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                       decoration: BoxDecoration(
                         color: Colors.amber,
-                        borderRadius: BorderRadius.circular(4),
+                        borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                       ),
                       child: const Text(
                         'LEADER',
@@ -627,7 +633,7 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                   ? null
                   : () async {
                       if (ref.read(currentUserProvider) == null) {
-                        AniToast.info(context, 'Please sign in to vote in tournaments.');
+                        InAppNotification.info(context, 'Please sign in to vote in tournaments.');
                         context.push(AppRoutes.login);
                         return;
                       }
@@ -640,9 +646,9 @@ class _SeasonalTournamentsScreenState extends ConsumerState<SeasonalTournamentsS
                       if (!context.mounted) return;
                       setState(() => _votingMatchups.remove(matchupId));
                       if (ok) {
-                        AniToast.success(context, 'Vote recorded for ${competitor.title}!');
+                        InAppNotification.success(context, 'Vote recorded for ${competitor.title}!');
                       } else {
-                        AniToast.error(context, 'Could not submit vote. Please try again.');
+                        InAppNotification.error(context, 'Could not submit vote. Please try again.');
                       }
                     },
             ),

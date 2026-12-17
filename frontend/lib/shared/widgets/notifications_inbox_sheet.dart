@@ -1,6 +1,5 @@
-import 'dart:ui';
+import 'dart:async';
 
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -10,7 +9,9 @@ import 'package:anitrack/core/providers/notifications_provider.dart';
 import 'package:anitrack/core/router/routes.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 /// Frosted cross-platform Notification Inbox displaying watchlist episode alerts,
@@ -24,7 +25,7 @@ class NotificationsInboxSheet extends ConsumerStatefulWidget {
     if (size.width >= 680) {
       return showAniDialog(
         context: context,
-        barrierColor: Colors.black.withValues(alpha: 0.44),
+        barrierColor: Colors.black.withValues(alpha: 0.54),
         blurSigma: glassEnabled ? 10.0 : 0.0,
         builder: (dialogCtx) {
           final s = MediaQuery.sizeOf(dialogCtx);
@@ -68,15 +69,28 @@ class NotificationsInboxSheet extends ConsumerStatefulWidget {
 class _NotificationsInboxSheetState
     extends ConsumerState<NotificationsInboxSheet> {
   NotificationFilterTab _selectedTab = NotificationFilterTab.all;
+  Timer? _deferredSyncTimer;
 
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) {
-        ref.read(notificationsProvider.notifier).syncFromServer(force: true);
-      }
-    });
+    // Wait for the sheet/dialog opening transition to settle before triggering a
+    // network sync so frame-1 slide motion never contends with JSON/Hive work.
+    _deferredSyncTimer = Timer(
+      AppMotion.sheetDuration + const Duration(milliseconds: 40),
+      () {
+        if (mounted) {
+          ref.read(notificationsProvider.notifier).syncFromServer();
+        }
+      },
+    );
+  }
+
+  @override
+  void dispose() {
+    _deferredSyncTimer?.cancel();
+    _deferredSyncTimer = null;
+    super.dispose();
   }
 
   String _relativeTime(DateTime dt) {
@@ -173,22 +187,47 @@ class _NotificationsInboxSheetState
     final cs = theme.colorScheme;
     final flags = ref.watch(featureFlagsProvider);
     final notifState = ref.watch(notificationsProvider);
-    final filteredItems = notifState.filtered(_selectedTab);
     final glassEnabled = AniSurfaceStyle.isGlassEnabled(context);
 
-    final allCount = notifState.filtered(NotificationFilterTab.all).length;
-    final watchlistCount =
-        notifState.filtered(NotificationFilterTab.watchlist).length;
-    final episodeDropsCount =
-        notifState.filtered(NotificationFilterTab.episodeDrops).length;
-    final interestsCount =
-        notifState.filtered(NotificationFilterTab.interests).length;
-    final newsCount = notifState.filtered(NotificationFilterTab.news).length;
+    var allCount = 0;
+    var watchlistCount = 0;
+    var episodeDropsCount = 0;
+    var interestsCount = 0;
+    var newsCount = 0;
+    final filteredItems = <AppNotification>[];
 
+    if (notifState.notificationsEnabled) {
+      allCount = notifState.items.length;
+      for (final n in notifState.items) {
+        final isWatchlist = n.type == AppNotificationType.airing ||
+            n.type == AppNotificationType.watchlistAiring ||
+            n.type == AppNotificationType.episodeReminder;
+        final isDrop = n.type == AppNotificationType.episodeDrop;
+        final isInterest = n.type == AppNotificationType.interestMatch;
+        final isNews = n.type == AppNotificationType.blogNews;
+
+        if (isWatchlist) watchlistCount++;
+        if (isDrop) episodeDropsCount++;
+        if (isInterest) interestsCount++;
+        if (isNews) newsCount++;
+
+        final include = switch (_selectedTab) {
+          NotificationFilterTab.all => true,
+          NotificationFilterTab.watchlist => isWatchlist,
+          NotificationFilterTab.episodeDrops => isDrop,
+          NotificationFilterTab.interests => isInterest,
+          NotificationFilterTab.news => isNews,
+        };
+        if (include) filteredItems.add(n);
+      }
+    }
+
+    final sheetRadius = AniSurfaceStyle.cardBorderRadiusOf(context);
     final sheetBody = Container(
       decoration: AppSurfaces.cardDecoration(
         context,
         radius: 22,
+        withShadow: false,
         tier: GlassSurfaceTier.overlay,
       ),
       child: GlassSurfaceScope(
@@ -222,7 +261,10 @@ class _NotificationsInboxSheetState
                             height: 34,
                             decoration: BoxDecoration(
                               color: cs.primary.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                                context,
+                                compact: true,
+                              ),
                               border: Border.all(
                                 color: cs.primary.withValues(alpha: 0.28),
                               ),
@@ -240,13 +282,17 @@ class _NotificationsInboxSheetState
                               children: [
                                 Row(
                                   children: [
-                                    Text(
-                                      'Notifications',
-                                      style:
-                                          theme.textTheme.titleMedium?.copyWith(
-                                        fontWeight: FontWeight.w800,
-                                        fontSize: 15.5,
-                                        color: cs.onSurface,
+                                    Flexible(
+                                      child: Text(
+                                        'Notifications',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style:
+                                            theme.textTheme.titleMedium?.copyWith(
+                                          fontWeight: FontWeight.w800,
+                                          fontSize: 15.5,
+                                          color: cs.onSurface,
+                                        ),
                                       ),
                                     ),
                                     if (notifState.unreadCount > 0) ...[
@@ -259,7 +305,7 @@ class _NotificationsInboxSheetState
                                         decoration: BoxDecoration(
                                           color: cs.primary,
                                           borderRadius:
-                                              BorderRadius.circular(99),
+                                              AniSurfaceStyle.badgeBorderRadiusOf(context),
                                         ),
                                         child: Text(
                                           '${notifState.unreadCount}',
@@ -465,31 +511,36 @@ class _NotificationsInboxSheetState
                                 ),
                               ),
                             )
-                          : ListView.separated(
-                              padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
-                              itemCount: filteredItems.length,
-                              separatorBuilder: (_, _) =>
-                                  const SizedBox(height: 7),
-                              itemBuilder: (context, index) {
-                                final item = filteredItems[index];
-                                final (icon, label, accent) =
-                                    _metaForType(item.type, cs);
-                                final hasTarget =
-                                    _resolveTargetRoute(item) != null;
+                          : RepaintBoundary(
+                              child: ListView.separated(
+                                physics: PlatformGuard.scrollPhysics(),
+                                scrollCacheExtent: adaptiveScrollCacheExtent(),
+                                padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+                                itemCount: filteredItems.length,
+                                separatorBuilder: (_, _) =>
+                                    const SizedBox(height: 7),
+                                itemBuilder: (context, index) {
+                                  final item = filteredItems[index];
+                                  final (icon, label, accent) =
+                                      _metaForType(item.type, cs);
+                                  final hasTarget =
+                                      _resolveTargetRoute(item) != null;
 
-                                return _NotificationCard(
-                                  item: item,
-                                  icon: icon,
-                                  label: label,
-                                  accent: accent,
-                                  timeLabel: _relativeTime(item.createdAt),
-                                  canNavigate: hasTarget,
-                                  onTap: () => _openNotification(item),
-                                  onDismiss: () => ref
-                                      .read(notificationsProvider.notifier)
-                                      .dismiss(item.id),
-                                );
-                              },
+                                  return _NotificationCard(
+                                    key: ValueKey(item.id),
+                                    item: item,
+                                    icon: icon,
+                                    label: label,
+                                    accent: accent,
+                                    timeLabel: _relativeTime(item.createdAt),
+                                    canNavigate: hasTarget,
+                                    onTap: () => _openNotification(item),
+                                    onDismiss: () => ref
+                                        .read(notificationsProvider.notifier)
+                                        .dismiss(item.id),
+                                  );
+                                },
+                              ),
                             ),
                 ),
               ],
@@ -499,17 +550,33 @@ class _NotificationsInboxSheetState
       ),
     );
 
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(22),
-      child: glassEnabled
-          ? BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: AppSurfaces.overlayBlurSigma,
-                sigmaY: AppSurfaces.overlayBlurSigma,
-              ),
-              child: sheetBody,
-            )
-          : sheetBody,
+    final blurSigma = (glassEnabled && PlatformGuard.allowModalBackdropBlur)
+        ? PlatformGuard.resolvedBlurSigma(
+            AppSurfaces.platformOverlayBlurSigma,
+            isOverlayOrChrome: true,
+          )
+        : 0.0;
+
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: sheetRadius,
+        boxShadow: AppShadows.elevation2(context),
+      ),
+      child: ClipRRect(
+        borderRadius: sheetRadius,
+        clipBehavior: PlatformGuard.resolvedBlurClipBehavior(
+          hasBackdropBlur: blurSigma > 0.1,
+        ),
+        child: RepaintBoundary(
+          child: blurSigma > 0.1
+              ? AppSurfaces.buildBackdropFilter(
+                  context,
+                  sigma: blurSigma,
+                  child: sheetBody,
+                )
+              : sheetBody,
+        ),
+      ),
     );
   }
 }
@@ -525,6 +592,7 @@ class _NotificationCard extends StatefulWidget {
   final VoidCallback onDismiss;
 
   const _NotificationCard({
+    super.key,
     required this.item,
     required this.icon,
     required this.label,
@@ -549,6 +617,7 @@ class _NotificationCardState extends State<_NotificationCard> {
     final isDark = theme.brightness == Brightness.dark;
     final item = widget.item;
     final hasImage = item.imageUrl != null && item.imageUrl!.trim().isNotEmpty;
+    final allowHover = PlatformGuard.enableHoverEffects;
 
     final baseFill = item.isRead
         ? AppSurfaces.panelFill(context)
@@ -565,171 +634,188 @@ class _NotificationCardState extends State<_NotificationCard> {
             tier: GlassSurfaceTier.nested,
           );
 
+    const cardPadding = EdgeInsets.symmetric(horizontal: 10, vertical: 8);
+    final cardBorderRadius = AniSurfaceStyle.panelBorderRadiusOf(context);
+    final cardDecoration = BoxDecoration(
+      color: allowHover && _hovered ? hoverFill : baseFill,
+      borderRadius: cardBorderRadius,
+      border: Border.all(color: borderColor, width: 1),
+    );
+    final rowContent = Row(
+      crossAxisAlignment: CrossAxisAlignment.center,
+      children: [
+        if (hasImage)
+          Container(
+            width: 42,
+            height: 58,
+            decoration: BoxDecoration(
+              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                context,
+                compact: true,
+              ),
+              border: Border.all(
+                color: (!item.isRead
+                        ? widget.accent
+                        : cs.outlineVariant)
+                    .withValues(alpha: 0.36),
+              ),
+            ),
+            clipBehavior: PlatformGuard.cardClipBehavior,
+            child: AniNetworkImage(
+              imageUrl: item.imageUrl!,
+              width: 42,
+              height: 58,
+              memCacheWidth: 126,
+              fit: BoxFit.cover,
+              showRetryOnError: false,
+              placeholder: _CategoryIconBox(
+                icon: widget.icon,
+                color: widget.accent,
+              ),
+              errorWidget: _CategoryIconBox(
+                icon: widget.icon,
+                color: widget.accent,
+              ),
+            ),
+          )
+        else
+          _CategoryIconBox(
+            icon: widget.icon,
+            color: widget.accent,
+          ),
+        const SizedBox(width: 11),
+        Expanded(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: widget.accent.withValues(alpha: 0.14),
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                      border: Border.all(
+                        color: widget.accent.withValues(alpha: 0.22),
+                      ),
+                    ),
+                    child: Text(
+                      widget.label,
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w700,
+                        color: widget.accent,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                  Text(
+                    widget.timeLabel,
+                    style: theme.textTheme.labelSmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      fontSize: 10.5,
+                    ),
+                  ),
+                  const Spacer(),
+                  if (!item.isRead)
+                    Container(
+                      width: 7,
+                      height: 7,
+                      margin: const EdgeInsets.only(right: 6),
+                      decoration: BoxDecoration(
+                        color: widget.accent,
+                        shape: BoxShape.circle,
+                      ),
+                    ),
+                  if (widget.canNavigate)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 4),
+                      child: Icon(
+                        Symbols.arrow_outward,
+                        size: 13,
+                        color: _hovered
+                            ? cs.primary
+                            : cs.onSurfaceVariant.withValues(alpha: 0.65),
+                      ),
+                    ),
+                  Tooltip(
+                    message: 'Dismiss',
+                    child: InkWell(
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
+                      onTap: widget.onDismiss,
+                      child: SizedBox(
+                        width: 22,
+                        height: 22,
+                        child: Icon(
+                          Symbols.close,
+                          size: 14,
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 4),
+              Text(
+                item.title,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13,
+                  height: 1.2,
+                ),
+              ),
+              const SizedBox(height: 2),
+              Text(
+                item.body,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  fontSize: 11.5,
+                  height: 1.25,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+
+    final cardBody = Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: cardBorderRadius,
+        onTap: widget.onTap,
+        child: allowHover
+            ? AnimatedContainer(
+                duration: AppMotion.selectionDuration,
+                padding: cardPadding,
+                decoration: cardDecoration,
+                child: rowContent,
+              )
+            : Container(
+                padding: cardPadding,
+                decoration: cardDecoration,
+                child: rowContent,
+              ),
+      ),
+    );
+
+    if (!allowHover) return cardBody;
     return MouseRegion(
       cursor: widget.canNavigate
           ? SystemMouseCursors.click
           : SystemMouseCursors.basic,
       onEnter: (_) => setState(() => _hovered = true),
       onExit: (_) => setState(() => _hovered = false),
-      child: Material(
-        color: Colors.transparent,
-        child: InkWell(
-          borderRadius: BorderRadius.circular(13),
-          onTap: widget.onTap,
-          child: AnimatedContainer(
-            duration: AppMotion.selectionDuration,
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: _hovered ? hoverFill : baseFill,
-              borderRadius: BorderRadius.circular(13),
-              border: Border.all(color: borderColor, width: 1),
-            ),
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.center,
-              children: [
-                if (hasImage)
-                  Container(
-                    width: 42,
-                    height: 58,
-                    decoration: BoxDecoration(
-                      borderRadius: BorderRadius.circular(9),
-                      border: Border.all(
-                        color: (!item.isRead
-                                ? widget.accent
-                                : cs.outlineVariant)
-                            .withValues(alpha: 0.36),
-                      ),
-                    ),
-                    clipBehavior: Clip.antiAlias,
-                    child: CachedNetworkImage(
-                      imageUrl: item.imageUrl!,
-                      width: 42,
-                      height: 58,
-                      memCacheWidth: 126,
-                      memCacheHeight: 174,
-                      fit: BoxFit.cover,
-                      placeholder: (_, _) => _CategoryIconBox(
-                        icon: widget.icon,
-                        color: widget.accent,
-                      ),
-                      errorWidget: (_, _, _) => _CategoryIconBox(
-                        icon: widget.icon,
-                        color: widget.accent,
-                      ),
-                    ),
-                  )
-                else
-                  _CategoryIconBox(
-                    icon: widget.icon,
-                    color: widget.accent,
-                  ),
-                const SizedBox(width: 11),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Row(
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 6,
-                              vertical: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: widget.accent.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(6),
-                              border: Border.all(
-                                color: widget.accent.withValues(alpha: 0.22),
-                              ),
-                            ),
-                            child: Text(
-                              widget.label,
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                                color: widget.accent,
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            widget.timeLabel,
-                            style: theme.textTheme.labelSmall?.copyWith(
-                              color: cs.onSurfaceVariant,
-                              fontSize: 10.5,
-                            ),
-                          ),
-                          const Spacer(),
-                          if (!item.isRead)
-                            Container(
-                              width: 7,
-                              height: 7,
-                              margin: const EdgeInsets.only(right: 6),
-                              decoration: BoxDecoration(
-                                color: widget.accent,
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                          if (widget.canNavigate)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 4),
-                              child: Icon(
-                                Symbols.arrow_outward,
-                                size: 13,
-                                color: _hovered
-                                    ? cs.primary
-                                    : cs.onSurfaceVariant.withValues(alpha: 0.65),
-                              ),
-                            ),
-                          Tooltip(
-                            message: 'Dismiss',
-                            child: InkWell(
-                              borderRadius: BorderRadius.circular(6),
-                              onTap: widget.onDismiss,
-                              child: SizedBox(
-                                width: 22,
-                                height: 22,
-                                child: Icon(
-                                  Symbols.close,
-                                  size: 14,
-                                  color: cs.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        item.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          fontWeight: FontWeight.w700,
-                          fontSize: 13,
-                          height: 1.2,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        item.body,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: cs.onSurfaceVariant,
-                          fontSize: 11.5,
-                          height: 1.25,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      ),
+      child: cardBody,
     );
   }
 }
@@ -755,7 +841,9 @@ class _HeaderIconAction extends StatelessWidget {
       child: Material(
         color: AppSurfaces.panelFill(context),
         shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(9),
+          borderRadius: BorderRadius.circular(
+            AniSurfaceStyle.buttonRadiusOf(context, compact: true),
+          ),
           side: BorderSide(
             color: AppSurfaces.borderColor(
               context,
@@ -797,7 +885,7 @@ class _CategoryIconBox extends StatelessWidget {
       height: 58,
       decoration: BoxDecoration(
         color: color.withValues(alpha: 0.13),
-        borderRadius: BorderRadius.circular(9),
+        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context, compact: true),
         border: Border.all(color: color.withValues(alpha: 0.28)),
       ),
       child: Icon(icon, size: 19, color: color),
@@ -821,17 +909,18 @@ class _FilterChipPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
+    final chipRadius = AniSurfaceStyle.chipBorderRadiusOf(context);
     return Material(
       color: Colors.transparent,
       child: InkWell(
         onTap: onTap,
-        borderRadius: BorderRadius.circular(99),
+        borderRadius: chipRadius,
         child: AnimatedContainer(
           duration: AppMotion.tabDuration,
           padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 5),
           decoration: BoxDecoration(
             color: selected ? cs.primary : AppSurfaces.panelFill(context),
-            borderRadius: BorderRadius.circular(99),
+            borderRadius: chipRadius,
             border: Border.all(
               color: selected
                   ? cs.primary

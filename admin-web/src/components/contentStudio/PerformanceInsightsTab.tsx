@@ -1,18 +1,13 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { CustomSelect } from '../CustomDropdown';
+import { AppDialog } from '../ui/AppDialog';
+import { useConfirm } from '../ConfirmModal';
 import {
   IconGauge,
-  IconFlame,
-  IconArrowRight,
-  IconLayers,
-  IconCheckCircle,
   IconRefresh,
-  IconPlatformYoutube,
-  IconPlatformTikTok,
-  IconPlatformInstagram,
-  IconPlatformX,
-  IconPlatformCarousel,
+  IconTrash,
 } from '../MinimalistIcons';
+import { STUDIO_PLATFORMS, renderPlatformIcon } from './studioUtils';
 import type {
   PerformanceMetricsResponse,
   ContentPerformanceMetric,
@@ -28,6 +23,7 @@ interface PerformanceInsightsTabProps {
   isLoading: boolean;
   onRefresh: () => void;
   onRecordMetric: (metric: Partial<ContentPerformanceMetric>) => void;
+  onDeleteMetric?: (id: number) => Promise<void>;
   onToast: (msg: string, type?: 'success' | 'error') => void;
 }
 
@@ -39,48 +35,52 @@ export const PerformanceInsightsTab: React.FC<PerformanceInsightsTabProps> = ({
   isLoading,
   onRefresh,
   onRecordMetric,
+  onDeleteMetric,
   onToast,
 }) => {
+  const confirm = useConfirm();
   const [recordModalOpen, setRecordModalOpen] = useState<boolean>(false);
 
   // New metric form state
   const [selectedDraftId, setSelectedDraftId] = useState<number>(availableDrafts[0]?.id || 0);
-  const [metricPlatform, setMetricPlatform] = useState<ContentPlatform>('youtube');
+  const [metricPlatform, setMetricPlatform] = useState<ContentPlatform>(
+    availableDrafts[0]?.platform || 'youtube'
+  );
   const [metricViews, setMetricViews] = useState<number>(10000);
   const [metricRetention, setMetricRetention] = useState<number>(72.5);
   const [metricCtr, setMetricCtr] = useState<number>(8.4);
   const [metricEngagement, setMetricEngagement] = useState<number>(14.2);
+  const [metricLikes, setMetricLikes] = useState<number>(0);
+  const [metricComments, setMetricComments] = useState<number>(0);
+  const [metricShares, setMetricShares] = useState<number>(0);
+  const [metricSaves, setMetricSaves] = useState<number>(0);
 
-  React.useEffect(() => {
-    if ((!selectedDraftId || selectedDraftId === 0) && availableDrafts.length > 0) {
+  useEffect(() => {
+    const exists = availableDrafts.some((d) => d.id === selectedDraftId);
+    if ((!selectedDraftId || !exists) && availableDrafts.length > 0) {
       setSelectedDraftId(availableDrafts[0].id);
       setMetricPlatform(availableDrafts[0].platform);
+    } else if (availableDrafts.length === 0) {
+      setSelectedDraftId(0);
     }
   }, [availableDrafts, selectedDraftId]);
-
-  const getPlatformIcon = (platform: ContentPlatform) => {
-    switch (platform) {
-      case 'youtube':
-        return <IconPlatformYoutube className="h-4 w-4 text-red-500" />;
-      case 'shorts':
-      case 'tiktok':
-        return <IconPlatformTikTok className="h-4 w-4 text-cyan-400" />;
-      case 'reels':
-        return <IconPlatformInstagram className="h-4 w-4 text-pink-500" />;
-      case 'x_thread':
-      case 'facebook':
-        return <IconPlatformX className="h-4 w-4 text-slate-400" />;
-      case 'carousel':
-        return <IconPlatformCarousel className="h-4 w-4 text-amber-500" />;
-      default:
-        return <IconLayers className="h-4 w-4 text-slate-400" />;
-    }
-  };
 
   const handleCreateMetric = (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedDraftId) {
       onToast('Create and save a content draft before logging performance metrics', 'error');
+      return;
+    }
+    if (metricViews < 0 || metricLikes < 0 || metricComments < 0 || metricShares < 0 || metricSaves < 0) {
+      onToast('Counts cannot be negative', 'error');
+      return;
+    }
+    if (
+      metricRetention < 0 || metricRetention > 100 ||
+      metricCtr < 0 || metricCtr > 100 ||
+      metricEngagement < 0 || metricEngagement > 100
+    ) {
+      onToast('Percentage metrics must be between 0% and 100%', 'error');
       return;
     }
     const chosenDraft = availableDrafts.find((d) => d.id === selectedDraftId);
@@ -89,6 +89,10 @@ export const PerformanceInsightsTab: React.FC<PerformanceInsightsTabProps> = ({
       content_title: chosenDraft?.title,
       platform: metricPlatform,
       views: metricViews,
+      likes: metricLikes,
+      comments: metricComments,
+      shares: metricShares,
+      saves: metricSaves,
       retention_rate: metricRetention,
       ctr: metricCtr,
       engagement_rate: metricEngagement,
@@ -288,7 +292,7 @@ export const PerformanceInsightsTab: React.FC<PerformanceInsightsTabProps> = ({
                 >
                   <div className="flex items-center gap-2.5">
                     <div className="p-2 rounded-lg bg-white dark:bg-slate-800 border border-slate-200 dark:border-white/10">
-                      {getPlatformIcon(plt as ContentPlatform)}
+                      {renderPlatformIcon(plt as ContentPlatform)}
                     </div>
                     <div>
                       <div className="text-xs font-bold text-slate-900 dark:text-white capitalize">
@@ -329,12 +333,13 @@ export const PerformanceInsightsTab: React.FC<PerformanceInsightsTabProps> = ({
                 <th className="pb-2 text-right">Retention</th>
                 <th className="pb-2 text-right">CTR</th>
                 <th className="pb-2 text-right">Engagement</th>
+                {onDeleteMetric && <th className="pb-2 text-right">Actions</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200/60 dark:divide-white/[0.05]">
               {items.length === 0 ? (
                 <tr>
-                  <td colSpan={6} className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
+                  <td colSpan={onDeleteMetric ? 7 : 6} className="py-8 text-center text-xs text-slate-500 dark:text-slate-400">
                     No content performance telemetry recorded yet. Click &quot;Log Metrics&quot; above to record views and engagement.
                   </td>
                 </tr>
@@ -346,7 +351,7 @@ export const PerformanceInsightsTab: React.FC<PerformanceInsightsTabProps> = ({
                     </td>
                     <td className="py-3">
                       <span className="inline-flex items-center gap-1.5 capitalize">
-                        {getPlatformIcon(m.platform)}
+                        {renderPlatformIcon(m.platform)}
                         <span>{m.platform.replace('_', ' ')}</span>
                       </span>
                     </td>
@@ -362,6 +367,28 @@ export const PerformanceInsightsTab: React.FC<PerformanceInsightsTabProps> = ({
                     <td className="py-3 text-right font-mono text-purple-600 dark:text-purple-400">
                       {m.engagement_rate}%
                     </td>
+                    {onDeleteMetric && (
+                      <td className="py-3 text-right">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const ok = await confirm({
+                              title: 'Delete Metric Snapshot?',
+                              message: `Remove logged telemetry entry for "${m.content_title || `Content #${m.content_id}`}"?`,
+                              confirmLabel: 'Delete',
+                              variant: 'danger',
+                            });
+                            if (ok) {
+                              await onDeleteMetric(m.id);
+                            }
+                          }}
+                          className="p-1 rounded-lg text-slate-400 hover:text-rose-500 hover:bg-rose-500/10 transition"
+                          aria-label="Delete metric snapshot"
+                        >
+                          <IconTrash size={13} />
+                        </button>
+                      </td>
+                    )}
                   </tr>
                 ))
               )}
@@ -371,138 +398,182 @@ export const PerformanceInsightsTab: React.FC<PerformanceInsightsTabProps> = ({
       </div>
 
       {/* Record Metric Modal */}
-      {recordModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-modal-backdrop">
-          <div className="glass-surface-overlay w-full max-w-md rounded-2xl border border-slate-200/80 dark:border-white/[0.08] p-6 space-y-4 animate-modal-dialog">
-            <div className="flex items-center justify-between pb-3 border-b border-slate-200/80 dark:border-white/[0.08]">
-              <h3 className="text-base font-bold text-slate-900 dark:text-white">
-                Log Performance Metric
-              </h3>
-              <button
-                type="button"
-                onClick={() => setRecordModalOpen(false)}
-                className="text-slate-400 hover:text-slate-700 dark:hover:text-white"
-              >
-                Close
-              </button>
-            </div>
-
-            <form onSubmit={handleCreateMetric} className="space-y-4 text-xs">
-              <div className="space-y-1">
-                <label className="font-bold uppercase tracking-wider text-slate-500">
-                  Target Content Draft
-                </label>
-                {availableDrafts.length === 0 ? (
-                  <p className="text-[11px] text-amber-500 py-1.5">
-                    No saved drafts in Content Library yet. Save a draft first before logging metrics.
-                  </p>
-                ) : (
-                  <CustomSelect
-                    value={String(selectedDraftId)}
-                    onChange={(val) => {
-                      const nextId = Number(val);
-                      setSelectedDraftId(nextId);
-                      const d = availableDrafts.find((x) => x.id === nextId);
-                      if (d) setMetricPlatform(d.platform);
-                    }}
-                    size="md"
-                    searchable={availableDrafts.length > 6}
-                    className="w-full"
-                    options={availableDrafts.map((d) => ({
-                      value: String(d.id),
-                      label: d.title,
-                      hint: d.platform,
-                    }))}
-                  />
-                )}
-              </div>
-
-              <div className="space-y-1">
-                <label className="font-bold uppercase tracking-wider text-slate-500">Platform</label>
-                <CustomSelect
-                  value={metricPlatform}
-                  onChange={(val) => setMetricPlatform(val as ContentPlatform)}
-                  size="md"
-                  className="w-full"
-                  options={[
-                    { value: 'youtube', label: 'YouTube' },
-                    { value: 'shorts', label: 'YouTube Shorts' },
-                    { value: 'reels', label: 'Instagram Reels' },
-                    { value: 'tiktok', label: 'TikTok' },
-                    { value: 'carousel', label: 'Instagram Carousel' },
-                    { value: 'x_thread', label: 'X Thread' },
-                  ]}
-                />
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold uppercase tracking-wider text-slate-500">Views</label>
-                  <input
-                    type="number"
-                    value={metricViews}
-                    onChange={(e) => setMetricViews(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold uppercase tracking-wider text-slate-500">
-                    Retention %
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={metricRetention}
-                    onChange={(e) => setMetricRetention(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1">
-                  <label className="font-bold uppercase tracking-wider text-slate-500">CTR %</label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={metricCtr}
-                    onChange={(e) => setMetricCtr(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
-                  />
-                </div>
-                <div className="space-y-1">
-                  <label className="font-bold uppercase tracking-wider text-slate-500">
-                    Engagement %
-                  </label>
-                  <input
-                    type="number"
-                    step="0.1"
-                    value={metricEngagement}
-                    onChange={(e) => setMetricEngagement(Number(e.target.value))}
-                    className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
-                  />
-                </div>
-              </div>
-
-              <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRecordModalOpen(false)}
-                  className="rounded-xl border border-slate-200 dark:border-white/10 px-4 py-2 text-xs font-semibold"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-500 transition"
-                >
-                  Record
-                </button>
-              </div>
-            </form>
+      <AppDialog
+        open={recordModalOpen}
+        onClose={() => setRecordModalOpen(false)}
+        title="Log Performance Metric"
+        icon={<IconGauge size={16} />}
+        maxWidthClass="max-w-md"
+      >
+        <form onSubmit={handleCreateMetric} className="space-y-4 text-xs">
+          <div className="space-y-1">
+            <label className="font-bold uppercase tracking-wider text-slate-500">
+              Target Content Draft
+            </label>
+            {availableDrafts.length === 0 ? (
+              <p className="text-[11px] text-amber-500 py-1.5">
+                No saved drafts in Content Library yet. Save a draft first before logging metrics.
+              </p>
+            ) : (
+              <CustomSelect
+                value={String(selectedDraftId)}
+                onChange={(val) => {
+                  const nextId = Number(val);
+                  setSelectedDraftId(nextId);
+                  const d = availableDrafts.find((x) => x.id === nextId);
+                  if (d) setMetricPlatform(d.platform);
+                }}
+                size="md"
+                searchable={availableDrafts.length > 6}
+                className="w-full"
+                options={availableDrafts.map((d) => ({
+                  value: String(d.id),
+                  label: d.title,
+                  hint: d.platform,
+                }))}
+              />
+            )}
           </div>
-        </div>
-      )}
+
+          <div className="space-y-1">
+            <label className="font-bold uppercase tracking-wider text-slate-500">Platform</label>
+            <CustomSelect
+              value={metricPlatform}
+              onChange={(val) => setMetricPlatform(val as ContentPlatform)}
+              size="md"
+              className="w-full"
+              options={STUDIO_PLATFORMS.map((p) => ({
+                value: p.id,
+                label: p.shortLabel,
+              }))}
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-views" className="font-bold uppercase tracking-wider text-slate-500">Views</label>
+              <input
+                id="perf-metric-views"
+                type="number"
+                min={0}
+                value={metricViews}
+                onChange={(e) => setMetricViews(Number(e.target.value))}
+                className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-retention" className="font-bold uppercase tracking-wider text-slate-500">
+                Retention %
+              </label>
+              <input
+                id="perf-metric-retention"
+                type="number"
+                min={0}
+                max={100}
+                step="0.1"
+                value={metricRetention}
+                onChange={(e) => setMetricRetention(Number(e.target.value))}
+                className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-ctr" className="font-bold uppercase tracking-wider text-slate-500">CTR %</label>
+              <input
+                id="perf-metric-ctr"
+                type="number"
+                min={0}
+                max={100}
+                step="0.1"
+                value={metricCtr}
+                onChange={(e) => setMetricCtr(Number(e.target.value))}
+                className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-engagement" className="font-bold uppercase tracking-wider text-slate-500">
+                Engagement % (0 = auto)
+              </label>
+              <input
+                id="perf-metric-engagement"
+                type="number"
+                min={0}
+                max={100}
+                step="0.1"
+                value={metricEngagement}
+                onChange={(e) => setMetricEngagement(Number(e.target.value))}
+                className="w-full rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2.5 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-4 gap-2">
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-likes" className="text-[10px] font-bold uppercase text-slate-500">Likes</label>
+              <input
+                id="perf-metric-likes"
+                type="number"
+                min={0}
+                value={metricLikes}
+                onChange={(e) => setMetricLikes(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2 text-xs font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-comments" className="text-[10px] font-bold uppercase text-slate-500">Comments</label>
+              <input
+                id="perf-metric-comments"
+                type="number"
+                min={0}
+                value={metricComments}
+                onChange={(e) => setMetricComments(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2 text-xs font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-shares" className="text-[10px] font-bold uppercase text-slate-500">Shares</label>
+              <input
+                id="perf-metric-shares"
+                type="number"
+                min={0}
+                value={metricShares}
+                onChange={(e) => setMetricShares(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2 text-xs font-mono"
+              />
+            </div>
+            <div className="space-y-1">
+              <label htmlFor="perf-metric-saves" className="text-[10px] font-bold uppercase text-slate-500">Saves</label>
+              <input
+                id="perf-metric-saves"
+                type="number"
+                min={0}
+                value={metricSaves}
+                onChange={(e) => setMetricSaves(Number(e.target.value))}
+                className="w-full rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-slate-900 p-2 text-xs font-mono"
+              />
+            </div>
+          </div>
+
+          <div className="pt-3 border-t border-slate-200/80 dark:border-white/[0.08] flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setRecordModalOpen(false)}
+              className="rounded-xl border border-slate-200 dark:border-white/10 px-4 py-2 text-xs font-semibold"
+            >
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={availableDrafts.length === 0}
+              className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-semibold text-white shadow-xs hover:bg-emerald-500 transition disabled:opacity-50"
+            >
+              Record
+            </button>
+          </div>
+        </form>
+      </AppDialog>
     </div>
   );
 };

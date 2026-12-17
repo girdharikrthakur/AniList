@@ -39,7 +39,7 @@ db_module.async_session_factory = test_session_factory
 db_module.read_session_factory = test_session_factory
 
 from app.core.cache import cache_service
-from app.db.database import Base, ensure_schema_columns, get_db, get_read_db
+from app.db.database import Base, ensure_sqlite_fts5, get_db, get_read_db
 from app.main import app as fastapi_app
 import app.models  # noqa: F401
 
@@ -65,7 +65,7 @@ async def setup_test_database():
     async with test_engine.begin() as conn:
         await conn.run_sync(Base.metadata.drop_all)
         await conn.run_sync(Base.metadata.create_all)
-    await ensure_schema_columns()
+    await ensure_sqlite_fts5()
     yield
     await test_engine.dispose()
     if TEST_DB_PATH.exists():
@@ -83,6 +83,7 @@ def reset_rate_limit_windows():
 
     def _reset_sync_state() -> None:
         cache_service.clear_local_rate_limits()
+        cache_service.delete_prefix_sync("user_auth:")
         for breaker in http_pool._breakers.values():
             breaker.record_success()
         for limiter in upstream_request_manager._limiters.values():

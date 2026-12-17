@@ -1,6 +1,5 @@
-from datetime import datetime
-from typing import TYPE_CHECKING, Optional
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, UniqueConstraint
+from typing import TYPE_CHECKING
+from sqlalchemy import CheckConstraint, ForeignKey, Integer, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.database import Base
 from app.models.base import TimestampMixin

@@ -1,29 +1,17 @@
-import React, { useState } from 'react';
+import React, { useId, useState } from 'react';
 import {
-  Sliders,
-  AlignLeft,
-  AlignCenter,
-  AlignRight,
-  AlignJustify,
-  Copy,
-  Trash2,
-  ArrowUp,
-  ArrowDown,
-  Layers,
-  Smartphone,
-  Eye,
-  EyeOff,
-  Image as ImageIcon,
-  Youtube,
-  Upload,
-  CheckCircle2,
-  AlertCircle,
-  Hash,
-  Columns as ColumnsIcon,
-  Maximize2,
-  Palette,
-} from 'lucide-react';
-import { BlockDocument, BlockNode, BlockType } from '../../types/blockEditor';
+  IconAlignCenter,
+  IconAlignJustify,
+  IconAlignLeft,
+  IconAlignRight,
+  IconColumns,
+  IconCopy,
+  IconLayers,
+  IconSliders,
+  IconTrash,
+  IconUpload,
+} from '../MinimalistIcons';
+import { BlockDocument, BlockNode } from '../../types/blockEditor';
 import { getBlockDefinition } from '../../lib/blockRegistry';
 import {
   updateBlock,
@@ -53,14 +41,27 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
   readMinutes,
 }) => {
   const [activeTab, setActiveTab] = useState<'attributes' | 'responsive'>('attributes');
+  const assetUrlId = useId();
+  const altTextId = useId();
+  const videoIdInputId = useId();
+  const startSecondsId = useId();
+  const spacerHeightId = useId();
+  const mobileStackId = useId();
+  const hideMobileId = useId();
+  const hideDesktopId = useId();
 
   if (!selectedBlockId || !doc.blocks[selectedBlockId]) {
     // Document-level Summary View
     const totalBlocks = Object.keys(doc.blocks).length;
     return (
-      <div className="w-72 shrink-0 border-l border-slate-200/80 dark:border-white/10 bg-slate-50/50 dark:bg-slate-900/40 p-4 flex flex-col h-full min-h-0 overflow-y-auto">
+      <div
+        tabIndex={0}
+        role="region"
+        aria-label="Document Inspector Panel"
+        className="w-72 shrink-0 border-l border-slate-200/80 dark:border-white/10 bg-slate-50/50 dark:bg-slate-900/40 p-4 flex flex-col h-full min-h-0 overflow-y-auto"
+      >
         <div className="flex items-center gap-2 pb-4 border-b border-slate-200 dark:border-white/10 mb-4">
-          <Sliders className="w-4 h-4 text-orange-500" />
+          <IconSliders className="w-4 h-4 text-orange-500" />
           <h3 className="font-bold text-sm text-slate-900 dark:text-white">Document Inspector</h3>
         </div>
 
@@ -92,7 +93,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
           </div>
 
           <div className="p-4 rounded-xl border border-dashed border-slate-300 dark:border-white/10 text-center space-y-2">
-            <Layers className="w-8 h-8 text-slate-400 mx-auto" />
+            <IconLayers className="w-8 h-8 text-slate-400 mx-auto" />
             <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
               No Block Selected
             </p>
@@ -143,6 +144,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
             <button
               type="button"
               title="Duplicate"
+              aria-label={`Duplicate ${def.label} block`}
               onClick={() => {
                 const { newDoc, newBlockId } = duplicateBlock(doc, node.id);
                 onChangeDocument(newDoc);
@@ -150,11 +152,12 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
               }}
               className="p-1 hover:bg-slate-200 dark:hover:bg-white/10 rounded transition text-slate-500"
             >
-              <Copy className="w-3.5 h-3.5" />
+              <IconCopy className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
               title="Delete"
+              aria-label={`Delete ${def.label} block`}
               onClick={() => {
                 const updated = deleteBlock(doc, node.id);
                 onChangeDocument(updated);
@@ -162,7 +165,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
               }}
               className="p-1 hover:bg-red-500/10 text-red-500 rounded transition"
             >
-              <Trash2 className="w-3.5 h-3.5" />
+              <IconTrash className="w-3.5 h-3.5" />
             </button>
           </div>
         </div>
@@ -210,6 +213,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
                     <button
                       key={align}
                       type="button"
+                      aria-label={`Align text ${align}`}
                       onClick={() => handleUpdateAttr('align', align)}
                       className={`flex-1 p-1.5 rounded flex items-center justify-center transition ${
                         (node.attributes.align || 'left') === align
@@ -217,10 +221,10 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
                           : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      {align === 'left' && <AlignLeft className="w-3.5 h-3.5" />}
-                      {align === 'center' && <AlignCenter className="w-3.5 h-3.5" />}
-                      {align === 'right' && <AlignRight className="w-3.5 h-3.5" />}
-                      {align === 'justify' && <AlignJustify className="w-3.5 h-3.5" />}
+                      {align === 'left' && <IconAlignLeft className="w-3.5 h-3.5" />}
+                      {align === 'center' && <IconAlignCenter className="w-3.5 h-3.5" />}
+                      {align === 'right' && <IconAlignRight className="w-3.5 h-3.5" />}
+                      {align === 'justify' && <IconAlignJustify className="w-3.5 h-3.5" />}
                     </button>
                   ))}
                 </div>
@@ -284,6 +288,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
                     <button
                       key={align}
                       type="button"
+                      aria-label={`Align heading ${align}`}
                       onClick={() => handleUpdateAttr('align', align)}
                       className={`flex-1 p-1.5 rounded flex items-center justify-center transition ${
                         (node.attributes.align || 'left') === align
@@ -291,9 +296,9 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
                           : 'text-slate-500 hover:text-slate-900 dark:hover:text-white'
                       }`}
                     >
-                      {align === 'left' && <AlignLeft className="w-3.5 h-3.5" />}
-                      {align === 'center' && <AlignCenter className="w-3.5 h-3.5" />}
-                      {align === 'right' && <AlignRight className="w-3.5 h-3.5" />}
+                      {align === 'left' && <IconAlignLeft className="w-3.5 h-3.5" />}
+                      {align === 'center' && <IconAlignCenter className="w-3.5 h-3.5" />}
+                      {align === 'right' && <IconAlignRight className="w-3.5 h-3.5" />}
                     </button>
                   ))}
                 </div>
@@ -305,11 +310,12 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
           {node.type === 'image' && (
             <>
               <div>
-                <label className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                <label htmlFor={assetUrlId} className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
                   Asset URL
                 </label>
                 <div className="space-y-2">
                   <input
+                    id={assetUrlId}
                     type="text"
                     value={node.attributes.url || ''}
                     onChange={(e) => handleUpdateAttr('url', e.target.value)}
@@ -323,7 +329,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
                     }}
                     className="w-full py-1.5 rounded-lg bg-orange-500/10 text-orange-600 dark:text-orange-400 font-semibold hover:bg-orange-500/20 transition flex items-center justify-center gap-1.5"
                   >
-                    <Upload className="w-3.5 h-3.5" />
+                    <IconUpload className="w-3.5 h-3.5" />
                     Browse Media Library
                   </button>
                 </div>
@@ -352,10 +358,11 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
               </div>
 
               <div>
-                <label className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                <label htmlFor={altTextId} className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
                   Alt Text (Accessibility)
                 </label>
                 <input
+                  id={altTextId}
                   type="text"
                   value={node.attributes.alt || ''}
                   onChange={(e) => handleUpdateAttr('alt', e.target.value)}
@@ -370,10 +377,11 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
           {node.type === 'youtube' && (
             <>
               <div>
-                <label className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                <label htmlFor={videoIdInputId} className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
                   Video ID
                 </label>
                 <input
+                  id={videoIdInputId}
                   type="text"
                   value={node.attributes.video_id || ''}
                   onChange={(e) => handleUpdateAttr('video_id', e.target.value)}
@@ -383,10 +391,11 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
               </div>
 
               <div>
-                <label className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
+                <label htmlFor={startSecondsId} className="font-semibold text-slate-600 dark:text-slate-300 mb-1.5 block">
                   Start Seconds (Offset)
                 </label>
                 <input
+                  id={startSecondsId}
                   type="number"
                   min="0"
                   value={node.attributes.start_seconds || 0}
@@ -492,7 +501,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
                   onClick={() => onSelectBlock(node.parent_id)}
                   className="w-full py-1.5 rounded-lg bg-orange-500/10 text-orange-600 dark:text-orange-400 text-xs font-semibold hover:bg-orange-500/20 transition flex items-center justify-center gap-1.5"
                 >
-                  <ColumnsIcon className="w-3.5 h-3.5" />
+                  <IconColumns className="w-3.5 h-3.5" />
                   Select Parent Columns Container
                 </button>
               )}
@@ -528,10 +537,11 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
           {node.type === 'spacer' && (
             <div>
               <div className="flex items-center justify-between font-semibold text-slate-600 dark:text-slate-300 mb-1.5">
-                <span>Height</span>
+                <label htmlFor={spacerHeightId}>Height</label>
                 <span className="font-mono text-orange-500">{node.attributes.heightPx || 32}px</span>
               </div>
               <input
+                id={spacerHeightId}
                 type="range"
                 min="8"
                 max="128"
@@ -560,6 +570,7 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
                       step="0.1"
                       min="0"
                       max="10"
+                      aria-label={`${key} score`}
                       value={val as number}
                       onChange={(e) => {
                         const num = parseFloat(e.target.value) || 0;
@@ -584,14 +595,15 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
           <div className="p-3 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 space-y-3">
             <div className="flex items-center justify-between">
               <div>
-                <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                <label htmlFor={mobileStackId} className="font-semibold text-slate-800 dark:text-slate-200 block">
                   Stack on Mobile
-                </span>
+                </label>
                 <span className="text-[10px] text-slate-500">
                   Switch horizontal columns into a vertical column on mobile screens
                 </span>
               </div>
               <input
+                id={mobileStackId}
                 type="checkbox"
                 checked={node.responsive?.mobileStack ?? true}
                 onChange={(e) => handleUpdateResponsive('mobileStack', e.target.checked)}
@@ -601,14 +613,15 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
 
             <div className="border-t border-slate-100 dark:border-white/5 pt-2 flex items-center justify-between">
               <div>
-                <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                <label htmlFor={hideMobileId} className="font-semibold text-slate-800 dark:text-slate-200 block">
                   Hide on Mobile
-                </span>
+                </label>
                 <span className="text-[10px] text-slate-500">
                   Omit this block on viewports smaller than 640px
                 </span>
               </div>
               <input
+                id={hideMobileId}
                 type="checkbox"
                 checked={node.responsive?.hideOnMobile ?? false}
                 onChange={(e) => handleUpdateResponsive('hideOnMobile', e.target.checked)}
@@ -618,14 +631,15 @@ export const BlockInspectorPanel: React.FC<BlockInspectorPanelProps> = ({
 
             <div className="border-t border-slate-100 dark:border-white/5 pt-2 flex items-center justify-between">
               <div>
-                <span className="font-semibold text-slate-800 dark:text-slate-200 block">
+                <label htmlFor={hideDesktopId} className="font-semibold text-slate-800 dark:text-slate-200 block">
                   Hide on Desktop
-                </span>
+                </label>
                 <span className="text-[10px] text-slate-500">
                   Show exclusively on mobile viewports
                 </span>
               </div>
               <input
+                id={hideDesktopId}
                 type="checkbox"
                 checked={node.responsive?.hideOnDesktop ?? false}
                 onChange={(e) => handleUpdateResponsive('hideOnDesktop', e.target.checked)}

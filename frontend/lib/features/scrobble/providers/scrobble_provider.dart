@@ -291,5 +291,5 @@ class ScrobbleNotifier extends StateNotifier<ScrobbleState> {
 
 final scrobbleProvider =
     StateNotifierProvider<ScrobbleNotifier, ScrobbleState>((ref) {
-  return ScrobbleNotifier(ref.read(dioProvider), ref);
+  return ScrobbleNotifier(ref.watch(dioProvider), ref);
 });

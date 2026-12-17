@@ -9,6 +9,7 @@ from urllib.parse import urlencode, urlparse
 import httpx
 from fastapi import HTTPException, status
 from app.config import settings
+from app.core.network import build_ssl_context
 
 logger = logging.getLogger("anitrack.oauth")
 
@@ -141,7 +142,7 @@ async def exchange_anilist_code(
     resolved_redirect = validate_anilist_redirect_uri(redirect_uri)
     token_url = (settings.ANILIST_OAUTH_TOKEN_URL or "https://anilist.co/api/v2/oauth/token").strip()
 
-    async with httpx.AsyncClient(timeout=15.0) as client:
+    async with httpx.AsyncClient(timeout=15.0, verify=build_ssl_context()) as client:
         try:
             token_resp = await client.post(
                 token_url,
@@ -231,7 +232,7 @@ async def verify_google_token(id_token: str, expected_client_id: Optional[str] =
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Google OAuth client ID is not configured on the server.",
         )
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(verify=build_ssl_context()) as client:
         try:
             response = await client.get(
                 "https://oauth2.googleapis.com/tokeninfo",
@@ -292,7 +293,7 @@ async def verify_discord_token(
             detail="Discord OAuth client ID is not configured on the server.",
         )
     headers = {"Authorization": f"Bearer {access_token}"}
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(verify=build_ssl_context()) as client:
         try:
             me_oauth = await client.get("https://discord.com/api/v10/oauth2/@me", headers=headers, timeout=10.0)
             if me_oauth.status_code != 200:
@@ -363,7 +364,7 @@ async def verify_github_token(
         "Authorization": f"Bearer {access_token}",
         "Accept": "application/vnd.github.v3+json",
     }
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(verify=build_ssl_context()) as client:
         try:
             check_resp = await client.post(
                 f"https://api.github.com/applications/{client_id_to_check}/token",
@@ -487,7 +488,7 @@ async def probe_oauth_provider(
     )
 
     try:
-        async with httpx.AsyncClient(timeout=8.0) as client:
+        async with httpx.AsyncClient(timeout=8.0, verify=build_ssl_context()) as client:
             if prov == "anilist":
                 resp = await client.post(
                     probe_urls[prov],

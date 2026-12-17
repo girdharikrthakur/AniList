@@ -1,7 +1,9 @@
 import json
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from pydantic import BaseModel, Field, field_serializer, field_validator
+from pydantic import ConfigDict, Field, field_serializer, field_validator
+
+from app.schemas.base import UtcBaseModel as BaseModel
 from app.auth.crypto import sign_media_path
 
 

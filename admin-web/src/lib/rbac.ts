@@ -82,12 +82,15 @@ export function canAccessTab(user: UserProfile | null | undefined, tab: NavSecti
     case 'api-telemetry':
       return hasPermission(user, 'analytics:read');
     case 'catalog':
+    case 'upcoming':
       return hasPermission(user, 'catalog:write');
     case 'discover':
     case 'curations':
+    case 'goblin-studio':
       return hasPermission(user, 'curations:write');
+    // Backend /admin/tournaments* strictly requires admin or super_admin
     case 'tournaments':
-      return isAdminOrSuper(user) || hasPermission(user, 'curations:write');
+      return isAdminOrSuper(user);
     case 'posts':
       return hasAnyPermission(user, ['posts:publish', 'posts:moderate']);
     case 'content-studio':
@@ -98,9 +101,10 @@ export function canAccessTab(user: UserProfile | null | undefined, tab: NavSecti
       return hasPermission(user, 'reports:manage');
     case 'sync':
       return hasAnyPermission(user, ['sync:trigger', 'backups:create']);
+    // Backend /admin/security/incidents* and /admin/audit-logs strictly require admin or super_admin
     case 'security-incidents':
     case 'audit':
-      return hasAnyPermission(user, ['settings:read', 'users:manage', 'reports:manage']);
+      return isAdminOrSuper(user);
     case 'services':
     case 'settings':
       return hasAnyPermission(user, ['settings:read', 'settings:write']);

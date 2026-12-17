@@ -10,6 +10,7 @@ import {
   IconDownload,
 } from '../components/MinimalistIcons';
 import { adminApi } from '../lib/api';
+import { useActiveTabPolling } from '../context/TabVisibilityContext';
 
 interface AuditPageProps {
   onToast: (msg: string, tone?: 'ok' | 'err') => void;
@@ -36,6 +37,8 @@ export const AuditPage: React.FC<AuditPageProps> = ({ onToast }) => {
     enabled: activeTab === 'audit',
   });
 
+  const pollServerLogs = useActiveTabPolling(refreshInterval, activeTab === 'server-logs' && autoRefresh);
+
   const serverLogsQuery = useQuery({
     queryKey: ['admin-server-logs', logLevel, logType, logSearch],
     queryFn: () =>
@@ -46,7 +49,7 @@ export const AuditPage: React.FC<AuditPageProps> = ({ onToast }) => {
         limit: 150,
       }),
     enabled: activeTab === 'server-logs',
-    refetchInterval: autoRefresh ? refreshInterval : false,
+    refetchInterval: pollServerLogs,
   });
 
   const handleDownloadLog = async () => {
@@ -329,6 +332,7 @@ export const AuditPage: React.FC<AuditPageProps> = ({ onToast }) => {
               <IconSearchMinimal className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
               <input
                 type="text"
+                aria-label="Search log messages, logger names, request IDs, or exception traces"
                 value={logSearch}
                 onChange={(e) => setLogSearch(e.target.value)}
                 placeholder="Search log messages, logger names, request IDs, or exception traces..."

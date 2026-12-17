@@ -85,3 +85,17 @@ def test_desktop_watcher_anti_seek_and_offline_queue(tmp_path: Path):
     assert flushed == 1
     assert calls[-1][1]["episode_number"] == 8
     assert calls[-1][2]["X-Scrobble-Token"] == "at_scr_test_desktop_token_123456"
+
+
+def test_single_watcher_lock_prevents_concurrent_instances(tmp_path: Path):
+    from companion.anitrack_watcher.__main__ import _single_watcher_lock
+
+    lock_file = tmp_path / "watcher.lock"
+    with _single_watcher_lock(lock_file) as first_acquired:
+        assert first_acquired is True
+        with _single_watcher_lock(lock_file) as second_acquired:
+            assert second_acquired is False
+
+    # Re-acquiring succeeds after the first instance releases the lock.
+    with _single_watcher_lock(lock_file) as reacquired:
+        assert reacquired is True

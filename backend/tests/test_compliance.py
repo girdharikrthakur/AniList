@@ -9,12 +9,13 @@ async def test_security_headers_and_health():
     async with AsyncClient(
         transport=ASGITransport(app=app), base_url="http://test"
     ) as client:
-        # 1. Health check with live component reporting
+        # 1. Liveness health check with truthful process & cache state
         res = await client.get("/health")
         assert res.status_code == 200
         data = res.json()
         assert data["status"] == "healthy"
-        assert data["components"]["database"] == "reachable"
+        assert data["components"]["process"] == "alive"
+        assert data["components"]["cache"] in {"redis", "in_memory_fallback", "disabled", "degraded"}
 
         # 2. Security headers presence
         assert res.headers.get("x-content-type-options") == "nosniff"
@@ -22,10 +23,12 @@ async def test_security_headers_and_health():
         assert res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
         assert "geolocation=()" in res.headers.get("permissions-policy", "")
 
-        # 3. Ready check
+        # 3. Readiness check (DB + migrations + cache readiness)
         res_ready = await client.get("/ready")
         assert res_ready.status_code == 200
-        assert res_ready.json()["status"] == "ready"
+        ready_data = res_ready.json()
+        assert ready_data["status"] == "ready"
+        assert ready_data["checks"]["database"] == "ok"
 
 
 @pytest.mark.asyncio
@@ -52,7 +55,10 @@ async def test_gdpr_data_export_and_erasure():
         res_export = await client.get("/api/v1/auth/me/export", headers=headers)
         assert res_export.status_code == 200
         export_data = res_export.json()
-        assert export_data["format"] == "AniTrack GDPR User Archive v1.0"
+        assert export_data["format"] in (
+            "AniTrack GDPR User Archive v1.0",
+            "AniTrack GDPR User Archive v1.1",
+        )
         assert export_data["profile"]["email"] == test_email
         assert "watchlist" in export_data
         assert "ratings" in export_data

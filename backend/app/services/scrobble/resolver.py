@@ -8,6 +8,7 @@ from urllib.parse import urlparse
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.db.query_utils import escape_like
 from app.models.anime import Anime
 from app.models.scrobble import ScrobbleProviderMapping
 from app.models.streaming import StreamingLink
@@ -152,7 +153,7 @@ class ScrobbleResolverService:
                 host = urlparse(provider_url).netloc.lower().lstrip("www.")
                 link_stmt = (
                     select(StreamingLink)
-                    .where(StreamingLink.url.ilike(f"%{host}%"))
+                    .where(StreamingLink.url.ilike(f"%{escape_like(host)}%", escape="\\"))
                     .limit(50)
                 )
                 links = (await db.execute(link_stmt)).scalars().all()
@@ -238,17 +239,17 @@ class ScrobbleResolverService:
 
         filters = []
         for term in search_terms:
-            pattern = f"%{term}%"
-            filters.append(Anime.title_romaji.ilike(pattern))
-            filters.append(Anime.title_english.ilike(pattern))
-            filters.append(Anime.synonyms_json.ilike(pattern))
+            pattern = f"%{escape_like(term)}%"
+            filters.append(Anime.title_romaji.ilike(pattern, escape="\\"))
+            filters.append(Anime.title_english.ilike(pattern, escape="\\"))
+            filters.append(Anime.synonyms_json.ilike(pattern, escape="\\"))
 
         if tokens:
             longest_token = max(tokens, key=len)
             if len(longest_token) >= 3:
-                tok_pattern = f"%{longest_token}%"
-                filters.append(Anime.title_romaji.ilike(tok_pattern))
-                filters.append(Anime.title_english.ilike(tok_pattern))
+                tok_pattern = f"%{escape_like(longest_token)}%"
+                filters.append(Anime.title_romaji.ilike(tok_pattern, escape="\\"))
+                filters.append(Anime.title_english.ilike(tok_pattern, escape="\\"))
 
         if not filters:
             return []

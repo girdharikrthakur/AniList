@@ -1,8 +1,10 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import Boolean, DateTime, Float, Index, Integer, String, Text
+from sqlalchemy import Boolean, Float, Index, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
+from app.core.time_utils import utc_now
 from app.db.database import Base
+from app.models.base import UTCDateTime
 
 
 class ExternalSourceLog(Base):
@@ -19,7 +21,7 @@ class ExternalSourceLog(Base):
     latency_ms: Mapped[Optional[float]] = mapped_column(Float, nullable=True)
     request_meta: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=datetime.utcnow, index=True, nullable=False
+        UTCDateTime, default=utc_now, index=True, nullable=False
     )
 
     __table_args__ = (

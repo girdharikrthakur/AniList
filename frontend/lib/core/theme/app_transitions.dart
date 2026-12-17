@@ -1,10 +1,30 @@
 import 'dart:async';
-import 'dart:ui';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderProxyBox, ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:go_router/go_router.dart';
 import 'package:anitrack/core/theme/ambient_glass_background.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 export 'package:flutter/rendering.dart' show ScrollCacheExtent;
+
+/// Returns a platform-tuned [ScrollCacheExtent] so mobile devices (Android/iOS)
+/// pre-warm offscreen cards ahead of fast flings while desktop keeps wide lookahead.
+ScrollCacheExtent adaptiveScrollCacheExtent({
+  double mobileViewportFactor = 1.25,
+  double desktopViewportFactor = 1.5,
+}) {
+  final double factor;
+  if (PlatformGuard.isMobileTouch) {
+    factor = PlatformGuard.resolvedMobileCacheViewportFactor(mobileViewportFactor);
+  } else if (PlatformGuard.isWeb) {
+    factor = math.min(desktopViewportFactor, 0.75);
+  } else {
+    factor = desktopViewportFactor;
+  }
+  return ScrollCacheExtent.viewport(factor);
+}
 
 /// Centralized motion tokens and transition primitives for AniTrack.
 class AppMotion {
@@ -50,85 +70,139 @@ Widget buildAniPageTransition({
     return child;
   }
 
-  final curved = CurvedAnimation(
-    parent: animation,
-    curve: AppMotion.enterCurve,
-    reverseCurve: AppMotion.exitCurve,
+  return _AniPageTransitionHost(
+    animation: animation,
+    secondaryAnimation: secondaryAnimation,
+    style: style,
+    child: child,
   );
+}
 
-  final secondaryCurved = CurvedAnimation(
-    parent: secondaryAnimation,
-    curve: AppMotion.enterCurve,
-    reverseCurve: AppMotion.exitCurve,
-  );
+class _AniPageTransitionHost extends StatefulWidget {
+  final Animation<double> animation;
+  final Animation<double> secondaryAnimation;
+  final AniRouteStyle style;
+  final Widget child;
 
-  final Widget content = switch (style) {
-    AniRouteStyle.scaleFade => FadeTransition(
-        opacity: curved,
-        child: ScaleTransition(
-          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
-          child: child,
+  const _AniPageTransitionHost({
+    required this.animation,
+    required this.secondaryAnimation,
+    required this.style,
+    required this.child,
+  });
+
+  @override
+  State<_AniPageTransitionHost> createState() => _AniPageTransitionHostState();
+}
+
+class _AniPageTransitionHostState extends State<_AniPageTransitionHost> {
+  late CurvedAnimation _curved;
+  late CurvedAnimation _slideRightFadeCurved;
+  late CurvedAnimation _secondaryCurved;
+
+  @override
+  void initState() {
+    super.initState();
+    _initCurves();
+  }
+
+  void _initCurves() {
+    _curved = CurvedAnimation(
+      parent: widget.animation,
+      curve: AppMotion.enterCurve,
+      reverseCurve: AppMotion.exitCurve,
+    );
+    _slideRightFadeCurved = CurvedAnimation(
+      parent: widget.animation,
+      curve: const Interval(0.0, 0.85, curve: Curves.easeOut),
+    );
+    _secondaryCurved = CurvedAnimation(
+      parent: widget.secondaryAnimation,
+      curve: AppMotion.enterCurve,
+      reverseCurve: AppMotion.exitCurve,
+    );
+  }
+
+  void _disposeCurves() {
+    _curved.dispose();
+    _slideRightFadeCurved.dispose();
+    _secondaryCurved.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _AniPageTransitionHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.animation, widget.animation) ||
+        !identical(oldWidget.secondaryAnimation, widget.secondaryAnimation)) {
+      _disposeCurves();
+      _initCurves();
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposeCurves();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isolatedChild = RepaintBoundary(child: widget.child);
+
+    final Widget content = switch (widget.style) {
+      AniRouteStyle.scaleFade => FadeTransition(
+          opacity: _curved,
+          child: ScaleTransition(
+            scale: Tween<double>(begin: 0.94, end: 1.0).animate(_curved),
+            child: isolatedChild,
+          ),
         ),
-      ),
-    AniRouteStyle.slideRightFade => SlideTransition(
-        position: Tween<Offset>(
-          begin: const Offset(0.08, 0),
-          end: Offset.zero,
-        ).animate(curved),
-        child: FadeTransition(
-          opacity: Tween<double>(begin: 0.0, end: 1.0).animate(
-            CurvedAnimation(
-              parent: animation,
-              curve: const Interval(0.0, 0.85, curve: Curves.easeOut),
+      AniRouteStyle.slideRightFade => SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0.08, 0),
+            end: Offset.zero,
+          ).animate(_curved),
+          child: FadeTransition(
+            opacity: Tween<double>(begin: 0.0, end: 1.0).animate(_slideRightFadeCurved),
+            child: isolatedChild,
+          ),
+        ),
+      AniRouteStyle.slideUpFade => SlideTransition(
+          position: Tween<Offset>(
+            begin: const Offset(0, 0.06),
+            end: Offset.zero,
+          ).animate(_curved),
+          child: FadeTransition(
+            opacity: _curved,
+            child: isolatedChild,
+          ),
+        ),
+      AniRouteStyle.fade => FadeTransition(
+          opacity: _curved,
+          child: isolatedChild,
+        ),
+    };
+
+    // Pure compositor-driven depth scale + dimming scrim on background routes:
+    // cached CurvedAnimations avoid listener churn on rebuilds.
+    return ScaleTransition(
+      scale: Tween<double>(begin: 1.0, end: 0.96).animate(_secondaryCurved),
+      child: Stack(
+        fit: StackFit.passthrough,
+        children: [
+          content,
+          Positioned.fill(
+            child: IgnorePointer(
+              child: FadeTransition(
+                opacity: Tween<double>(begin: 0.0, end: 0.18).animate(_secondaryCurved),
+                child: const ColoredBox(color: Colors.black),
+              ),
             ),
           ),
-          child: child,
-        ),
+        ],
       ),
-    AniRouteStyle.slideUpFade => SlideTransition(
-        position: Tween<Offset>(
-          begin: const Offset(0, 0.06),
-          end: Offset.zero,
-        ).animate(curved),
-        child: FadeTransition(
-          opacity: curved,
-          child: child,
-        ),
-      ),
-    AniRouteStyle.fade => FadeTransition(
-        opacity: curved,
-        child: child,
-      ),
-  };
-
-  // iOS depth effect: Background screen gently scales to 0.96 with subtle dimming.
-  // Using RepaintBoundary and avoiding per-frame dynamic ClipRRect radius eliminates
-  // expensive saveLayer re-allocations on the raster thread during page pushes.
-  return AnimatedBuilder(
-    animation: secondaryCurved,
-    builder: (context, childWidget) {
-      final progress = secondaryCurved.value;
-      if (progress <= 0) return childWidget!;
-      final scale = 1.0 - (0.04 * progress);
-      return Transform.scale(
-        scale: scale,
-        child: RepaintBoundary(
-          child: Stack(
-            fit: StackFit.passthrough,
-            children: [
-              childWidget!,
-              Positioned.fill(
-                child: Container(
-                  color: Colors.black.withValues(alpha: 0.18 * progress),
-                ),
-              ),
-            ],
-          ),
-        ),
-      );
-    },
-    child: content,
-  );
+    );
+  }
 }
 
 /// Global [PageTransitionsBuilder] applied through [ThemeData.pageTransitionsTheme]
@@ -158,16 +232,38 @@ class AniPageTransitionsBuilder extends PageTransitionsBuilder {
   }
 }
 
+class _OpaqueRouteSurface extends StatelessWidget {
+  final Widget child;
+
+  const _OpaqueRouteSurface({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return ColoredBox(
+      color: theme.colorScheme.surface,
+      child: Theme(
+        data: theme.copyWith(scaffoldBackgroundColor: Colors.transparent),
+        child: child,
+      ),
+    );
+  }
+}
+
 /// Builds a [CustomTransitionPage] for GoRouter using unified [AppMotion] tokens.
 CustomTransitionPage<T> buildAniRoutePage<T>({
   required LocalKey key,
   required Widget child,
   AniRouteStyle style = AniRouteStyle.scaleFade,
   bool useAmbientGlass = true,
+  bool opaqueBackdrop = true,
 }) {
+  final Widget resolvedChild = useAmbientGlass
+      ? AmbientGlassSurface(child: child)
+      : (opaqueBackdrop ? _OpaqueRouteSurface(child: child) : child);
   return CustomTransitionPage<T>(
     key: key,
-    child: useAmbientGlass ? AmbientGlassSurface(child: child) : child,
+    child: resolvedChild,
     transitionDuration: AppMotion.pageDuration,
     reverseTransitionDuration: AppMotion.pageReverseDuration,
     transitionsBuilder: (context, animation, secondaryAnimation, c) {
@@ -220,12 +316,12 @@ Future<T?> showAniDialog<T>({
               behavior: HitTestBehavior.opaque,
               onTap: onBarrierTap(),
               child: blurSigma > 0.1
-                  ? BackdropFilter(
-                      filter: ImageFilter.blur(
-                        sigmaX: blurSigma,
-                        sigmaY: blurSigma,
+                  ? ClipRect(
+                      child: AppSurfaces.buildBackdropFilter(
+                        dialogContext,
+                        sigma: blurSigma,
+                        child: ColoredBox(color: effectiveBarrier),
                       ),
-                      child: ColoredBox(color: effectiveBarrier),
                     )
                   : ColoredBox(color: effectiveBarrier),
             ),
@@ -234,55 +330,131 @@ Future<T?> showAniDialog<T>({
         );
       }
 
-      final curved = CurvedAnimation(
-        parent: animation,
-        curve: AppMotion.crispCurve,
-        reverseCurve: AppMotion.exitCurve,
-      );
-      final animatedBarrier = Color.lerp(
-        Colors.transparent,
-        effectiveBarrier,
-        curved.value.clamp(0.0, 1.0),
-      )!;
-
-      return Stack(
-        fit: StackFit.expand,
-        children: [
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: onBarrierTap(),
-            child: blurSigma > 0.1
-                ? FadeTransition(
-                    opacity: curved,
-                    child: RepaintBoundary(
-                      child: BackdropFilter(
-                        filter: ImageFilter.blur(
-                          sigmaX: blurSigma,
-                          sigmaY: blurSigma,
-                        ),
-                        child: ColoredBox(color: effectiveBarrier),
-                      ),
-                    ),
-                  )
-                : ColoredBox(color: animatedBarrier),
-          ),
-          FadeTransition(
-            opacity: curved,
-            child: SlideTransition(
-              position: Tween<Offset>(
-                begin: const Offset(0, 0.025),
-                end: Offset.zero,
-              ).animate(curved),
-              child: ScaleTransition(
-                scale: Tween<double>(begin: 0.93, end: 1.0).animate(curved),
-                child: RepaintBoundary(child: child),
-              ),
-            ),
-          ),
-        ],
+      return _AniDialogTransitionHost(
+        animation: animation,
+        effectiveBarrier: effectiveBarrier,
+        blurSigma: blurSigma,
+        onBarrierTap: onBarrierTap(),
+        child: child,
       );
     },
   );
+}
+
+class _AniDialogTransitionHost extends StatefulWidget {
+  final Animation<double> animation;
+  final Color effectiveBarrier;
+  final double blurSigma;
+  final VoidCallback? onBarrierTap;
+  final Widget child;
+
+  const _AniDialogTransitionHost({
+    required this.animation,
+    required this.effectiveBarrier,
+    required this.blurSigma,
+    required this.onBarrierTap,
+    required this.child,
+  });
+
+  @override
+  State<_AniDialogTransitionHost> createState() =>
+      _AniDialogTransitionHostState();
+}
+
+class _AniDialogTransitionHostState extends State<_AniDialogTransitionHost> {
+  late CurvedAnimation _curved;
+  late Animation<Offset> _slide;
+  late Animation<double> _scale;
+
+  @override
+  void initState() {
+    super.initState();
+    _initCurves();
+  }
+
+  void _initCurves() {
+    _curved = CurvedAnimation(
+      parent: widget.animation,
+      curve: AppMotion.crispCurve,
+      reverseCurve: AppMotion.exitCurve,
+    );
+    _slide = Tween<Offset>(
+      begin: const Offset(0, 0.025),
+      end: Offset.zero,
+    ).animate(_curved);
+    _scale = Tween<double>(begin: 0.94, end: 1.0).animate(_curved);
+  }
+
+  @override
+  void didUpdateWidget(covariant _AniDialogTransitionHost oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.animation, widget.animation)) {
+      _curved.dispose();
+      _initCurves();
+    }
+  }
+
+  @override
+  void dispose() {
+    _curved.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final allowDesktopBlur = widget.blurSigma > 0.1 &&
+        PlatformGuard.allowPersistentChromeBlur &&
+        !PlatformGuard.isWeb;
+    final settledBlurSigma = math.min(
+      PlatformGuard.resolvedBlurSigma(widget.blurSigma, isOverlayOrChrome: true),
+      7.0,
+    );
+
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onBarrierTap,
+          child: AnimatedBuilder(
+            animation: _curved,
+            builder: (context, _) {
+              final t = _curved.value.clamp(0.0, 1.0);
+              final scrim = ColoredBox(
+                color: Color.lerp(
+                  Colors.transparent,
+                  widget.effectiveBarrier,
+                  t,
+                )!,
+              );
+              // Only apply Gaussian blur once settled on native desktop so dialog
+              // open/close flight stays tear-free without per-frame blur saveLayers.
+              if (allowDesktopBlur && t >= 0.99) {
+                return ClipRect(
+                  child: AppSurfaces.buildBackdropFilter(
+                    context,
+                    sigma: settledBlurSigma,
+                    child: scrim,
+                  ),
+                );
+              }
+              return scrim;
+            },
+          ),
+        ),
+        FadeTransition(
+          opacity: _curved,
+          child: SlideTransition(
+            position: _slide,
+            child: ScaleTransition(
+              scale: _scale,
+              child: RepaintBoundary(child: widget.child),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 /// Displays a modal bottom sheet with unified [AppMotion.sheetDuration],
@@ -300,7 +472,7 @@ Future<T?> showAniModalBottomSheet<T>({
   double blurSigma = 0.0,
 }) {
   final disableAnimations = MediaQuery.disableAnimationsOf(context);
-  final effectiveBarrier = barrierColor ?? Colors.black.withValues(alpha: 0.55);
+  final effectiveBarrier = barrierColor ?? Colors.black.withValues(alpha: 0.56);
 
   return showModalBottomSheet<T>(
     context: context,
@@ -319,12 +491,7 @@ Future<T?> showAniModalBottomSheet<T>({
             curve: AppMotion.iosSheetCurve,
             reverseCurve: AppMotion.exitCurve,
           ),
-    builder: blurSigma > 0.1
-        ? (ctx) => BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-              child: builder(ctx),
-            )
-        : builder,
+    builder: (ctx) => RepaintBoundary(child: builder(ctx)),
   );
 }
 
@@ -348,7 +515,8 @@ class AniShellBranchTransition extends StatefulWidget {
 class _AniShellBranchTransitionState extends State<AniShellBranchTransition>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-  late Animation<double> _curved;
+  late final Animation<double> _curved;
+  late final Animation<double> _fade;
   double _direction = 1.0;
 
   @override
@@ -356,13 +524,14 @@ class _AniShellBranchTransitionState extends State<AniShellBranchTransition>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: AppMotion.tabDuration,
+      duration: const Duration(milliseconds: 180),
       value: 1.0,
     );
     _curved = CurvedAnimation(
       parent: _controller,
       curve: AppMotion.enterCurve,
     );
+    _fade = Tween<double>(begin: 0.72, end: 1.0).animate(_curved);
   }
 
   @override
@@ -386,26 +555,155 @@ class _AniShellBranchTransitionState extends State<AniShellBranchTransition>
 
   @override
   Widget build(BuildContext context) {
-    return AnimatedBuilder(
-      animation: _curved,
-      child: widget.child,
-      builder: (context, child) {
-        final t = _curved.value;
-        final dx = (1.0 - t) * 14.0 * _direction;
-        final opacity = (0.45 + 0.55 * t).clamp(0.0, 1.0);
-        final scale = 0.992 + 0.008 * t;
-        return Opacity(
-          opacity: opacity,
-          child: Transform.translate(
-            offset: Offset(dx, 0),
-            child: Transform.scale(
-              scale: scale,
-              child: child,
+    final slideAnimation = Tween<Offset>(
+      begin: Offset(0.010 * _direction, 0),
+      end: Offset.zero,
+    ).animate(_curved);
+    return FadeTransition(
+      opacity: _fade,
+      child: SlideTransition(
+        position: slideAnimation,
+        child: RepaintBoundary(child: widget.child),
+      ),
+    );
+  }
+}
+
+/// Stacked branch container that isolates active branch repaints, keeps
+/// inactive branches frozen against background relayout during viewport/keyboard
+/// resizes, and disables pointers, focus traversal, and tickers when hidden.
+class AniFrozenBranchContainer extends StatefulWidget {
+  final int currentIndex;
+  final List<Widget> children;
+  final bool lazyMount;
+
+  const AniFrozenBranchContainer({
+    super.key,
+    required this.currentIndex,
+    required this.children,
+    this.lazyMount = false,
+  });
+
+  @override
+  State<AniFrozenBranchContainer> createState() =>
+      _AniFrozenBranchContainerState();
+}
+
+class _AniFrozenBranchContainerState extends State<AniFrozenBranchContainer> {
+  final Set<int> _activatedIndices = <int>{};
+
+  @override
+  void initState() {
+    super.initState();
+    _markCurrentActivated();
+  }
+
+  @override
+  void didUpdateWidget(covariant AniFrozenBranchContainer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _markCurrentActivated();
+  }
+
+  void _markCurrentActivated() {
+    if (widget.currentIndex >= 0 &&
+        widget.currentIndex < widget.children.length) {
+      _activatedIndices.add(widget.currentIndex);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return IndexedStack(
+      index: widget.currentIndex,
+      children: List<Widget>.generate(widget.children.length, (int index) {
+        final bool isActive = index == widget.currentIndex;
+        final bool shouldMount =
+            !widget.lazyMount || isActive || _activatedIndices.contains(index);
+
+        final Widget branchChild = shouldMount
+            ? widget.children[index]
+            : const SizedBox.shrink();
+
+        return RepaintBoundary(
+          child: Offstage(
+            offstage: !isActive,
+            child: IgnorePointer(
+              ignoring: !isActive,
+              child: TickerMode(
+                enabled: isActive,
+                child: ExcludeFocus(
+                  excluding: !isActive,
+                  child: _FrozenOffstageLayout(
+                    isActive: isActive,
+                    child: branchChild,
+                  ),
+                ),
+              ),
             ),
           ),
         );
-      },
+      }),
     );
+  }
+}
+
+/// Caches the last active [Size] of a branch while [isActive] is false so
+/// viewport, rotation, or keyboard resizes only relayout the visible branch.
+class _FrozenOffstageLayout extends SingleChildRenderObjectWidget {
+  final bool isActive;
+
+  const _FrozenOffstageLayout({
+    required this.isActive,
+    required super.child,
+  });
+
+  @override
+  _RenderFrozenOffstageLayout createRenderObject(BuildContext context) {
+    return _RenderFrozenOffstageLayout(isActive);
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderFrozenOffstageLayout renderObject,
+  ) {
+    renderObject.isActive = isActive;
+  }
+}
+
+class _RenderFrozenOffstageLayout extends RenderProxyBox {
+  _RenderFrozenOffstageLayout(this._isActive);
+
+  bool _isActive;
+  BoxConstraints? _frozenConstraints;
+  Size? _frozenSize;
+
+  set isActive(bool value) {
+    if (_isActive == value) return;
+    _isActive = value;
+    if (value) {
+      markNeedsLayout();
+    }
+  }
+
+  @override
+  void performLayout() {
+    final c = child;
+    if (c == null) {
+      size = constraints.smallest;
+      return;
+    }
+
+    if (!_isActive && _frozenConstraints != null && _frozenSize != null) {
+      c.layout(_frozenConstraints!, parentUsesSize: true);
+      size = constraints.constrain(_frozenSize!);
+      return;
+    }
+
+    _frozenConstraints = constraints;
+    c.layout(constraints, parentUsesSize: true);
+    size = c.size;
+    _frozenSize = size;
   }
 }
 
@@ -587,7 +885,7 @@ Widget buildAniTabTransition({
     opacity: curved,
     child: ScaleTransition(
       scale: Tween<double>(begin: 0.985, end: 1.0).animate(curved),
-      child: child,
+      child: RepaintBoundary(child: child),
     ),
   );
 }
@@ -609,10 +907,10 @@ class AniStaggeredItem extends StatefulWidget {
     super.key,
     required this.index,
     required this.child,
-    this.itemDelay = const Duration(milliseconds: 32),
+    this.itemDelay = const Duration(milliseconds: 22),
     this.baseDelay = Duration.zero,
     this.duration = const Duration(milliseconds: 340),
-    this.maxStaggerIndex = 8,
+    this.maxStaggerIndex = 32,
     this.slideOffset = const Offset(0, 0.06),
   });
 
@@ -622,34 +920,63 @@ class AniStaggeredItem extends StatefulWidget {
 
 class _AniStaggeredItemState extends State<AniStaggeredItem>
     with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<double> _fade;
-  late final Animation<Offset> _slide;
+  AnimationController? _ctrl;
+  Animation<double>? _fade;
+  Animation<Offset>? _slide;
   Timer? _timer;
+  bool _initialized = false;
+  bool _bypassAnimation = false;
 
   @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_initialized) return;
+    _initialized = true;
+
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final isActivelyScrolling = Scrollable.recommendDeferredLoadingForContext(context) ||
+        (Scrollable.maybeOf(context)?.position.isScrollingNotifier.value ?? false);
+    final shouldSkipOnScroll = isActivelyScrolling ||
+        (PlatformGuard.throttleScrollItemAnimations &&
+            widget.index > widget.maxStaggerIndex);
+
+    if (disableAnimations || shouldSkipOnScroll) {
+      _bypassAnimation = true;
+      return;
+    }
+
+    final isBeyondInitialFold = widget.index > widget.maxStaggerIndex;
+    final effectiveDuration = isBeyondInitialFold
+        ? Duration(
+            milliseconds:
+                (widget.duration.inMilliseconds * 0.55).round().clamp(140, 220),
+          )
+        : widget.duration;
+    final ctrl = AnimationController(
       vsync: this,
-      duration: widget.duration,
+      duration: effectiveDuration,
     );
+    _ctrl = ctrl;
     final curved = CurvedAnimation(
-      parent: _ctrl,
+      parent: ctrl,
       curve: AppMotion.iosSpringCurve,
     );
     _fade = Tween<double>(begin: 0.0, end: 1.0).animate(curved);
-    _slide = Tween<Offset>(begin: widget.slideOffset, end: Offset.zero).animate(curved);
+    _slide = Tween<Offset>(
+      begin: isBeyondInitialFold ? widget.slideOffset * 0.6 : widget.slideOffset,
+      end: Offset.zero,
+    ).animate(curved);
 
-    final effectiveIndex = widget.index.clamp(0, widget.maxStaggerIndex);
-    final delay = widget.baseDelay + (widget.itemDelay * effectiveIndex);
+    final delay = isBeyondInitialFold
+        ? Duration.zero
+        : widget.baseDelay + (widget.itemDelay * widget.index);
 
     if (delay == Duration.zero) {
-      _ctrl.forward();
+      ctrl.forward();
     } else {
       _timer = Timer(delay, () {
         if (mounted) {
-          _ctrl.forward();
+          ctrl.forward();
         }
       });
     }
@@ -658,21 +985,171 @@ class _AniStaggeredItemState extends State<AniStaggeredItem>
   @override
   void dispose() {
     _timer?.cancel();
-    _ctrl.dispose();
+    _ctrl?.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
-    if (MediaQuery.disableAnimationsOf(context)) {
+    if (_bypassAnimation || _fade == null || _slide == null || MediaQuery.disableAnimationsOf(context)) {
       return widget.child;
     }
-    return FadeTransition(
-      opacity: _fade,
-      child: SlideTransition(
-        position: _slide,
-        child: widget.child,
+    return RepaintBoundary(
+      child: FadeTransition(
+        opacity: _fade!,
+        child: SlideTransition(
+          position: _slide!,
+          child: widget.child,
+        ),
       ),
+    );
+  }
+}
+
+/// Attaches to [route]'s transition animation (waiting cleanly past Flutter's
+/// Frame-0 `offstage` Hero measurement pass where `animation` is temporarily
+/// `kAlwaysCompleteAnimation`) and invokes [onSettled] once the route finishes
+/// transitioning (or after [fallbackDelay]).
+VoidCallback watchRouteTransitionSettled({
+  required ModalRoute<dynamic>? route,
+  required VoidCallback onSettled,
+  Duration fallbackDelay = const Duration(milliseconds: 420),
+}) {
+  final routeAnimation = route?.animation;
+  if (route == null || routeAnimation == null) {
+    onSettled();
+    return () {};
+  }
+
+  if (!route.offstage && routeAnimation.isCompleted) {
+    onSettled();
+    return () {};
+  }
+
+  var done = false;
+  Timer? fallbackTimer;
+  void Function(AnimationStatus)? statusListener;
+
+  void finish() {
+    if (done) return;
+    done = true;
+    fallbackTimer?.cancel();
+    fallbackTimer = null;
+    if (statusListener != null) {
+      routeAnimation.removeStatusListener(statusListener);
+    }
+    onSettled();
+  }
+
+  statusListener = (status) {
+    if (!route.offstage && status == AnimationStatus.completed) {
+      finish();
+    }
+  };
+
+  routeAnimation.addStatusListener(statusListener);
+  fallbackTimer = Timer(fallbackDelay, finish);
+
+  // Handles zero-duration transitions cleanly once the Frame-0 offstage pass ends.
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!done && !route.offstage && routeAnimation.isCompleted) {
+      finish();
+    }
+  });
+
+  return () {
+    done = true;
+    fallbackTimer?.cancel();
+    fallbackTimer = null;
+    if (statusListener != null) {
+      routeAnimation.removeStatusListener(statusListener);
+    }
+  };
+}
+
+/// Holds heavyweight screen bodies behind a lightweight [placeholderBuilder]
+/// while the enclosing [ModalRoute] push transition is in flight so incoming
+/// data mounts and deep widget trees never contend with page flight.
+class AniTransitionSettledGate extends StatefulWidget {
+  final WidgetBuilder placeholderBuilder;
+  final WidgetBuilder childBuilder;
+  final Duration fallbackDelay;
+  final Duration revealDuration;
+
+  const AniTransitionSettledGate({
+    super.key,
+    required this.placeholderBuilder,
+    required this.childBuilder,
+    this.fallbackDelay = const Duration(milliseconds: 420),
+    this.revealDuration = const Duration(milliseconds: 180),
+  });
+
+  @override
+  State<AniTransitionSettledGate> createState() =>
+      _AniTransitionSettledGateState();
+}
+
+class _AniTransitionSettledGateState extends State<AniTransitionSettledGate> {
+  bool _settled = false;
+  bool _watchedRoute = false;
+  VoidCallback? _cancelRouteWatch;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_settled || _watchedRoute) return;
+
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _settled = true;
+      return;
+    }
+
+    _watchedRoute = true;
+    var initializing = true;
+    _cancelRouteWatch = watchRouteTransitionSettled(
+      route: ModalRoute.of(context),
+      fallbackDelay: widget.fallbackDelay,
+      onSettled: () {
+        if (_settled) return;
+        if (initializing) {
+          _settled = true;
+        } else if (mounted) {
+          setState(() => _settled = true);
+        }
+      },
+    );
+    initializing = false;
+  }
+
+  @override
+  void dispose() {
+    _cancelRouteWatch?.call();
+    _cancelRouteWatch = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final disableAnimations = MediaQuery.disableAnimationsOf(context);
+    final Widget content = _settled
+        ? KeyedSubtree(
+            key: const ValueKey<String>('ani_transition_settled_child'),
+            child: widget.childBuilder(context),
+          )
+        : KeyedSubtree(
+            key: const ValueKey<String>('ani_transition_settled_placeholder'),
+            child: widget.placeholderBuilder(context),
+          );
+
+    if (disableAnimations || widget.revealDuration == Duration.zero) {
+      return content;
+    }
+
+    return AnimatedSwitcher(
+      duration: widget.revealDuration,
+      switchInCurve: AppMotion.enterCurve,
+      switchOutCurve: AppMotion.exitCurve,
+      child: content,
     );
   }
 }

@@ -40,10 +40,11 @@ import {
   IconFilm,
   IconProps,
 } from '../components/MinimalistIcons';
-import { adminApi } from '../lib/api';
+import { adminApi, resolveMediaUrl } from '../lib/api';
 import { extractErrorMessage } from '../lib/errorUtils';
 import { CustomSelect } from '../components/CustomDropdown';
 import { Tooltip } from '../components/CustomTooltip';
+import { useConfirm } from '../components/ConfirmModal';
 
 export interface DiscoverRailItem {
   id: string;
@@ -345,6 +346,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
   onNavigate,
 }) => {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [addRailOpen, setAddRailOpen] = useState(false);
   const [newRailTitle, setNewRailTitle] = useState('Top Isekai & Reincarnation Hits');
   const [newRailGenre, setNewRailGenre] = useState('Isekai');
@@ -428,7 +430,15 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
     saveRails(updated, 'Shelf limit updated');
   };
 
-  const handleDeleteRail = (index: number) => {
+  const handleDeleteRail = async (index: number) => {
+    const rail = activeRails[index];
+    const ok = await confirm({
+      title: 'Delete Discover Rail?',
+      message: `Remove the "${rail?.title || 'custom'}" shelf from the Discover configuration?`,
+      confirmLabel: 'Remove Shelf',
+      variant: 'danger',
+    });
+    if (!ok) return;
     const updated = activeRails.filter((_, i) => i !== index);
     saveRails(updated, 'Shelf removed');
   };
@@ -571,6 +581,9 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                 </div>
                 <button
                   type="button"
+                  role="switch"
+                  aria-checked={isEnabled}
+                  aria-label={`Toggle ${item.label}`}
                   onClick={() =>
                     updateSettingMut.mutate({
                       key: item.key,
@@ -657,6 +670,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
 
                 {isCustomGenre ? (
                   <input
+                    aria-label="Custom genre or keyword tag"
                     value={customGenreText}
                     onChange={(e) => handleCustomGenreChange(e.target.value)}
                     placeholder="e.g. Isekai, Samurai, Cyberpunk, Post-Apocalyptic..."
@@ -688,10 +702,11 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
               </div>
 
               <div>
-                <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
+                <label htmlFor="discover-shelf-title" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400 mb-1">
                   Shelf Display Title
                 </label>
                 <input
+                  id="discover-shelf-title"
                   value={newRailTitle}
                   onChange={(e) => setNewRailTitle(e.target.value)}
                   placeholder="e.g. Top Isekai & Reincarnation Hits"
@@ -702,7 +717,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
 
               <div>
                   <div className="flex items-center justify-between mb-1">
-                    <label className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
+                    <label htmlFor="discover-shelf-limit" className="block text-[11px] font-medium text-slate-600 dark:text-slate-400">
                       Shelf Limit Strategy
                     </label>
                     <button
@@ -733,6 +748,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                     </div>
                   ) : (
                   <input
+                    id="discover-shelf-limit"
                     type="number"
                     min={1}
                     max={500}
@@ -801,6 +817,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                 {/* Custom Tag Input */}
                 <div className="flex items-center gap-1.5">
                   <input
+                    aria-label="Add custom related tag"
                     value={customTagInput}
                     onChange={(e) => setCustomTagInput(e.target.value)}
                     onKeyDown={(e) => {
@@ -838,6 +855,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                       <span>{tag}</span>
                       <button
                         type="button"
+                        aria-label={`Remove tag ${tag}`}
                         onClick={() => handleToggleTag(tag)}
                         className="hover:text-rose-500 cursor-pointer p-0.5"
                       >
@@ -955,7 +973,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                         <div className="w-16 h-22 rounded-md overflow-hidden bg-slate-200 dark:bg-white/10 shadow-xs relative border border-slate-200 dark:border-white/10">
                           {anime.cover_image_large ? (
                             <img
-                              src={anime.cover_image_large}
+                              src={resolveMediaUrl(anime.cover_image_large)}
                               alt={anime.title_romaji}
                               className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                               loading="lazy"
@@ -1035,6 +1053,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                       <Tooltip content="Move Up" side="top">
                         <button
                           type="button"
+                          aria-label={`Move shelf ${rail.title} up`}
                           disabled={index === 0}
                           onClick={() => handleMoveRail(index, 'up')}
                           className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 disabled:opacity-30 transition cursor-pointer"
@@ -1045,6 +1064,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                       <Tooltip content="Move Down" side="top">
                         <button
                           type="button"
+                          aria-label={`Move shelf ${rail.title} down`}
                           disabled={index === activeRails.length - 1}
                           onClick={() => handleMoveRail(index, 'down')}
                           className="p-1 rounded hover:bg-slate-200 dark:hover:bg-white/10 disabled:opacity-30 transition cursor-pointer"
@@ -1059,6 +1079,9 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                   <td className="px-4 py-2 text-center">
                     <button
                       type="button"
+                      role="switch"
+                      aria-checked={rail.enabled}
+                      aria-label={`Enable or disable shelf ${rail.title}`}
                       onClick={() => handleToggleRail(index)}
                       className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
                         rail.enabled ? 'bg-orange-600' : 'bg-slate-300 dark:bg-white/15'
@@ -1132,6 +1155,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                         type="button"
                         role="switch"
                         aria-checked={rail.limit <= 0 || Boolean(rail.unlimited)}
+                        aria-label={`Toggle unlimited scrolling for shelf ${rail.title}`}
                         onClick={() => handleLimitChange(index, rail.limit <= 0 || rail.unlimited ? 20 : 0)}
                         className={`relative inline-flex h-5 w-9 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
                           rail.limit <= 0 || rail.unlimited ? 'bg-emerald-600' : 'bg-slate-300 dark:bg-white/15'
@@ -1157,6 +1181,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                       <div className="inline-flex items-center gap-1.5">
                         <input
                           type="number"
+                          aria-label={`Title limit for shelf ${rail.title || rail.id}`}
                           min={1}
                           max={500}
                           value={rail.limit}
@@ -1174,6 +1199,7 @@ export const DiscoverCustomizerPage: React.FC<DiscoverCustomizerPageProps> = ({
                       <Tooltip content="Remove Custom Shelf" side="top">
                         <button
                           type="button"
+                          aria-label={`Remove shelf ${rail.title}`}
                           onClick={() => handleDeleteRail(index)}
                           className="p-1 rounded text-rose-500 hover:bg-rose-500/10 transition cursor-pointer"
                         >

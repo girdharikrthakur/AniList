@@ -154,8 +154,10 @@ void main() {
       final state = container.read(notificationsProvider);
       expect(state.items.length, greaterThanOrEqualTo(2));
       expect(state.unreadCount, greaterThanOrEqualTo(2));
-      // Advance FakeAsync past FeatureFlagsNotifier's 500ms fallback timer.
+      // Advance FakeAsync past FeatureFlagsNotifier's 500ms fallback timer,
+      // then dispose the ProviderContainer explicitly before FakeAsync verifies timers.
       await tester.pump(const Duration(seconds: 1));
+      container.dispose();
     });
   });
 

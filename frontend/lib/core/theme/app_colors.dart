@@ -29,16 +29,18 @@ class AppColors {
   // Default primary brand seed (Sunset Obsidian)
   static const Color primarySeed = Color(0xFFE85D04);
 
-  // Curated Anime Theme Presets: 3 Dark (including pure Black & Gray monochrome) + 3 Light
+  // Curated Anime Theme Presets: 6 Dark (including pure Black & Gray monochrome) + 6 Light
+  // Dark presets pair deep canvases with lighter lifted card foregrounds;
+  // Light presets pair crisp bright canvases with slightly darker tinted card foregrounds for contrast.
   static const List<ThemePreset> themePresets = [
-    // 3 Dark Presets
+    // 6 Dark Presets
     ThemePreset(
       id: 'amber',
       name: 'Sunset Obsidian',
       primary: Color(0xFFE85D04),
       secondary: Color(0xFFF59E0B),
-      canvasColor: Color(0xFF0B0E14),
-      surfaceColor: Color(0xFF131823),
+      canvasColor: Color(0xFF090C12),
+      surfaceColor: Color(0xFF1E2636),
       preferredMode: ThemeMode.dark,
       icon: Symbols.wb_sunny,
     ),
@@ -47,8 +49,8 @@ class AppColors {
       name: 'Cyberpunk Midnight',
       primary: Color(0xFF06B6D4),
       secondary: Color(0xFF818CF8),
-      canvasColor: Color(0xFF080D18),
-      surfaceColor: Color(0xFF101726),
+      canvasColor: Color(0xFF070B15),
+      surfaceColor: Color(0xFF1B263B),
       preferredMode: ThemeMode.dark,
       icon: Symbols.terminal,
     ),
@@ -58,19 +60,49 @@ class AppColors {
       primary: Color(0xFFE5E5E5),
       secondary: Color(0xFFA3A3A3),
       canvasColor: Color(0xFF000000),
-      surfaceColor: Color(0xFF141414),
+      surfaceColor: Color(0xFF222222),
       preferredMode: ThemeMode.dark,
       isMonochrome: true,
       icon: Symbols.contrast,
     ),
-    // 3 Light Presets
+    ThemePreset(
+      id: 'shonen_crimson',
+      name: 'Shonen Crimson',
+      primary: Color(0xFFF43F5E),
+      secondary: Color(0xFFFB7185),
+      canvasColor: Color(0xFF10090D),
+      surfaceColor: Color(0xFF271A24),
+      preferredMode: ThemeMode.dark,
+      icon: Symbols.local_fire_department,
+    ),
+    ThemePreset(
+      id: 'phantom_violet',
+      name: 'Phantom Violet',
+      primary: Color(0xFFA855F7),
+      secondary: Color(0xFFC084FC),
+      canvasColor: Color(0xFF0B0914),
+      surfaceColor: Color(0xFF201B32),
+      preferredMode: ThemeMode.dark,
+      icon: Symbols.palette,
+    ),
+    ThemePreset(
+      id: 'jade_ronin',
+      name: 'Jade Ronin',
+      primary: Color(0xFF10B981),
+      secondary: Color(0xFF34D399),
+      canvasColor: Color(0xFF07100D),
+      surfaceColor: Color(0xFF172722),
+      preferredMode: ThemeMode.dark,
+      icon: Symbols.shield,
+    ),
+    // 6 Light Presets
     ThemePreset(
       id: 'sakura',
       name: 'Sakura Bloom',
       primary: Color(0xFFDB2777),
       secondary: Color(0xFFF472B6),
-      canvasColor: Color(0xFFFDF7FA),
-      surfaceColor: Color(0xFFFFFFFF),
+      canvasColor: Color(0xFFFDF8FA),
+      surfaceColor: Color(0xFFF3E6EE),
       preferredMode: ThemeMode.light,
       icon: Symbols.spa,
     ),
@@ -79,8 +111,8 @@ class AppColors {
       name: 'Ghibli Matcha',
       primary: Color(0xFF059669),
       secondary: Color(0xFF34D399),
-      canvasColor: Color(0xFFF5FBF8),
-      surfaceColor: Color(0xFFFFFFFF),
+      canvasColor: Color(0xFFF6FBF9),
+      surfaceColor: Color(0xFFE3EFEA),
       preferredMode: ThemeMode.light,
       icon: Symbols.forest,
     ),
@@ -89,10 +121,40 @@ class AppColors {
       name: 'Nordic Indigo',
       primary: Color(0xFF6366F1),
       secondary: Color(0xFF8B5CF6),
-      canvasColor: Color(0xFFF6F8FF),
-      surfaceColor: Color(0xFFFFFFFF),
+      canvasColor: Color(0xFFF7F8FE),
+      surfaceColor: Color(0xFFE6E9F7),
       preferredMode: ThemeMode.light,
       icon: Symbols.nightlight,
+    ),
+    ThemePreset(
+      id: 'azure_sky',
+      name: 'Azure Sky',
+      primary: Color(0xFF0284C7),
+      secondary: Color(0xFF38BDF8),
+      canvasColor: Color(0xFFF5FAFE),
+      surfaceColor: Color(0xFFE1EDF7),
+      preferredMode: ThemeMode.light,
+      icon: Symbols.water_drop,
+    ),
+    ThemePreset(
+      id: 'solar_amber',
+      name: 'Solar Amber',
+      primary: Color(0xFFD97706),
+      secondary: Color(0xFFFBBF24),
+      canvasColor: Color(0xFFFEFBF4),
+      surfaceColor: Color(0xFFF4EBD9),
+      preferredMode: ThemeMode.light,
+      icon: Symbols.light_mode,
+    ),
+    ThemePreset(
+      id: 'coral_dawn',
+      name: 'Coral Dawn',
+      primary: Color(0xFFE11D48),
+      secondary: Color(0xFFFB7185),
+      canvasColor: Color(0xFFFEF8F9),
+      surfaceColor: Color(0xFFF5E5E8),
+      preferredMode: ThemeMode.light,
+      icon: Symbols.palette,
     ),
   ];
 
@@ -111,6 +173,36 @@ class AppColors {
       (p) => p.id == normalized,
       orElse: () => themePresets.first,
     );
+  }
+
+  /// Normalizes a `#RRGGBB` / `RRGGBB` or `#AARRGGBB` / `AARRGGBB` color string
+  /// into uppercase `#RRGGBB` or `#AARRGGBB`, or `null` if invalid.
+  static String? normalizeHexColor(String? raw) {
+    if (raw == null) return null;
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    final withHash = trimmed.startsWith('#') ? trimmed : '#$trimmed';
+    final match = RegExp(r'^#(?:[0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$').hasMatch(withHash);
+    return match ? withHash.toUpperCase() : null;
+  }
+
+  static Color? tryParseHexColor(String? raw) {
+    final normalized = normalizeHexColor(raw);
+    if (normalized == null) return null;
+    final hex = normalized.substring(1);
+    final value = int.tryParse(hex, radix: 16);
+    if (value == null) return null;
+    return hex.length == 6 ? Color(0xFF000000 | value) : Color(value);
+  }
+
+  static String formatHexColor(Color color, {bool includeAlpha = false}) {
+    final argb = color.toARGB32();
+    final alpha = (argb >> 24) & 0xFF;
+    if (includeAlpha || alpha != 0xFF) {
+      return '#${argb.toRadixString(16).padLeft(8, '0').toUpperCase()}';
+    }
+    final rgb = argb & 0x00FFFFFF;
+    return '#${rgb.toRadixString(16).padLeft(6, '0').toUpperCase()}';
   }
 
   /// Returns true when the active [ColorScheme] is strictly achromatic (black/white/gray only).

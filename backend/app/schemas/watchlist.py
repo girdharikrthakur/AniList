@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
+
+from app.schemas.base import UtcBaseModel as BaseModel
 from app.schemas.anime import AnimeListItem
 
 
@@ -8,9 +10,12 @@ class WatchlistCreate(BaseModel):
     anime_id: int
     status: str = Field("PLAN_TO_WATCH", pattern="^(WATCHING|COMPLETED|PLAN_TO_WATCH|DROPPED|PAUSED|REWATCHING)$")
     progress: int = Field(0, ge=0)
+    total_rewatches: int = Field(0, ge=0)
     score: Optional[float] = Field(None, ge=0.0, le=10.0)
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=2000)
     is_private: bool = False
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
 
 
 class WatchlistUpdate(BaseModel):
@@ -20,6 +25,10 @@ class WatchlistUpdate(BaseModel):
     score: Optional[float] = Field(None, ge=0.0, le=10.0)
     notes: Optional[str] = None
     is_private: Optional[bool] = None
+    started_at: Optional[datetime] = None
+    clear_started_at: bool = False
+    completed_at: Optional[datetime] = None
+    clear_completed_at: bool = False
 
 
 class WatchlistResponse(BaseModel):
@@ -73,8 +82,10 @@ class WatchlistImportItem(BaseModel):
         pattern="^(WATCHING|COMPLETED|PLAN_TO_WATCH|DROPPED|PAUSED|REWATCHING)$",
     )
     progress: int = Field(0, ge=0)
+    total_rewatches: int = Field(0, ge=0)
     score: Optional[float] = Field(None, ge=0.0, le=10.0)
     notes: Optional[str] = Field(None, max_length=2000)
+    is_private: bool = False
 
 
 class WatchlistImportRequest(BaseModel):

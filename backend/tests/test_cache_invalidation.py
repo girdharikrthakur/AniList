@@ -224,3 +224,55 @@ async def test_singleflight_eviction_preserves_locked_entries_and_search_purge()
             async with async_session_factory() as db:
                 await db.execute(delete(Anime).where(Anime.id == deleted_id))
                 await db.commit()
+
+
+@pytest.mark.asyncio
+async def test_public_anime_routes_return_304_when_if_none_match_matches():
+    import uuid as _uuid
+    from httpx import ASGITransport as _ASGITransport, AsyncClient as _AsyncClient
+    from sqlalchemy import delete as _delete
+    from app.main import app as _app
+    from app.models.anime import Anime as _Anime
+
+    uid = _uuid.uuid4().hex[:8]
+    anime_id = None
+    async with async_session_factory() as db:
+        anime = _Anime(
+            title_romaji=f"ETag Probe {uid}",
+            title_english=f"ETag Probe {uid}",
+            format="TV",
+            status="FINISHED",
+            popularity=5000,
+            is_custom=True,
+        )
+        db.add(anime)
+        await db.commit()
+        await db.refresh(anime)
+        anime_id = anime.id
+
+    try:
+        async with _AsyncClient(transport=_ASGITransport(app=_app), base_url="http://test") as client:
+            bundle_res = await client.get("/api/v1/anime/discover-bundle")
+            assert bundle_res.status_code == 200
+            bundle_etag = bundle_res.headers.get("etag")
+            assert bundle_etag
+            bundle_304 = await client.get(
+                "/api/v1/anime/discover-bundle",
+                headers={"If-None-Match": bundle_etag},
+            )
+            assert bundle_304.status_code == 304
+
+            detail_res = await client.get(f"/api/v1/anime/{anime_id}")
+            assert detail_res.status_code == 200
+            detail_etag = detail_res.headers.get("etag")
+            assert detail_etag
+            detail_304 = await client.get(
+                f"/api/v1/anime/{anime_id}",
+                headers={"If-None-Match": detail_etag},
+            )
+            assert detail_304.status_code == 304
+    finally:
+        if anime_id:
+            async with async_session_factory() as db:
+                await db.execute(_delete(_Anime).where(_Anime.id == anime_id))
+                await db.commit()

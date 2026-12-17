@@ -1,5 +1,5 @@
 import base64
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 import hashlib
 import hmac
 import io
@@ -8,6 +8,7 @@ import logging
 import re
 import secrets
 import time
+import uuid
 from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
 import pyotp
@@ -36,6 +37,14 @@ from app.auth.crypto import (
     hash_fingerprint,
 )
 from app.auth.password import hash_password_async, verify_password_async
+from app.auth.permissions import ADMIN_STAFF_ROLES
+from app.core.time_utils import ensure_utc, format_utc_iso, utc_now
+from app.auth.session_meta import (
+    SessionClientInfo,
+    ip_subnet,
+    sanitize_text,
+    scrub_security_metadata,
+)
 from app.auth.oauth import (
     build_anilist_authorize_url,
     create_oauth_state,
@@ -49,12 +58,27 @@ from app.auth.oauth import (
 from app.config import settings
 from app.core.cache import cache_service
 from app.models.admin import SystemSetting
-from app.models.user import EmailOTP, OAuthAccount, RefreshToken, User, UserRecoveryCode, UserSMSOTP, UserTrustedDevice
+from app.models.user import (
+    USERNAME_CHANGE_COOLDOWN,
+    AuthSecurityEvent,
+    EmailOTP,
+    OAuthAccount,
+    PhoneLoginOTP,
+    RefreshToken,
+    User,
+    UserRecoveryCode,
+    UserSMSOTP,
+    UserTrustedDevice,
+)
 from app.schemas.auth import (
+    ActiveSessionItem,
+    ActiveSessionListResponse,
     AniListAuthorizeUrlResponse,
     AniListLinkStatusResponse,
     AuthProviderCapabilityItem,
     AuthProvidersCapabilitiesResponse,
+    AuthSecurityEventItem,
+    AuthSecurityEventListResponse,
     EmailOTPSendResponse,
     LoginResponse,
     OAuthLoginRequest,
@@ -212,59 +236,222 @@ class AuthService:
         return user
 
     @staticmethod
+    async def record_security_event(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        event_type: str,
+        severity: str = "info",
+        session_id: Optional[int] = None,
+        family_id: Optional[str] = None,
+        device_info: Optional[SessionClientInfo] = None,
+        metadata: Optional[Dict[str, Any]] = None,
+        commit: bool = False,
+    ) -> None:
+        """Persist a scrubbed, immutable authentication/misuse audit event."""
+        scrubbed = scrub_security_metadata(metadata)
+        evt = AuthSecurityEvent(
+            user_id=user_id,
+            session_id=session_id,
+            family_id=family_id,
+            event_type=sanitize_text(event_type, 50),
+            severity=severity if severity in {"info", "warning", "critical"} else "info",
+            ip_address=device_info.ip_address if device_info else None,
+            user_agent=sanitize_text(device_info.user_agent, 300) if (device_info and device_info.user_agent) else None,
+            device_name=sanitize_text(device_info.device_name, 120) if device_info else None,
+            metadata_json=json.dumps(scrubbed) if scrubbed else None,
+        )
+        db.add(evt)
+        if commit:
+            await db.commit()
+
+    @staticmethod
+    async def get_staff_session_limit(db: AsyncSession) -> int:
+        """Read configured concurrent active device limit (1-5, default 5) for staff roles."""
+        setting_row = (
+            await db.execute(
+                select(SystemSetting).where(SystemSetting.key == "admin_max_concurrent_sessions")
+            )
+        ).scalar_one_or_none()
+        max_sessions = 5
+        if setting_row and setting_row.value_json:
+            try:
+                val = json.loads(setting_row.value_json)
+                if isinstance(val, int) and 1 <= val <= 5:
+                    max_sessions = val
+            except Exception:
+                pass
+        return max_sessions
+
+    @staticmethod
+    async def _prune_stale_refresh_tokens(db: AsyncSession, user_id: int) -> None:
+        """Delete revoked/expired historical token rows older than 30 days (keeps active sessions)."""
+        cutoff = utc_now() - timedelta(days=30)
+        await db.execute(
+            delete(RefreshToken).where(
+                RefreshToken.user_id == user_id,
+                (RefreshToken.revoked.is_(True) & (func.coalesce(RefreshToken.revoked_at, RefreshToken.created_at) < cutoff))
+                | (RefreshToken.expires_at < cutoff),
+            )
+        )
+
+    @staticmethod
+    async def _revoke_token_family(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        family_id: Optional[str],
+        fallback_token_id: int,
+        reason: str,
+    ) -> List[int]:
+        """Revoke all active tokens belonging to a single device session family."""
+        now = utc_now()
+        revoked_ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 60
+        if family_id:
+            filter_expr = (RefreshToken.user_id == user_id) & (RefreshToken.family_id == family_id)
+        else:
+            filter_expr = (RefreshToken.user_id == user_id) & (RefreshToken.id == fallback_token_id)
+
+        sids = (
+            await db.execute(
+                select(RefreshToken.id).where(filter_expr, RefreshToken.revoked.is_(False))
+            )
+        ).scalars().all()
+        if sids:
+            await db.execute(
+                update(RefreshToken)
+                .where(filter_expr, RefreshToken.revoked.is_(False))
+                .values(revoked=True, revoked_at=now, revoked_reason=reason)
+            )
+        await db.commit()
+        for sid in sids:
+            await cache_service.set_raw(f"admin_session_valid:{user_id}:{sid}", "0", ttl_seconds=3600)
+            await cache_service.set_raw(f"revoked_sid:{user_id}:{sid}", "1", ttl_seconds=revoked_ttl)
+        return list(sids)
+
+    @staticmethod
     async def issue_tokens(
         db: AsyncSession,
         user: User,
         trusted_device_token: Optional[str] = None,
+        *,
+        family_id: Optional[str] = None,
+        device_info: Optional[SessionClientInfo] = None,
+        event_type: str = "login_success",
+        log_event: bool = True,
+        replaced_token_id: Optional[int] = None,
     ) -> TokenResponse:
-        """Generate access and refresh tokens for user and enforce admin concurrent session limits."""
+        """Issue access/refresh tokens with staff-only concurrency caps and per-device logging."""
         raw_refresh, token_hash, expires_at = create_refresh_token()
+        now = utc_now()
+        info = device_info or SessionClientInfo()
+        is_rotation = family_id is not None
+        effective_family_id = family_id or str(uuid.uuid4())
+        revoked_ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 60
+        is_staff = user.role in ADMIN_STAFF_ROLES
 
-        ADMIN_STAFF_ROLES = {"super_admin", "admin", "moderator", "catalog_editor", "analyst"}
-        if user.role in ADMIN_STAFF_ROLES:
-            # Query configured max concurrent sessions (1 to 5, default 1)
-            setting_row = (
-                await db.execute(
-                    select(SystemSetting).where(SystemSetting.key == "admin_max_concurrent_sessions")
-                )
-            ).scalar_one_or_none()
-            max_sessions = 1
-            if setting_row and setting_row.value_json:
-                try:
-                    val = json.loads(setting_row.value_json)
-                    if isinstance(val, int) and 1 <= val <= 5:
-                        max_sessions = val
-                except Exception:
-                    pass
-
-            # Query existing active unrevoked refresh tokens
+        # Evict oldest active device families ONLY for privileged staff roles on fresh logins
+        evicted_sids: List[int] = []
+        if is_staff and not is_rotation:
+            max_sessions = await AuthService.get_staff_session_limit(db)
             active_tokens = (
                 await db.execute(
                     select(RefreshToken)
                     .where(
                         RefreshToken.user_id == user.id,
                         RefreshToken.revoked.is_(False),
-                        RefreshToken.expires_at > datetime.utcnow(),
+                        RefreshToken.expires_at > now,
                     )
-                    .order_by(RefreshToken.created_at.asc())
+                    .order_by(RefreshToken.created_at.asc(), RefreshToken.id.asc())
                 )
             ).scalars().all()
 
-            # If at or exceeding limit, revoke the oldest active session(s)
-            if len(active_tokens) >= max_sessions:
-                num_to_revoke = len(active_tokens) - max_sessions + 1
-                for old_tok in active_tokens[:num_to_revoke]:
-                    old_tok.revoked = True
-                    await cache_service.set_raw(f"admin_session_valid:{user.id}:{old_tok.id}", "0", ttl_seconds=3600)
+            # Group by device family so rotations never double-count against staff cap
+            family_order: List[str] = []
+            family_tokens: Dict[str, List[RefreshToken]] = {}
+            for tok in active_tokens:
+                fkey = tok.family_id or f"legacy-{tok.id}"
+                if fkey not in family_tokens:
+                    family_order.append(fkey)
+                    family_tokens[fkey] = []
+                family_tokens[fkey].append(tok)
+
+            if len(family_order) >= max_sessions:
+                num_to_revoke = len(family_order) - max_sessions + 1
+                for fkey in family_order[:num_to_revoke]:
+                    for old_tok in family_tokens[fkey]:
+                        old_tok.revoked = True
+                        old_tok.revoked_at = now
+                        old_tok.revoked_reason = "evicted"
+                        evicted_sids.append(old_tok.id)
+                    await AuthService.record_security_event(
+                        db,
+                        user_id=user.id,
+                        event_type="session_evicted",
+                        severity="warning",
+                        session_id=family_tokens[fkey][-1].id,
+                        family_id=None if fkey.startswith("legacy-") else fkey,
+                        device_info=SessionClientInfo(
+                            device_name=family_tokens[fkey][-1].device_name,
+                            device_type=family_tokens[fkey][-1].device_type,
+                            user_agent=family_tokens[fkey][-1].user_agent or "",
+                            ip_address=family_tokens[fkey][-1].last_ip_address or family_tokens[fkey][-1].ip_address,
+                        ),
+                        metadata={"reason": "staff_concurrent_limit", "max_sessions": max_sessions},
+                    )
+
+        # Detect unseen device signature on fresh logins for non-blocking security visibility
+        is_new_device = False
+        if not is_rotation and log_event and (info.user_agent or info.device_name != "Unknown Device"):
+            seen_match = (
+                await db.execute(
+                    select(RefreshToken.id)
+                    .where(
+                        RefreshToken.user_id == user.id,
+                        RefreshToken.device_name == info.device_name,
+                        RefreshToken.device_type == info.device_type,
+                        RefreshToken.user_agent == (info.user_agent or None),
+                    )
+                    .limit(1)
+                )
+            ).scalar_one_or_none()
+            is_new_device = seen_match is None
 
         refresh_record = RefreshToken(
             user_id=user.id,
             token_hash=token_hash,
+            family_id=effective_family_id,
+            device_name=sanitize_text(info.device_name, 120) or "Unknown Device",
+            device_type=sanitize_text(info.device_type, 24) or "unknown",
+            user_agent=sanitize_text(info.user_agent, 300) or None,
+            ip_address=info.ip_address,
+            last_ip_address=info.ip_address,
+            last_used_at=now,
             expires_at=expires_at,
             revoked=False,
         )
         db.add(refresh_record)
         await db.flush()
+
+        if replaced_token_id is not None:
+            await db.execute(
+                update(RefreshToken)
+                .where(RefreshToken.id == replaced_token_id)
+                .values(replaced_by_id=refresh_record.id)
+            )
+
+        if log_event and not is_rotation:
+            await AuthService.record_security_event(
+                db,
+                user_id=user.id,
+                event_type="new_device_login" if is_new_device else event_type,
+                severity="info",
+                session_id=refresh_record.id,
+                family_id=effective_family_id,
+                device_info=info,
+                metadata={"device_type": refresh_record.device_type, "is_staff": is_staff},
+            )
+            await AuthService._prune_stale_refresh_tokens(db, user.id)
 
         token_data = {
             "sub": str(user.id),
@@ -276,7 +463,12 @@ class AuthService:
         access_token = create_access_token(data=token_data)
         await db.commit()
 
-        if user.role in ADMIN_STAFF_ROLES:
+        for old_sid in evicted_sids:
+            await cache_service.set_raw(f"admin_session_valid:{user.id}:{old_sid}", "0", ttl_seconds=3600)
+            await cache_service.set_raw(f"revoked_sid:{user.id}:{old_sid}", "1", ttl_seconds=revoked_ttl)
+            await cache_service.set_raw(f"rt_evicted:{old_sid}", "1", ttl_seconds=3600)
+
+        if is_staff:
             await cache_service.set_raw(f"admin_session_valid:{user.id}:{refresh_record.id}", "1", ttl_seconds=600)
 
         return TokenResponse(
@@ -288,23 +480,110 @@ class AuthService:
         )
 
     @staticmethod
-    async def refresh_access_token(db: AsyncSession, raw_refresh_token: str) -> TokenResponse:
-        """Rotate refresh token atomically (with reuse detection) and issue a fresh access token."""
+    async def refresh_access_token(
+        db: AsyncSession,
+        raw_refresh_token: str,
+        device_info: Optional[SessionClientInfo] = None,
+    ) -> TokenResponse:
+        """Rotate refresh token atomically with family-scoped replay containment and misuse logging."""
         token_hash = hash_token(raw_refresh_token)
         stmt = select(RefreshToken).where(RefreshToken.token_hash == token_hash)
         result = await db.execute(stmt)
         record = result.scalar_one_or_none()
+        now = utc_now()
 
         if record and record.revoked:
-            # Reuse of an already-rotated/revoked refresh token signals token theft:
-            # revoke all active refresh tokens in the family so the chain cannot mint more tokens.
-            await AuthService._revoke_user_refresh_tokens(db, record.user_id)
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token reuse detected. All active refresh sessions have been revoked.",
+            # Session evicted by concurrent staff login limit should NOT trigger replay wipes
+            if await cache_service.get_raw(f"rt_evicted:{record.id}") == "1":
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Session ended because a newer login replaced it.",
+                )
+            # Short rotation grace window prevents concurrent tabs/retries from wiping active device
+            if await cache_service.get_raw(f"rt_grace:{record.id}") == "1":
+                await AuthService.record_security_event(
+                    db,
+                    user_id=record.user_id,
+                    event_type="reuse_detected_grace",
+                    severity="info",
+                    session_id=record.id,
+                    family_id=record.family_id,
+                    device_info=device_info or SessionClientInfo(
+                        device_name=record.device_name,
+                        device_type=record.device_type,
+                        user_agent=record.user_agent or "",
+                        ip_address=record.last_ip_address or record.ip_address,
+                    ),
+                    commit=True,
+                )
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Refresh token was just rotated. Please retry with the latest session.",
+                )
+
+            # Outside grace: contain blast radius to THIS device's token family only
+            family_label = record.family_id or f"legacy-{record.id}"
+            await AuthService._revoke_token_family(
+                db,
+                user_id=record.user_id,
+                family_id=record.family_id,
+                fallback_token_id=record.id,
+                reason="reuse_detected",
+            )
+            eff_info = device_info or SessionClientInfo(
+                device_name=record.device_name,
+                device_type=record.device_type,
+                user_agent=record.user_agent or "",
+                ip_address=record.last_ip_address or record.ip_address,
+            )
+            await AuthService.record_security_event(
+                db,
+                user_id=record.user_id,
+                event_type="reuse_detected_family_revoked",
+                severity="critical",
+                session_id=record.id,
+                family_id=record.family_id,
+                device_info=eff_info,
+                metadata={"family": family_label},
+                commit=True,
             )
 
-        if not record or record.expires_at < datetime.utcnow():
+            # Escalation guardrail across multiple families / repeated replay attempts (15m window)
+            hits_key = f"rt_replay_hits:{record.user_id}"
+            fam_key = f"rt_replay_fams:{record.user_id}"
+            try:
+                prev_hits = int(await cache_service.get_raw(hits_key) or "0")
+            except ValueError:
+                prev_hits = 0
+            new_hits = prev_hits + 1
+            await cache_service.set_raw(hits_key, str(new_hits), ttl_seconds=900)
+            prev_fams_raw = await cache_service.get_raw(fam_key) or ""
+            fam_set = {f for f in prev_fams_raw.split(",") if f}
+            fam_set.add(family_label)
+            await cache_service.set_raw(fam_key, ",".join(sorted(fam_set)), ttl_seconds=900)
+
+            if len(fam_set) >= 2 or new_hits >= 5:
+                user_obj = await db.get(User, record.user_id)
+                await AuthService.record_security_event(
+                    db,
+                    user_id=record.user_id,
+                    event_type="suspicious_velocity_alert",
+                    severity="critical",
+                    session_id=record.id,
+                    family_id=record.family_id,
+                    device_info=eff_info,
+                    metadata={"replay_hits_15m": new_hits, "affected_families": len(fam_set)},
+                    commit=True,
+                )
+                if user_obj and user_obj.role in ADMIN_STAFF_ROLES:
+                    await AuthService._revoke_user_refresh_tokens(db, record.user_id, reason="reuse_detected")
+
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Refresh token reuse detected. This device session has been revoked.",
+            )
+
+        if not record or ensure_utc(record.expires_at) < now:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or expired refresh token.",
@@ -314,19 +593,18 @@ class AuthService:
         revoke_res = await db.execute(
             update(RefreshToken)
             .where(RefreshToken.id == record.id, RefreshToken.revoked.is_(False))
-            .values(revoked=True)
+            .values(revoked=True, revoked_at=now, revoked_reason="rotated")
         )
         if revoke_res.rowcount != 1:
-            await AuthService._revoke_user_refresh_tokens(db, record.user_id)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Refresh token has already been used or revoked.",
+                detail="Refresh token was just rotated. Please retry with the latest session.",
             )
 
-        # Invalidate old admin session cache key on rotation
+        # Mark brief grace window for normal rotation (never set on explicit logout or eviction)
+        await cache_service.set_raw(f"rt_grace:{record.id}", "1", ttl_seconds=15)
         await cache_service.set_raw(f"admin_session_valid:{record.user_id}:{record.id}", "0", ttl_seconds=300)
 
-        # Fetch user
         stmt_user = select(User).where(User.id == record.user_id)
         user_res = await db.execute(stmt_user)
         user = user_res.scalar_one_or_none()
@@ -337,8 +615,54 @@ class AuthService:
                 detail="User no longer exists or is inactive.",
             )
 
-        # Issue new token pair (commits both old token revocation and new token creation)
-        return await AuthService.issue_tokens(db, user)
+        # Carry forward device identity across rotation; detect subnet shift non-blockingly
+        next_ip = (device_info.ip_address if (device_info and device_info.ip_address) else record.last_ip_address or record.ip_address)
+        prev_subnet = ip_subnet(record.last_ip_address or record.ip_address)
+        next_subnet = ip_subnet(next_ip)
+        carried_info = SessionClientInfo(
+            device_name=record.device_name or (device_info.device_name if device_info else "Unknown Device"),
+            device_type=record.device_type or (device_info.device_type if device_info else "unknown"),
+            user_agent=(device_info.user_agent if (device_info and device_info.user_agent) else (record.user_agent or "")),
+            ip_address=record.ip_address or next_ip,
+        )
+        effective_family_id = record.family_id or str(uuid.uuid4())
+        if prev_subnet and next_subnet and prev_subnet != next_subnet:
+            await AuthService.record_security_event(
+                db,
+                user_id=user.id,
+                event_type="suspicious_ip_change",
+                severity="warning",
+                session_id=record.id,
+                family_id=effective_family_id,
+                device_info=SessionClientInfo(
+                    device_name=carried_info.device_name,
+                    device_type=carried_info.device_type,
+                    user_agent=carried_info.user_agent,
+                    ip_address=next_ip,
+                ),
+                metadata={"previous_subnet": prev_subnet, "new_subnet": next_subnet},
+            )
+
+        resp = await AuthService.issue_tokens(
+            db,
+            user,
+            family_id=effective_family_id,
+            device_info=carried_info,
+            event_type="token_refreshed",
+            log_event=False,
+            replaced_token_id=record.id,
+        )
+        # Update last_ip_address on newly rotated row if IP changed
+        if next_ip and next_ip != carried_info.ip_address:
+            new_hash = hash_token(resp.refresh_token) if resp.refresh_token else None
+            if new_hash:
+                await db.execute(
+                    update(RefreshToken)
+                    .where(RefreshToken.token_hash == new_hash)
+                    .values(last_ip_address=next_ip, last_used_at=now)
+                )
+                await db.commit()
+        return resp
 
     @staticmethod
     async def revoke_refresh_token(
@@ -346,8 +670,9 @@ class AuthService:
         raw_refresh_token: str,
         user_id: Optional[int] = None,
         access_sid: Optional[int] = None,
+        device_info: Optional[SessionClientInfo] = None,
     ) -> None:
-        """Revoke refresh token and blocklist access session sid on logout."""
+        """Revoke refresh token, blocklist access session sid, and log logout event."""
         token_hash = hash_token(raw_refresh_token)
         stmt = select(RefreshToken).where(RefreshToken.token_hash == token_hash)
         if user_id is not None:
@@ -355,18 +680,42 @@ class AuthService:
         result = await db.execute(stmt)
         record = result.scalar_one_or_none()
         revoked_ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 60
+        now = utc_now()
         if record and not record.revoked:
             record.revoked = True
+            record.revoked_at = now
+            record.revoked_reason = "logout"
+            await AuthService.record_security_event(
+                db,
+                user_id=record.user_id,
+                event_type="logout",
+                severity="info",
+                session_id=record.id,
+                family_id=record.family_id,
+                device_info=device_info or SessionClientInfo(
+                    device_name=record.device_name,
+                    device_type=record.device_type,
+                    user_agent=record.user_agent or "",
+                    ip_address=record.last_ip_address or record.ip_address,
+                ),
+            )
             await db.commit()
-            await cache_service.set_raw(f"admin_session_valid:{record.user_id}:{record.id}", "0", ttl_seconds=300)
+            await cache_service.set_raw(f"admin_session_valid:{record.user_id}:{record.id}", "0", ttl_seconds=3600)
             await cache_service.set_raw(f"revoked_sid:{record.user_id}:{record.id}", "1", ttl_seconds=revoked_ttl)
         if access_sid is not None and user_id is not None:
-            await cache_service.set_raw(f"admin_session_valid:{user_id}:{access_sid}", "0", ttl_seconds=300)
+            await cache_service.set_raw(f"admin_session_valid:{user_id}:{access_sid}", "0", ttl_seconds=3600)
             await cache_service.set_raw(f"revoked_sid:{user_id}:{access_sid}", "1", ttl_seconds=revoked_ttl)
 
     @staticmethod
-    async def _revoke_user_refresh_tokens(db: AsyncSession, user_id: int) -> None:
-        """Revoke all active refresh tokens on refresh replay without terminating held short-lived sessions."""
+    async def _revoke_user_refresh_tokens(
+        db: AsyncSession,
+        user_id: int,
+        *,
+        reason: str = "reuse_detected",
+    ) -> None:
+        """Revoke all active refresh tokens for a user (used on escalation/admin wipe)."""
+        now = utc_now()
+        revoked_ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 60
         res = await db.execute(
             select(RefreshToken.id).where(
                 RefreshToken.user_id == user_id,
@@ -377,15 +726,17 @@ class AuthService:
         await db.execute(
             update(RefreshToken)
             .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
-            .values(revoked=True)
+            .values(revoked=True, revoked_at=now, revoked_reason=reason)
         )
         await db.commit()
         for sid in active_sids:
-            await cache_service.set_raw(f"admin_session_valid:{user_id}:{sid}", "0", ttl_seconds=300)
+            await cache_service.set_raw(f"admin_session_valid:{user_id}:{sid}", "0", ttl_seconds=3600)
+            await cache_service.set_raw(f"revoked_sid:{user_id}:{sid}", "1", ttl_seconds=revoked_ttl)
 
     @staticmethod
     async def revoke_all_user_tokens(db: AsyncSession, user_id: int) -> None:
         """Revoke all active refresh tokens and invalidate active JWT sessions for a user."""
+        now = utc_now()
         res = await db.execute(
             select(RefreshToken.id).where(
                 RefreshToken.user_id == user_id,
@@ -401,7 +752,7 @@ class AuthService:
         await db.execute(
             update(RefreshToken)
             .where(RefreshToken.user_id == user_id, RefreshToken.revoked.is_(False))
-            .values(revoked=True)
+            .values(revoked=True, revoked_at=now, revoked_reason="password_change")
         )
         await db.execute(
             update(UserTrustedDevice)
@@ -409,16 +760,195 @@ class AuthService:
             .values(is_revoked=True)
         )
         await db.commit()
+        revoked_ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 60
         for sid in active_sids:
-            await cache_service.set_raw(f"admin_session_valid:{user_id}:{sid}", "0", ttl_seconds=300)
+            await cache_service.set_raw(f"admin_session_valid:{user_id}:{sid}", "0", ttl_seconds=3600)
+            await cache_service.set_raw(f"revoked_sid:{user_id}:{sid}", "1", ttl_seconds=revoked_ttl)
         if max_sid is not None:
             await cache_service.set_raw(
                 f"user_min_valid_sid:{user_id}",
                 str(int(max_sid) + 1),
-                ttl_seconds=settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 60,
+                ttl_seconds=revoked_ttl,
             )
         from app.dependencies import invalidate_user_auth_cache
         await invalidate_user_auth_cache(user_id)
+
+    @staticmethod
+    async def list_active_sessions(
+        db: AsyncSession,
+        user: User,
+        *,
+        current_sid: Optional[int] = None,
+    ) -> ActiveSessionListResponse:
+        """List active unrevoked device sessions for a user (newest activity first)."""
+        now = utc_now()
+        rows = (
+            await db.execute(
+                select(RefreshToken)
+                .where(
+                    RefreshToken.user_id == user.id,
+                    RefreshToken.revoked.is_(False),
+                    RefreshToken.expires_at > now,
+                )
+                .order_by(func.coalesce(RefreshToken.last_used_at, RefreshToken.created_at).desc(), RefreshToken.id.desc())
+            )
+        ).scalars().all()
+        is_staff = user.role in ADMIN_STAFF_ROLES
+        max_cap = await AuthService.get_staff_session_limit(db) if is_staff else None
+        items = [
+            ActiveSessionItem(
+                id=row.id,
+                family_id=row.family_id,
+                device_name=row.device_name or "Unknown Device",
+                device_type=row.device_type or "unknown",
+                ip_address=row.ip_address,
+                last_ip_address=row.last_ip_address or row.ip_address,
+                created_at=row.created_at,
+                last_used_at=row.last_used_at or row.created_at,
+                expires_at=row.expires_at,
+                is_current=(current_sid is not None and row.id == current_sid),
+            )
+            for row in rows
+        ]
+        return ActiveSessionListResponse(
+            sessions=items,
+            total=len(items),
+            is_staff_capped=is_staff,
+            max_concurrent_sessions=max_cap,
+        )
+
+    @staticmethod
+    async def revoke_session_by_id(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        session_id: int,
+        reason: str = "user_revoked",
+        actor_info: Optional[SessionClientInfo] = None,
+    ) -> bool:
+        """IDOR-safe revocation of a single device session family scoped strictly to user_id."""
+        rec = (
+            await db.execute(
+                select(RefreshToken).where(
+                    RefreshToken.id == session_id,
+                    RefreshToken.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if not rec or rec.revoked:
+            return False
+        await AuthService._revoke_token_family(
+            db,
+            user_id=user_id,
+            family_id=rec.family_id,
+            fallback_token_id=rec.id,
+            reason=reason,
+        )
+        await AuthService.record_security_event(
+            db,
+            user_id=user_id,
+            event_type="session_revoked_admin" if reason == "admin_revoked" else "session_revoked_user",
+            severity="warning" if reason == "admin_revoked" else "info",
+            session_id=rec.id,
+            family_id=rec.family_id,
+            device_info=actor_info or SessionClientInfo(
+                device_name=rec.device_name,
+                device_type=rec.device_type,
+                ip_address=rec.last_ip_address or rec.ip_address,
+            ),
+            metadata={"target_device": rec.device_name},
+            commit=True,
+        )
+        return True
+
+    @staticmethod
+    async def revoke_other_sessions(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        keep_sid: Optional[int],
+        reason: str = "user_revoked",
+        actor_info: Optional[SessionClientInfo] = None,
+    ) -> int:
+        """Revoke all active device sessions for a user except keep_sid (or all if None)."""
+        now = utc_now()
+        revoked_ttl = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60 + 60
+        query = select(RefreshToken.id).where(
+            RefreshToken.user_id == user_id,
+            RefreshToken.revoked.is_(False),
+            RefreshToken.expires_at > now,
+        )
+        upd = update(RefreshToken).where(
+            RefreshToken.user_id == user_id,
+            RefreshToken.revoked.is_(False),
+        )
+        if keep_sid is not None:
+            query = query.where(RefreshToken.id != keep_sid)
+            upd = upd.where(RefreshToken.id != keep_sid)
+        sids = (await db.execute(query)).scalars().all()
+        if sids:
+            await db.execute(upd.values(revoked=True, revoked_at=now, revoked_reason=reason))
+            await AuthService.record_security_event(
+                db,
+                user_id=user_id,
+                event_type="session_revoked_admin" if reason == "admin_revoked" else "session_revoked_user",
+                severity="warning" if reason == "admin_revoked" else "info",
+                session_id=keep_sid,
+                device_info=actor_info,
+                metadata={"revoked_count": len(sids), "scope": "all" if keep_sid is None else "others"},
+            )
+            await db.commit()
+            for sid in sids:
+                await cache_service.set_raw(f"admin_session_valid:{user_id}:{sid}", "0", ttl_seconds=3600)
+                await cache_service.set_raw(f"revoked_sid:{user_id}:{sid}", "1", ttl_seconds=revoked_ttl)
+        return len(sids)
+
+    @staticmethod
+    async def list_security_events(
+        db: AsyncSession,
+        *,
+        user_id: int,
+        limit: int = 40,
+        offset: int = 0,
+    ) -> AuthSecurityEventListResponse:
+        """Return paginated scrubbed security/login audit events for a user."""
+        total = int(
+            (await db.execute(select(func.count(AuthSecurityEvent.id)).where(AuthSecurityEvent.user_id == user_id))).scalar_one()
+        )
+        rows = (
+            await db.execute(
+                select(AuthSecurityEvent)
+                .where(AuthSecurityEvent.user_id == user_id)
+                .order_by(AuthSecurityEvent.created_at.desc(), AuthSecurityEvent.id.desc())
+                .offset(offset)
+                .limit(limit)
+            )
+        ).scalars().all()
+        items: List[AuthSecurityEventItem] = []
+        for row in rows:
+            parsed_meta: Optional[dict] = None
+            if row.metadata_json:
+                try:
+                    raw = json.loads(row.metadata_json)
+                    if isinstance(raw, dict):
+                        parsed_meta = raw
+                except Exception:
+                    parsed_meta = None
+            items.append(
+                AuthSecurityEventItem(
+                    id=row.id,
+                    session_id=row.session_id,
+                    family_id=row.family_id,
+                    event_type=row.event_type,
+                    severity=row.severity,
+                    ip_address=row.ip_address,
+                    device_name=row.device_name,
+                    user_agent=row.user_agent,
+                    metadata=parsed_meta,
+                    created_at=row.created_at,
+                )
+            )
+        return AuthSecurityEventListResponse(events=items, total=total)
 
     @staticmethod
     async def authenticate_oauth(
@@ -475,10 +1005,10 @@ class AuthService:
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="AniList OAuth is currently disabled by administrator.",
                     )
-                if data.state and not verify_oauth_state(data.state, expected_purpose="login"):
+                if not data.state or not verify_oauth_state(data.state, expected_purpose="login"):
                     raise HTTPException(
                         status_code=status.HTTP_401_UNAUTHORIZED,
-                        detail="Invalid or expired AniList OAuth state parameter.",
+                        detail="Invalid or missing AniList OAuth state parameter.",
                     )
                 info = await exchange_anilist_code(
                     data.id_token_or_code,
@@ -532,7 +1062,7 @@ class AuthService:
         raw_refresh_token = info.get("refresh_token")
         expires_in = info.get("expires_in")
         expires_at = (
-            datetime.utcnow() + timedelta(seconds=int(expires_in))
+            utc_now() + timedelta(seconds=int(expires_in))
             if isinstance(expires_in, (int, float)) and expires_in > 0
             else None
         )
@@ -562,6 +1092,14 @@ class AuthService:
                     status_code=status.HTTP_409_CONFLICT,
                     detail="Cannot link OAuth account to existing user without verified email.",
                 )
+
+            if user and not user.is_verified:
+                # Defeat pre-account takeover: scrub any unverified local password/2FA & active sessions before linking
+                user.hashed_password = None
+                user.is_two_factor_enabled = False
+                user.two_factor_secret = None
+                user.is_verified = True
+                await AuthService.revoke_all_user_tokens(db, user.id)
 
             if not user:
                 if not await _is_registration_allowed(db):
@@ -679,7 +1217,7 @@ class AuthService:
         )
         expire_min = int(email_cfg.get("otp_expire_minutes") or settings.OTP_EXPIRE_MINUTES)
 
-        now = datetime.utcnow()
+        now = utc_now()
         if enforce_cooldown:
             latest_stmt = (
                 select(EmailOTP)
@@ -692,7 +1230,7 @@ class AuthService:
             )
             latest = (await db.execute(latest_stmt)).scalar_one_or_none()
             if latest:
-                elapsed = (now - latest.created_at).total_seconds()
+                elapsed = (now - ensure_utc(latest.created_at)).total_seconds()
                 if elapsed < cooldown_sec:
                     remaining = max(1, int(cooldown_sec - elapsed))
                     raise HTTPException(
@@ -753,7 +1291,7 @@ class AuthService:
             error_detail=delivery.error_detail,
         )
         if not delivery.ok:
-            otp_record.consumed_at = datetime.utcnow()
+            otp_record.consumed_at = utc_now()
             await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -775,7 +1313,7 @@ class AuthService:
         if user.is_verified:
             return user
 
-        now = datetime.utcnow()
+        now = utc_now()
         stmt = (
             select(EmailOTP)
             .where(
@@ -793,7 +1331,7 @@ class AuthService:
                 detail="No active verification code found. Please request a new code.",
             )
 
-        if record.expires_at < now:
+        if ensure_utc(record.expires_at) < now:
             record.consumed_at = now
             await db.commit()
             raise HTTPException(
@@ -906,6 +1444,9 @@ class AuthService:
         if not user:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
 
+        def _iso_utc(dt: Optional[datetime]) -> Optional[str]:
+            return format_utc_iso(dt)
+
         # 1. Watchlist
         from app.models.watchlist import Watchlist
         wl_stmt = select(Watchlist).where(Watchlist.user_id == user_id)
@@ -917,25 +1458,27 @@ class AuthService:
                 "progress": item.progress,
                 "score": item.score,
                 "notes": item.notes,
-                "started_at": item.started_at.isoformat() if item.started_at else None,
-                "completed_at": item.completed_at.isoformat() if item.completed_at else None,
-                "created_at": item.created_at.isoformat() if item.created_at else None,
-                "updated_at": item.updated_at.isoformat() if item.updated_at else None,
+                "total_rewatches": item.total_rewatches,
+                "is_private": item.is_private,
+                "started_at": _iso_utc(item.started_at),
+                "completed_at": _iso_utc(item.completed_at),
+                "created_at": _iso_utc(item.created_at),
+                "updated_at": _iso_utc(item.updated_at),
             }
             for item in wl_res.scalars().all()
         ]
 
-        # 2. Ratings & Reviews
+        # 2. Ratings
         from app.models.rating import AnimeRating
         r_stmt = select(AnimeRating).where(AnimeRating.user_id == user_id)
         r_res = await db.execute(r_stmt)
         ratings = [
             {
                 "anime_id": r.anime_id,
-                "score": r.score,
-                "review": r.review,
-                "created_at": r.created_at.isoformat() if r.created_at else None,
-                "updated_at": r.updated_at.isoformat() if r.updated_at else None,
+                "rating": r.rating,
+                "score": r.rating,
+                "created_at": _iso_utc(r.created_at),
+                "updated_at": _iso_utc(r.updated_at),
             }
             for r in r_res.scalars().all()
         ]
@@ -950,50 +1493,201 @@ class AuthService:
                 "episode_number": note.episode_number,
                 "note": note.note_text,
                 "rating": note.rating,
-                "created_at": note.created_at.isoformat() if note.created_at else None,
-                "updated_at": note.updated_at.isoformat() if note.updated_at else None,
+                "created_at": _iso_utc(note.created_at),
+                "updated_at": _iso_utc(note.updated_at),
             }
             for note in ep_res.scalars().all()
         ]
 
-        # 4. Community Posts & Comments
-        from app.models.community import FeedPost, PostComment
-        p_stmt = select(FeedPost).where(FeedPost.author_id == user_id)
-        p_res = await db.execute(p_stmt)
+        # 4. Community Posts, Comments, Interactions, Follows, Blocks, Polls, Tier Lists & Chat
+        from app.models.community import (
+            CommunityPollVote,
+            CommunityTierList,
+            CommunityTierListComment,
+            FeedPost,
+            PostComment,
+            PostInteraction,
+            UserBlock,
+            UserFollow,
+            WatchPartyMessage,
+        )
+        p_res = await db.execute(select(FeedPost).where(FeedPost.author_id == user_id))
         posts = [
             {
                 "post_id": p.id,
+                "post_type": p.post_type,
+                "status": p.status,
                 "title": p.title,
                 "body": p.body,
                 "category_tag": p.category_tag,
-                "created_at": p.created_at.isoformat() if p.created_at else None,
+                "created_at": _iso_utc(p.created_at),
+                "edited_at": _iso_utc(p.edited_at),
             }
             for p in p_res.scalars().all()
         ]
 
-        c_stmt = select(PostComment).where(PostComment.author_id == user_id)
-        c_res = await db.execute(c_stmt)
+        c_res = await db.execute(select(PostComment).where(PostComment.author_id == user_id))
         comments = [
             {
                 "comment_id": c.id,
                 "post_id": c.post_id,
+                "parent_id": c.parent_id,
                 "body": c.body,
-                "created_at": c.created_at.isoformat() if c.created_at else None,
+                "created_at": _iso_utc(c.created_at),
+                "edited_at": _iso_utc(c.edited_at),
             }
             for c in c_res.scalars().all()
         ]
 
+        pi_res = await db.execute(select(PostInteraction).where(PostInteraction.user_id == user_id))
+        interactions = [
+            {
+                "post_id": i.post_id,
+                "kind": i.kind,
+                "reaction_type": i.reaction_type,
+                "created_at": _iso_utc(i.created_at),
+            }
+            for i in pi_res.scalars().all()
+        ]
+
+        following_res = await db.execute(select(UserFollow).where(UserFollow.follower_id == user_id))
+        followers_res = await db.execute(select(UserFollow).where(UserFollow.following_id == user_id))
+        follows = {
+            "following_user_ids": [f.following_id for f in following_res.scalars().all()],
+            "follower_user_ids": [f.follower_id for f in followers_res.scalars().all()],
+        }
+
+        blk_res = await db.execute(select(UserBlock).where(UserBlock.blocker_id == user_id))
+        blocks = [
+            {
+                "blocked_user_id": b.blocked_id,
+                "reason": b.reason,
+                "created_at": _iso_utc(b.created_at),
+            }
+            for b in blk_res.scalars().all()
+        ]
+
+        pv_res = await db.execute(select(CommunityPollVote).where(CommunityPollVote.user_id == user_id))
+        poll_votes = [
+            {
+                "poll_id": v.poll_id,
+                "option_id": v.option_id,
+                "created_at": _iso_utc(v.created_at),
+            }
+            for v in pv_res.scalars().all()
+        ]
+
+        tl_res = await db.execute(
+            select(CommunityTierList).where(CommunityTierList.user_id == user_id)
+        )
+        tier_lists = [
+            {
+                "id": t.id,
+                "title": t.title,
+                "visibility": t.visibility,
+                "created_at": _iso_utc(t.created_at),
+            }
+            for t in tl_res.scalars().all()
+        ]
+
+        tlc_res = await db.execute(
+            select(CommunityTierListComment).where(CommunityTierListComment.author_id == user_id)
+        )
+        tier_list_comments = [
+            {
+                "id": tc.id,
+                "tier_list_id": tc.tier_list_id,
+                "body": tc.body,
+                "created_at": _iso_utc(tc.created_at),
+            }
+            for tc in tlc_res.scalars().all()
+        ]
+
+        wp_res = await db.execute(
+            select(WatchPartyMessage).where(WatchPartyMessage.user_id == user_id)
+        )
+        watch_party_messages = [
+            {
+                "id": m.id,
+                "room_id": m.room_id,
+                "message": m.message,
+                "created_at": _iso_utc(m.created_at),
+            }
+            for m in wp_res.scalars().all()
+        ]
+
+        # 5. Notifications, Subscriptions, Scrobble & Behavior Telemetry
+        from app.models.analytics import BehaviorEvent
+        from app.models.notifications import AnimeNotificationSubscription, UserNotification
+        from app.models.scrobble import ScrobbleEvent
+
+        n_res = await db.execute(select(UserNotification).where(UserNotification.user_id == user_id))
+        notifications = [
+            {
+                "id": n.id,
+                "category": n.category,
+                "title": n.title,
+                "body": n.body,
+                "is_read": n.is_read,
+                "created_at": _iso_utc(n.created_at),
+            }
+            for n in n_res.scalars().all()
+        ]
+
+        ns_res = await db.execute(
+            select(AnimeNotificationSubscription).where(AnimeNotificationSubscription.user_id == user_id)
+        )
+        notification_subscriptions = [
+            {
+                "anime_id": s.anime_id,
+                "notify_episodes": s.notify_episodes,
+                "notify_premiere": s.notify_premiere,
+                "lead_minutes": s.lead_minutes,
+                "created_at": _iso_utc(s.created_at),
+            }
+            for s in ns_res.scalars().all()
+        ]
+
+        sc_res = await db.execute(select(ScrobbleEvent).where(ScrobbleEvent.user_id == user_id))
+        scrobble_events = [
+            {
+                "id": sc.id,
+                "anime_id": sc.anime_id,
+                "provider": sc.provider,
+                "raw_title": sc.raw_title,
+                "parsed_episode": sc.parsed_episode,
+                "status": sc.status,
+                "created_at": _iso_utc(sc.created_at),
+            }
+            for sc in sc_res.scalars().all()
+        ]
+
+        be_res = await db.execute(
+            select(BehaviorEvent).where(BehaviorEvent.user_id == user_id).limit(5000)
+        )
+        behavior_events = [
+            {
+                "id": be.id,
+                "event_name": be.event_name,
+                "screen": getattr(be, "screen", None),
+                "created_at": _iso_utc(getattr(be, "created_at", None)),
+            }
+            for be in be_res.scalars().all()
+        ]
+
         return {
-            "format": "AniTrack GDPR User Archive v1.0",
-            "exported_at": datetime.utcnow().isoformat() + "Z",
+            "format": "AniTrack GDPR User Archive v1.1",
+            "exported_at": _iso_utc(utc_now()),
             "profile": {
                 "id": user.id,
                 "email": user.email,
                 "username": user.username,
+                "display_name": user.display_name,
                 "avatar_url": user.avatar_url,
                 "role": user.role,
+                "is_pro": bool(getattr(user, "is_pro", False)),
                 "is_verified": user.is_verified,
-                "created_at": user.created_at.isoformat() if user.created_at else None,
+                "created_at": _iso_utc(user.created_at),
                 "preferences": user.preferences,
             },
             "watchlist": watchlist_items,
@@ -1002,7 +1696,18 @@ class AuthService:
             "community": {
                 "posts": posts,
                 "comments": comments,
+                "interactions": interactions,
+                "follows": follows,
+                "blocks": blocks,
+                "poll_votes": poll_votes,
+                "tier_lists": tier_lists,
+                "tier_list_comments": tier_list_comments,
+                "watch_party_messages": watch_party_messages,
             },
+            "notifications": notifications,
+            "notification_subscriptions": notification_subscriptions,
+            "scrobble_events": scrobble_events,
+            "behavior_events": behavior_events,
         }
 
     @staticmethod
@@ -1075,7 +1780,7 @@ class AuthService:
         from app.services.admin_service import AdminService
         email_cfg = await AdminService.get_auth_email_raw_config(db)
 
-        now = datetime.utcnow()
+        now = utc_now()
         latest_stmt = (
             select(EmailOTP)
             .where(
@@ -1087,7 +1792,7 @@ class AuthService:
         )
         latest = (await db.execute(latest_stmt)).scalar_one_or_none()
         if latest:
-            elapsed = (now - latest.created_at).total_seconds()
+            elapsed = (now - ensure_utc(latest.created_at)).total_seconds()
             if elapsed < cooldown_sec:
                 remaining = max(1, int(cooldown_sec - elapsed))
                 raise HTTPException(
@@ -1148,7 +1853,7 @@ class AuthService:
             error_detail=delivery.error_detail,
         )
         if not delivery.ok:
-            otp_record.consumed_at = datetime.utcnow()
+            otp_record.consumed_at = utc_now()
             await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -1172,7 +1877,7 @@ class AuthService:
                 detail="Invalid password reset code or email.",
             )
 
-        now = datetime.utcnow()
+        now = utc_now()
         otp_stmt = (
             select(EmailOTP)
             .where(
@@ -1190,7 +1895,7 @@ class AuthService:
                 detail="No active password reset request found. Please request a new code.",
             )
 
-        if otp_record.expires_at < now:
+        if ensure_utc(otp_record.expires_at) < now:
             otp_record.consumed_at = now
             await db.commit()
             raise HTTPException(
@@ -1412,7 +2117,7 @@ class AuthService:
                 )
 
             # Atomic conditional consumption (SEC-10)
-            now = datetime.utcnow()
+            now = utc_now()
             consume_res = await db.execute(
                 update(UserRecoveryCode)
                 .where(
@@ -1447,7 +2152,7 @@ class AuthService:
             ).order_by(EmailOTP.created_at.desc())
             otp_record = (await db.execute(stmt)).scalars().first()
 
-            if not otp_record or otp_record.expires_at < datetime.utcnow():
+            if not otp_record or ensure_utc(otp_record.expires_at) < utc_now():
                 await cache_service.set_raw(attempt_key, str(attempts + 1), ttl_seconds=300)
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1455,7 +2160,7 @@ class AuthService:
                 )
 
             if otp_record.attempts >= settings.OTP_MAX_ATTEMPTS:
-                otp_record.consumed_at = datetime.utcnow()
+                otp_record.consumed_at = utc_now()
                 await db.commit()
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1465,7 +2170,7 @@ class AuthService:
             if not hmac.compare_digest(otp_record.code_hash, hashed_input):
                 otp_record.attempts += 1
                 if otp_record.attempts >= settings.OTP_MAX_ATTEMPTS:
-                    otp_record.consumed_at = datetime.utcnow()
+                    otp_record.consumed_at = utc_now()
                 await db.commit()
                 await cache_service.set_raw(attempt_key, str(attempts + 1), ttl_seconds=300)
                 raise HTTPException(
@@ -1473,7 +2178,7 @@ class AuthService:
                     detail="Invalid email verification code.",
                 )
 
-            now = datetime.utcnow()
+            now = utc_now()
             consume_res = await db.execute(
                 update(EmailOTP)
                 .where(EmailOTP.id == otp_record.id, EmailOTP.consumed_at.is_(None))
@@ -1502,7 +2207,7 @@ class AuthService:
             ).order_by(UserSMSOTP.created_at.desc())
             sms_record = (await db.execute(sms_stmt)).scalars().first()
 
-            if not sms_record or sms_record.expires_at < datetime.utcnow():
+            if not sms_record or ensure_utc(sms_record.expires_at) < utc_now():
                 await cache_service.set_raw(attempt_key, str(attempts + 1), ttl_seconds=300)
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1510,7 +2215,7 @@ class AuthService:
                 )
 
             if sms_record.attempts >= settings.OTP_MAX_ATTEMPTS:
-                sms_record.consumed_at = datetime.utcnow()
+                sms_record.consumed_at = utc_now()
                 await db.commit()
                 raise HTTPException(
                     status_code=status.HTTP_401_UNAUTHORIZED,
@@ -1523,7 +2228,7 @@ class AuthService:
             if not code_ok:
                 sms_record.attempts += 1
                 if sms_record.attempts >= settings.OTP_MAX_ATTEMPTS:
-                    sms_record.consumed_at = datetime.utcnow()
+                    sms_record.consumed_at = utc_now()
                 await db.commit()
                 await cache_service.set_raw(attempt_key, str(attempts + 1), ttl_seconds=300)
                 raise HTTPException(
@@ -1531,7 +2236,7 @@ class AuthService:
                     detail="Invalid SMS verification code.",
                 )
 
-            now = datetime.utcnow()
+            now = utc_now()
             consume_res = await db.execute(
                 update(UserSMSOTP)
                 .where(UserSMSOTP.id == sms_record.id, UserSMSOTP.consumed_at.is_(None))
@@ -1610,7 +2315,7 @@ class AuthService:
             )
 
         # Global platform-wide financial circuit breaker (max 100 per hour across all users)
-        global_hourly_key = f"mfa_otp_global_count:{datetime.utcnow().strftime('%Y%m%d%H')}"
+        global_hourly_key = f"mfa_otp_global_count:{utc_now().strftime('%Y%m%d%H')}"
         hourly_count_raw = await cache_service.get_raw(global_hourly_key)
         hourly_count = int(hourly_count_raw) if hourly_count_raw and hourly_count_raw.isdigit() else 0
         if hourly_count >= 100:
@@ -1673,7 +2378,7 @@ class AuthService:
         code = f"{secrets.randbelow(1_000_000):06d}"
 
         if factor == "email":
-            now = datetime.utcnow()
+            now = utc_now()
             await db.execute(
                 update(EmailOTP)
                 .where(
@@ -1725,7 +2430,7 @@ class AuthService:
                 error_detail=delivery.error_detail,
             )
             if not delivery.ok:
-                otp_record.consumed_at = datetime.utcnow()
+                otp_record.consumed_at = utc_now()
                 await db.commit()
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
@@ -1739,7 +2444,7 @@ class AuthService:
                 )
             from app.services.admin_service import AdminService
             sms_cfg = await AdminService.get_auth_sms_raw_config(db)
-            now = datetime.utcnow()
+            now = utc_now()
             await db.execute(
                 update(UserSMSOTP)
                 .where(UserSMSOTP.user_id == user.id, UserSMSOTP.consumed_at.is_(None))
@@ -1775,7 +2480,7 @@ class AuthService:
                 error_detail=delivery.error_detail,
             )
             if not delivery.ok:
-                sms_record.consumed_at = datetime.utcnow()
+                sms_record.consumed_at = utc_now()
                 await db.commit()
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
@@ -1917,7 +2622,7 @@ class AuthService:
             ).scalars().all()
             for r in rec_rows:
                 if verify_recovery_code(norm, r.code_hash):
-                    r.consumed_at = datetime.utcnow()
+                    r.consumed_at = utc_now()
                     code_valid = True
                     break
 
@@ -2096,7 +2801,7 @@ class AuthService:
         token_hash = hash_device_token(raw_token)
         fp_hash = hash_fingerprint(fingerprint)
         clean_name = (device_name or "Trusted Browser").strip()[:120]
-        now = datetime.utcnow()
+        now = utc_now()
         expires_at = now + timedelta(days=duration_days)
 
         record = UserTrustedDevice(
@@ -2140,8 +2845,8 @@ class AuthService:
         if not record:
             return False, None
 
-        now = datetime.utcnow()
-        if record.expires_at < now:
+        now = utc_now()
+        if ensure_utc(record.expires_at) < now:
             return False, None
 
         # Enforce fingerprint verification whenever the trusted device was bound to a fingerprint
@@ -2182,7 +2887,7 @@ class AuthService:
     ) -> TrustedDeviceListResponse:
         """List active non-revoked trusted devices for user."""
         current_hash = hash_device_token(current_token) if current_token else None
-        now = datetime.utcnow()
+        now = utc_now()
         stmt = (
             select(UserTrustedDevice)
             .where(
@@ -2325,7 +3030,7 @@ class AuthService:
         await db.execute(
             update(UserSMSOTP)
             .where(UserSMSOTP.user_id == user.id, UserSMSOTP.consumed_at.is_(None))
-            .values(consumed_at=datetime.utcnow())
+            .values(consumed_at=utc_now())
         )
 
         code = f"{secrets.randbelow(1_000_000):06d}"
@@ -2333,7 +3038,7 @@ class AuthService:
             user_id=user.id,
             phone_number=normalized,
             code_hash=_hash_otp(user.id, normalized, "phone_verify", code),
-            expires_at=datetime.utcnow() + timedelta(minutes=expire_min),
+            expires_at=utc_now() + timedelta(minutes=expire_min),
         )
         db.add(sms_record)
         await db.commit()
@@ -2357,7 +3062,7 @@ class AuthService:
             error_detail=delivery.error_detail,
         )
         if not delivery.ok:
-            sms_record.consumed_at = datetime.utcnow()
+            sms_record.consumed_at = utc_now()
             await db.commit()
             raise HTTPException(
                 status_code=status.HTTP_502_BAD_GATEWAY,
@@ -2402,8 +3107,8 @@ class AuthService:
             )
         ).scalar_one_or_none()
 
-        now = datetime.utcnow()
-        if not record or record.expires_at < now:
+        now = utc_now()
+        if not record or ensure_utc(record.expires_at) < now:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="SMS verification code has expired or was not requested.",
@@ -2437,6 +3142,293 @@ class AuthService:
             target_masked=mask_phone_target(normalized),
         )
         return user
+
+    @staticmethod
+    async def _finalize_login_response(
+        db: AsyncSession,
+        user: User,
+        *,
+        trusted_device_token: Optional[str] = None,
+        device_fingerprint: Optional[str] = None,
+        ip_address: Optional[str] = None,
+    ) -> LoginResponse:
+        if user.is_two_factor_enabled:
+            if trusted_device_token:
+                is_valid, rotated_token = await AuthService.validate_and_rotate_trusted_device(
+                    db,
+                    user=user,
+                    raw_token=trusted_device_token,
+                    fingerprint=device_fingerprint,
+                    ip_address=ip_address,
+                )
+                if is_valid:
+                    token_resp = await AuthService.issue_tokens(
+                        db, user, trusted_device_token=rotated_token
+                    )
+                    return LoginResponse(
+                        access_token=token_resp.access_token,
+                        token_type=token_resp.token_type,
+                        refresh_token=token_resp.refresh_token,
+                        user=token_resp.user,
+                        trusted_device_token=token_resp.trusted_device_token,
+                        requires_2fa=False,
+                    )
+            return await AuthService.create_mfa_challenge(db, user)
+
+        token_resp = await AuthService.issue_tokens(db, user)
+        return LoginResponse(
+            access_token=token_resp.access_token,
+            token_type=token_resp.token_type,
+            refresh_token=token_resp.refresh_token,
+            user=token_resp.user,
+            requires_2fa=False,
+        )
+
+    @staticmethod
+    async def send_phone_login_otp(
+        db: AsyncSession,
+        phone_number: str,
+    ) -> EmailOTPSendResponse:
+        """Send a 6-digit SMS OTP for passwordless phone sign-in or registration."""
+        normalized = normalize_phone_number(phone_number)
+        if not normalized:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Please enter a valid phone number including country code (e.g., +15551234567).",
+            )
+
+        from app.services.admin_service import AdminService
+
+        sms_cfg = await AdminService.get_auth_sms_raw_config(db)
+        if not sms_cfg.get("enabled", False):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="SMS authentication is currently disabled by administrator.",
+            )
+
+        existing_user = (
+            await db.execute(
+                select(User)
+                .where(User.phone_number == normalized)
+                .order_by(User.phone_verified.desc(), User.id.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        if existing_user is None and not await _is_registration_allowed(db):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="New user registration is currently disabled by administrator.",
+            )
+
+        cooldown_sec = max(60, int(sms_cfg.get("otp_resend_cooldown_seconds") or 60))
+        expire_min = int(sms_cfg.get("otp_expire_minutes") or 5)
+
+        cooldown_key = f"phone_login_cooldown:{normalized}"
+        if await cache_service.get_raw(cooldown_key):
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=f"Please wait {cooldown_sec}s before requesting another SMS verification code.",
+                headers={"Retry-After": str(cooldown_sec)},
+            )
+
+        now = utc_now()
+        await db.execute(
+            update(PhoneLoginOTP)
+            .where(PhoneLoginOTP.phone_number == normalized, PhoneLoginOTP.consumed_at.is_(None))
+            .values(consumed_at=now)
+        )
+
+        code = f"{secrets.randbelow(1_000_000):06d}"
+        record = PhoneLoginOTP(
+            phone_number=normalized,
+            code_hash=_hash_otp(0, normalized, "phone_login", code),
+            expires_at=now + timedelta(minutes=expire_min),
+        )
+        db.add(record)
+        await db.commit()
+
+        delivery = await SMSService.send_otp_sms(
+            to_phone=normalized,
+            code=code,
+            expires_minutes=expire_min,
+            config=sms_cfg,
+        )
+        await ServiceVerificationService.record_event(
+            db,
+            service_type="sms_gateway",
+            operation="phone_login_otp",
+            provider=delivery.provider,
+            status=delivery.delivery_status,
+            user_id=existing_user.id if existing_user else None,
+            target_masked=mask_phone_target(normalized),
+            latency_ms=delivery.latency_ms,
+            error_code=delivery.error_code,
+            error_detail=delivery.error_detail,
+        )
+        if not delivery.ok:
+            record.consumed_at = utc_now()
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_502_BAD_GATEWAY,
+                detail=delivery.message or "Failed to send verification SMS.",
+            )
+
+        await cache_service.set_raw(cooldown_key, "1", ttl_seconds=cooldown_sec)
+        return EmailOTPSendResponse(
+            message=delivery.message or "Verification SMS sent.",
+            expires_in_seconds=expire_min * 60,
+            cooldown_seconds=cooldown_sec,
+            delivery_status=delivery.delivery_status,
+            delivery_channel="sms",
+            delivery_provider=delivery.provider,
+        )
+
+    @staticmethod
+    async def verify_phone_login_otp(
+        db: AsyncSession,
+        *,
+        phone_number: str,
+        code: str,
+        trusted_device_token: Optional[str] = None,
+        device_fingerprint: Optional[str] = None,
+        ip_address: Optional[str] = None,
+    ) -> LoginResponse:
+        """Verify SMS OTP and sign in (or auto-register) the phone user."""
+        normalized = normalize_phone_number(phone_number)
+        if not normalized:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid phone number format.",
+            )
+
+        record = (
+            await db.execute(
+                select(PhoneLoginOTP)
+                .where(
+                    PhoneLoginOTP.phone_number == normalized,
+                    PhoneLoginOTP.consumed_at.is_(None),
+                )
+                .order_by(PhoneLoginOTP.created_at.desc(), PhoneLoginOTP.id.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        now = utc_now()
+        if not record or ensure_utc(record.expires_at) < now:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="SMS verification code has expired or was not requested.",
+            )
+
+        if record.attempts >= settings.OTP_MAX_ATTEMPTS:
+            record.consumed_at = now
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail="Too many incorrect attempts. Please request a new code.",
+            )
+
+        expected_hash = _hash_otp(0, normalized, "phone_login", code.strip())
+        if not hmac.compare_digest(record.code_hash, expected_hash):
+            record.attempts += 1
+            remaining = settings.OTP_MAX_ATTEMPTS - record.attempts
+            if remaining <= 0:
+                record.consumed_at = now
+                await db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                    detail="Too many incorrect attempts. Please request a new code.",
+                )
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Invalid SMS verification code. {remaining} attempt(s) remaining.",
+            )
+
+        record.consumed_at = now
+
+        user = (
+            await db.execute(
+                select(User)
+                .where(User.phone_number == normalized)
+                .order_by(User.phone_verified.desc(), User.id.asc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+
+        if user is None:
+            if not await _is_registration_allowed(db):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="New user registration is currently disabled by administrator.",
+                )
+            digits = re.sub(r"\D", "", normalized)
+            tail = digits[-4:] if len(digits) >= 4 else "user"
+            base_username = f"otaku_{tail}"
+            username = base_username
+            counter = 1
+            while True:
+                exists = (
+                    await db.execute(
+                        select(User.id).where(func.lower(User.username) == username.lower())
+                    )
+                ).scalar_one_or_none()
+                if exists is None:
+                    break
+                username = f"{base_username}_{counter}"
+                counter += 1
+
+            phone_digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:12]
+            synth_email = f"phone_{phone_digest}@phone.anitrack.local"
+            user = User(
+                email=synth_email,
+                username=username,
+                phone_number=normalized,
+                phone_verified=True,
+                is_verified=True,
+                profile_completed=False,
+                role="user",
+                is_active=True,
+            )
+            db.add(user)
+            try:
+                await db.commit()
+            except IntegrityError:
+                await db.rollback()
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail="Could not complete SMS registration. Please try again.",
+                )
+            await db.refresh(user)
+        else:
+            if not user.is_active:
+                await db.commit()
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="This account has been deactivated.",
+                )
+            user.phone_verified = True
+            user.is_verified = True
+            await db.commit()
+            await db.refresh(user)
+
+        await ServiceVerificationService.record_event(
+            db,
+            service_type="sms_gateway",
+            operation="phone_login_complete",
+            provider="sms",
+            status="verified",
+            user_id=user.id,
+            target_masked=mask_phone_target(normalized),
+        )
+        return await AuthService._finalize_login_response(
+            db,
+            user,
+            trusted_device_token=trusted_device_token,
+            device_fingerprint=device_fingerprint,
+            ip_address=ip_address,
+        )
 
     @staticmethod
     async def get_public_auth_providers(db: AsyncSession) -> AuthProvidersCapabilitiesResponse:
@@ -2578,7 +3570,7 @@ class AuthService:
 
         expires_in = info.get("expires_in")
         expires_at = (
-            datetime.utcnow() + timedelta(seconds=int(expires_in))
+            utc_now() + timedelta(seconds=int(expires_in))
             if isinstance(expires_in, (int, float)) and expires_in > 0
             else None
         )
@@ -2638,9 +3630,9 @@ class AuthService:
         if acc is None:
             return AniListLinkStatusResponse(linked=False)
 
-        now = datetime.utcnow()
+        now = utc_now()
         token = decrypt_setting_secret(acc.access_token)
-        expired_by_clock = bool(acc.expires_at and acc.expires_at <= now)
+        expired_by_clock = bool(acc.expires_at and ensure_utc(acc.expires_at) <= now)
         anilist_uid = int(acc.provider_user_id) if str(acc.provider_user_id).isdigit() else None
 
         if not token or expired_by_clock:
@@ -2692,22 +3684,26 @@ class AuthService:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="AniList account is not linked. Sign in with AniList to synchronize.",
+                headers={"X-Auth-Scope": "external_oauth"},
             )
-        if acc.expires_at and acc.expires_at <= datetime.utcnow():
+        if acc.expires_at and ensure_utc(acc.expires_at) <= utc_now():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="AniList OAuth token has expired. Please reconnect your AniList account.",
+                headers={"X-Auth-Scope": "external_oauth"},
             )
         token = decrypt_setting_secret(acc.access_token)
         if not token:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="AniList OAuth token could not be decrypted. Please reconnect your AniList account.",
+                headers={"X-Auth-Scope": "external_oauth"},
             )
         if not str(acc.provider_user_id).isdigit():
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid linked AniList user ID.",
+                headers={"X-Auth-Scope": "external_oauth"},
             )
         return token, int(acc.provider_user_id)
 

@@ -1,11 +1,11 @@
-import 'dart:ui';
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/constants/app_spacing.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class CastDetailsModal extends StatefulWidget {
@@ -81,15 +81,11 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
       return true;
     }).toList();
 
-    return Dialog(
-      backgroundColor: Colors.transparent,
-      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-      child: BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: ConstrainedBox(
+    final modalCard = ConstrainedBox(
           constraints: const BoxConstraints(maxWidth: 860, maxHeight: 720),
           child: GlassContainer(
-            borderRadius: BorderRadius.circular(20),
+            borderRadius: AniSurfaceStyle.dialogBorderRadiusOf(context),
+            tier: GlassSurfaceTier.overlay,
             padding: const EdgeInsets.all(20),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -101,7 +97,10 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                       padding: const EdgeInsets.all(8),
                       decoration: BoxDecoration(
                         color: colorScheme.primary.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                          context,
+                          compact: true,
+                        ),
                       ),
                       child: Icon(Symbols.groups, color: colorScheme.primary, size: 22),
                     ),
@@ -267,21 +266,26 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                                   if (isNarrowCols) {
                                     return Container(
                                       padding: const EdgeInsets.all(7),
-                                      decoration: AppSurfaces.cardDecoration(context, radius: 12),
+                                      decoration: AppSurfaces.cardDecoration(
+                                        context,
+                                        radius: AniSurfaceStyle.panelRadiusOf(context),
+                                      ),
                                       child: Column(
                                         mainAxisAlignment: MainAxisAlignment.center,
                                         children: [
                                           ClipRRect(
-                                            borderRadius: BorderRadius.circular(28),
+                                            borderRadius: BorderRadius.circular(AppRadius.pill),
                                             child: SizedBox(
                                               width: 48,
                                               height: 48,
                                               child: char.imageUrl != null
-                                                  ? CachedNetworkImage(
+                                                  ? AniNetworkImage(
                                                       imageUrl: char.imageUrl!,
+                                                      memCacheWidth: 144,
                                                       fit: BoxFit.cover,
-                                                      placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
-                                                      errorWidget: (_, _, _) => const Center(
+                                                      showRetryOnError: false,
+                                                      placeholder: Container(color: colorScheme.surfaceContainerHighest),
+                                                      errorWidget: const Center(
                                                         child: Icon(Symbols.person, size: 20),
                                                       ),
                                                     )
@@ -336,17 +340,22 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                               children: [
                                 // Character Image
                                 ClipRRect(
-                                  borderRadius: BorderRadius.circular(8),
+                                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                                    context,
+                                    compact: true,
+                                  ),
                                   child: Container(
                                     width: 54,
                                     height: double.infinity,
                                     color: colorScheme.surfaceContainerHighest,
                                     child: char.imageUrl != null
-                                        ? CachedNetworkImage(
+                                        ? AniNetworkImage(
                                             imageUrl: char.imageUrl!,
+                                            memCacheWidth: 162,
                                             fit: BoxFit.cover,
-                                            placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
-                                            errorWidget: (_, _, _) => const Center(
+                                            showRetryOnError: false,
+                                            placeholder: Container(color: colorScheme.surfaceContainerHighest),
+                                            errorWidget: const Center(
                                               child: Icon(Symbols.person, size: 24),
                                             ),
                                           )
@@ -388,7 +397,7 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                                           color: char.role.toUpperCase() == 'MAIN'
                                               ? colorScheme.primary.withValues(alpha: 0.15)
                                               : colorScheme.surfaceContainerHighest,
-                                          borderRadius: BorderRadius.circular(4),
+                                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                         ),
                                         child: Text(
                                           char.role.toUpperCase(),
@@ -443,11 +452,13 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
                                       height: 40,
                                       color: colorScheme.surfaceContainerHighest,
                                       child: va.imageUrl != null
-                                          ? CachedNetworkImage(
+                                          ? AniNetworkImage(
                                               imageUrl: va.imageUrl!,
+                                              memCacheWidth: 120,
                                               fit: BoxFit.cover,
-                                              placeholder: (_, _) => Container(color: colorScheme.surfaceContainerHighest),
-                                              errorWidget: (_, _, _) => const Center(
+                                              showRetryOnError: false,
+                                              placeholder: Container(color: colorScheme.surfaceContainerHighest),
+                                              errorWidget: const Center(
                                                 child: Icon(Symbols.mic, size: 18),
                                               ),
                                             )
@@ -468,8 +479,12 @@ class _CastDetailsModalState extends State<CastDetailsModal> {
             ],
           ),
         ),
-      ),
-    ),
-  );
+      );
+
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+      child: modalCard,
+    );
   }
 }

@@ -20,6 +20,7 @@ import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
 import 'package:anitrack/features/auth/providers/auth_state_provider.dart';
+import 'package:anitrack/features/schedule/models/airing_schedule_model.dart';
 import 'package:anitrack/features/schedule/providers/schedule_provider.dart';
 import 'package:anitrack/shared/widgets/anime_reminder_bell.dart';
 import 'package:anitrack/shared/widgets/notifications_inbox_sheet.dart';
@@ -34,12 +35,16 @@ class _TestFlagsNotifier extends FeatureFlagsNotifier {
 }
 
 class _FakeNotificationsNotifier extends NotificationsNotifier {
-  _FakeNotificationsNotifier(super.ref, NotificationsState seed) {
+  final VoidCallback? onSync;
+
+  _FakeNotificationsNotifier(super.ref, NotificationsState seed, {this.onSync}) {
     state = seed;
   }
 
   @override
-  Future<void> syncFromServer({bool force = false}) async {}
+  Future<void> syncFromServer({bool force = false}) async {
+    onSync?.call();
+  }
 }
 
 class _FakeSubAuthNotifier extends AuthStateNotifier {
@@ -180,6 +185,21 @@ void main() {
       );
       expect(state.filtered(NotificationFilterTab.interests).length, 1);
       expect(state.filtered(NotificationFilterTab.news).length, 1);
+    });
+
+    test('AppNotification.fromServerJson treats tz-less timestamps as UTC before converting to local', () {
+      final nowUtc = DateTime.now().toUtc();
+      final tzLessUtcIso = nowUtc.toIso8601String().replaceFirst('Z', '');
+      final notif = AppNotification.fromServerJson({
+        'id': 901,
+        'category': 'system',
+        'title': 'Broadcast',
+        'body': 'Live system alert',
+        'created_at': tzLessUtcIso,
+      });
+      final diffSeconds =
+          DateTime.now().difference(notif.createdAt).inSeconds.abs();
+      expect(diffSeconds, lessThan(10));
     });
 
     test('AnimeNotificationSubsNotifier resets stale subscriptions when switching user scope', () async {
@@ -554,5 +574,157 @@ void main() {
         expect(find.text('Anime Detail 77'), findsOneWidget);
       },
     );
+
+    testWidgets(
+        'stale cached schedule item with past airingAt emits episodeDrop for Episode Drops tab',
+        (tester) async {
+      final pastAiringEpoch =
+          DateTime.now().subtract(const Duration(minutes: 12)).millisecondsSinceEpoch ~/ 1000;
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            featureFlagsProvider.overrideWith(
+              (_) => _TestFlagsNotifier({
+                'feature_notifications_enabled': true,
+                'feature_notifications_watchlist_enabled': true,
+                'feature_notifications_schedule_enabled': true,
+              }),
+            ),
+            airingScheduleProvider(0).overrideWith(
+              (ref) async => [
+                AiringScheduleItem(
+                  id: 501,
+                  episode: 10,
+                  airingAt: pastAiringEpoch,
+                  timeUntilAiring: 1800, // Stale cached positive countdown
+                  animeId: 501,
+                  titleRomaji: 'Overgeared',
+                  titleEnglish: 'Overgeared',
+                  genres: const ['Action'],
+                ),
+              ],
+            ),
+          ],
+          child: MaterialApp(
+            home: Builder(
+              builder: (context) => Consumer(
+                builder: (context, ref, _) {
+                  // Subscribe anime 501 in schedule subs & watch notifications
+                  final notifState = ref.watch(notificationsProvider);
+                  final drops = notifState.filtered(NotificationFilterTab.episodeDrops);
+                  return Scaffold(
+                    body: Column(
+                      children: [
+                        ElevatedButton(
+                          onPressed: () {
+                            ref.read(animeNotificationSubsProvider.notifier).state =
+                                AnimeNotificationSubsState(
+                              subscriptions: {
+                                501: AnimeNotificationSubscription(
+                                  animeId: 501,
+                                  notifyEpisodes: true,
+                                  notifyPremiere: true,
+                                  leadMinutes: 15,
+                                  createdAt: DateTime.now(),
+                                ),
+                              },
+                            );
+                          },
+                          child: const Text('Subscribe 501'),
+                        ),
+                        Text('Drops: ${drops.length}'),
+                        for (final d in drops) Text(d.title),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Subscribe 501'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Drops: 1'), findsOneWidget);
+      expect(find.text('Overgeared • Ep 10 Dropped'), findsOneWidget);
+    });
+
+    testWidgets(
+        'Mobile Android NotificationsInboxSheet applies bounded modal BackdropFilter and defers sync until entrance settles',
+        variant: const TargetPlatformVariant(<TargetPlatform>{TargetPlatform.android}),
+        (tester) async {
+      tester.view.physicalSize = const Size(412, 915);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+
+      var syncCalls = 0;
+      final seedState = NotificationsState(
+        notificationsEnabled: true,
+        items: [
+          AppNotification(
+            id: 'mob_1',
+            title: 'Episode 12 Aired',
+            body: 'New episode ready to watch.',
+            type: AppNotificationType.episodeDrop,
+            createdAt: DateTime.now(),
+          ),
+        ],
+      );
+
+      await tester.pumpWidget(
+        ProviderScope(
+          overrides: [
+            featureFlagsProvider.overrideWith(
+              (_) => _TestFlagsNotifier({'feature_notifications_enabled': true}),
+            ),
+            notificationsProvider.overrideWith(
+              (ref) => _FakeNotificationsNotifier(
+                ref,
+                seedState,
+                onSync: () => syncCalls += 1,
+              ),
+            ),
+          ],
+          child: MaterialApp(
+            theme: AppTheme.darkTheme(),
+            home: Consumer(
+              builder: (ctx, ref, _) {
+                ref.watch(notificationsProvider);
+                return Scaffold(
+                  body: Center(
+                    child: ElevatedButton(
+                      onPressed: () => NotificationsInboxSheet.show(ctx),
+                      child: const Text('Open Mobile Inbox'),
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      syncCalls = 0;
+
+      await tester.tap(find.text('Open Mobile Inbox'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 120));
+
+      // Bounded sheet BackdropFilter runs smoothly while network/Hive sync waits until entrance settles.
+      expect(find.byType(NotificationsInboxSheet), findsOneWidget);
+      expect(find.byType(BackdropFilter), findsWidgets);
+      expect(syncCalls, 0);
+
+      // Once entrance settles beyond AppMotion.sheetDuration, deferred sync runs.
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(find.byType(BackdropFilter), findsWidgets);
+      expect(syncCalls, 1);
+    });
   });
 }

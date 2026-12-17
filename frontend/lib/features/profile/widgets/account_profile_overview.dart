@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/constants/regions.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/features/auth/models/user_model.dart';
+import 'package:anitrack/features/auth/widgets/profile_setup_fields.dart';
 import 'package:anitrack/features/profile/widgets/anime_wrapped_sheet.dart';
-import 'package:anitrack/features/profile/widgets/taste_dna_radar_chart.dart';
-import 'package:anitrack/features/profile/widgets/user_behavior_insights_sheet.dart';
 import 'package:anitrack/features/watchlist/models/watchlist_model.dart';
 import 'package:anitrack/features/watchlist/providers/watchlist_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
@@ -54,17 +54,16 @@ class OtakuProfileRankCard extends ConsumerWidget {
 
     return GlassContainer(
       padding: const EdgeInsets.all(16),
-      borderRadius: BorderRadius.circular(14),
       child: Column(
         children: [
           Row(
             children: [
-              CircleAvatar(
-                radius: 30,
-                backgroundColor: colorScheme.surfaceContainerHighest,
-                backgroundImage: currentUser?.avatarUrl != null
-                    ? NetworkImage(currentUser!.avatarUrl!)
-                    : const AssetImage('assets/icons/app_logo.png') as ImageProvider,
+              UserAvatarBadge(
+                avatarUrl: currentUser?.avatarUrl,
+                username: currentUser?.username ?? 'Guest',
+                size: 60,
+                isGuest: currentUser == null,
+                borderColor: colorScheme.primary.withValues(alpha: 0.45),
               ),
               const SizedBox(width: 14),
               Expanded(
@@ -89,7 +88,10 @@ class OtakuProfileRankCard extends ConsumerWidget {
                           padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                           decoration: BoxDecoration(
                             color: colorScheme.primary.withValues(alpha: 0.15),
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                              context,
+                              compact: true,
+                            ),
                             border: Border.all(
                               color: colorScheme.primary.withValues(alpha: 0.4),
                               width: 1,
@@ -116,7 +118,7 @@ class OtakuProfileRankCard extends ConsumerWidget {
                     const SizedBox(height: 4),
                     Text(
                       currentUser != null
-                          ? '${currentUser!.email} · ${allItems.length} anime tracked'
+                          ? '${currentUser!.email} · ${allItems.length} anime tracked${currentUser!.countryCode != null ? ' · ${AniRegions.labelFor(currentUser!.countryCode)}' : ''}'
                           : 'Guest Explorer · ${allItems.length} anime tracked locally',
                       style: theme.textTheme.bodySmall?.copyWith(
                         color: colorScheme.onSurfaceVariant,
@@ -133,7 +135,7 @@ class OtakuProfileRankCard extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: colorScheme.primary.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                   ),
                   child: Text(
                     currentUser!.role.toUpperCase(),
@@ -235,7 +237,7 @@ class AccountAnalyticsAndTasteSection extends ConsumerWidget {
       padding: const EdgeInsets.symmetric(vertical: 12, horizontal: 8),
       decoration: BoxDecoration(
         color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.4),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
         border: Border.all(
           color: colorScheme.outlineVariant.withValues(alpha: 0.2),
         ),
@@ -340,7 +342,7 @@ class AccountAnalyticsAndTasteSection extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
                   decoration: BoxDecoration(
                     color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     border: Border.all(
                       color: colorScheme.outlineVariant.withValues(alpha: 0.3),
                     ),
@@ -357,7 +359,7 @@ class AccountAnalyticsAndTasteSection extends ConsumerWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                         decoration: BoxDecoration(
                           color: colorScheme.primary.withValues(alpha: 0.15),
-                          borderRadius: BorderRadius.circular(4),
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                         ),
                         child: Text(
                           '${e.value}',
@@ -426,7 +428,7 @@ class AccountAnalyticsAndTasteSection extends ConsumerWidget {
                 colorScheme.tertiary.withValues(alpha: 0.12),
               ],
             ),
-            borderRadius: BorderRadius.circular(14),
+            borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
             border: Border.all(
               color: colorScheme.primary.withValues(alpha: 0.3),
             ),
@@ -482,20 +484,6 @@ class AccountAnalyticsAndTasteSection extends ConsumerWidget {
             ],
           ),
         ),
-        const SizedBox(height: 24),
-        _buildSectionHeader(context, 'Anime Taste DNA & Soundtracks', Symbols.radar),
-        const TasteDnaRadarCard(),
-        const SizedBox(height: 10),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          child: AniButton.outline(
-            icon: Symbols.insights,
-            label: 'View Detailed Taste & Activity Insights',
-            onPressed: () => UserBehaviorInsightsSheet.show(context),
-          ),
-        ),
-        const SizedBox(height: 14),
-        const SavedOstFavoritesCard(),
       ],
     );
   }

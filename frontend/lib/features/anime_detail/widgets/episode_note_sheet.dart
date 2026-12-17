@@ -71,7 +71,7 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
   Future<void> _save() async {
     final text = _textCtrl.text.trim();
     if (text.isEmpty && _rating == null) {
-      AniToast.error(context, 'Please select a rating or enter notes before saving');
+      InAppNotification.error(context, 'Please select a rating or enter notes before saving');
       return;
     }
 
@@ -87,10 +87,10 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
     setState(() => _isSaving = false);
 
     if (ok) {
-      AniToast.success(context, 'Episode ${widget.episodeNumber} updated!');
+      InAppNotification.success(context, 'Episode ${widget.episodeNumber} updated!');
       Navigator.of(context).pop();
     } else {
-      AniToast.error(context, 'Failed to save episode note');
+      InAppNotification.error(context, 'Failed to save episode note');
     }
   }
 
@@ -101,7 +101,7 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
         );
     if (!mounted) return;
     if (ok) {
-      AniToast.success(context, 'Note deleted');
+      InAppNotification.success(context, 'Note deleted');
       Navigator.of(context).pop();
     }
   }
@@ -114,7 +114,7 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
     return Container(
       decoration: BoxDecoration(
         color: colorScheme.surface,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        borderRadius: AniSurfaceStyle.sheetBorderRadiusOf(context),
       ),
       padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
       child: Column(
@@ -141,7 +141,10 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
                 padding: const EdgeInsets.all(8),
                 decoration: BoxDecoration(
                   color: colorScheme.primary.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                    context,
+                    compact: true,
+                  ),
                 ),
                 child: Icon(Symbols.edit_note, color: colorScheme.primary, size: 24),
               ),
@@ -204,14 +207,19 @@ class _EpisodeNoteSheetState extends ConsumerState<EpisodeNoteSheet> {
           const SizedBox(height: 8),
 
           // Note text input
-          TextField(
-            controller: _textCtrl,
-            maxLines: 4,
-            decoration: InputDecoration(
-              hintText: 'Jot your live impressions, plot twists, theories, or favorite quotes...',
-              border: OutlineInputBorder(borderRadius: BorderRadius.circular(12)),
-              filled: true,
-              fillColor: colorScheme.surfaceContainerLow,
+          AniInputScrollGuard(
+            child: TextField(
+              controller: _textCtrl,
+              scrollPhysics: aniInputScrollPhysics,
+              maxLines: 4,
+              decoration: InputDecoration(
+                hintText: 'Jot your live impressions, plot twists, theories, or favorite quotes...',
+                border: OutlineInputBorder(
+                  borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
+                ),
+                filled: true,
+                fillColor: colorScheme.surfaceContainerLow,
+              ),
             ),
           ),
           const SizedBox(height: 12),

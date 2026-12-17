@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
@@ -105,7 +106,6 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
 
     return GlassContainer(
       padding: const EdgeInsets.all(14),
-      borderRadius: BorderRadius.circular(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -120,7 +120,10 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
                     padding: const EdgeInsets.all(6),
                     decoration: BoxDecoration(
                       color: colorScheme.primary.withValues(alpha: 0.14),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                        context,
+                        compact: true,
+                      ),
                     ),
                     child: Icon(Symbols.bolt, size: 18, color: colorScheme.primary, fill: 1),
                   ),
@@ -146,13 +149,13 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
                   ),
                   if (remainingEps > 0)
                     InkWell(
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                       onTap: () => setState(() => _targetDateMode = !_targetDateMode),
                       child: Container(
                         padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
                         decoration: AppSurfaces.panelDecoration(
                           context,
-                          radius: 8,
+                          radius: AniSurfaceStyle.chipRadiusOf(context),
                           borderColor: colorScheme.primary.withValues(alpha: 0.3),
                         ),
                         child: Row(
@@ -186,7 +189,7 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
                   decoration: BoxDecoration(
                     color: colorScheme.primary.withValues(alpha: 0.1),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                     border: Border.all(color: colorScheme.primary.withValues(alpha: 0.32)),
                   ),
                   child: Row(
@@ -264,7 +267,7 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
                           crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
                             InkWell(
-                              borderRadius: BorderRadius.circular(10),
+                              borderRadius: AniSurfaceStyle.inputBorderRadiusOf(context),
                               onTap: () async {
                                 final picked = await showDatePicker(
                                   context: context,
@@ -333,7 +336,7 @@ class _BingePlannerCardState extends State<BingePlannerCard> {
                   Tooltip(
                     message: 'Excludes ~3 mins of OP/ED per episode',
                     child: InkWell(
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                       onTap: () => setState(() => _netRuntimeOnly = !_netRuntimeOnly),
                       child: Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),

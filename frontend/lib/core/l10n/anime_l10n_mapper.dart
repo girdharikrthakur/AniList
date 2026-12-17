@@ -49,6 +49,7 @@ class AnimeL10nMapper {
       'plan_to_watch' || 'planning' => l10n.watchlistPlanToWatch,
       'paused' || 'on_hold' => l10n.watchlistPaused,
       'dropped' => l10n.watchlistDropped,
+      'rewatching' => 'Rewatching',
       _ => rawStatus,
     };
   }

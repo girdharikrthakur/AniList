@@ -5,6 +5,7 @@ import 'package:hive/hive.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
@@ -249,7 +250,7 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
                 padding: const EdgeInsets.only(bottom: 8),
                 child: GlassContainer(
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  borderRadius: BorderRadius.circular(12),
+                  borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                   enableBlur: false,
                   child: Row(
                     children: [
@@ -264,7 +265,10 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
                               colorScheme.tertiary.withValues(alpha: 0.15),
                             ],
                           ),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                            context,
+                            compact: true,
+                          ),
                           border: Border.all(color: colorScheme.primary.withValues(alpha: 0.35)),
                         ),
                         child: Center(
@@ -305,41 +309,36 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
                       ),
                       const SizedBox(width: 8),
                       // Actions: YouTube, Spotify, Bookmark
-                      Tooltip(
-                        message: 'Listen on YouTube',
-                        child: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                          padding: EdgeInsets.zero,
-                          icon: Icon(Symbols.play_circle, size: 19, color: colorScheme.primary),
-                          onPressed: () => _launchSearch('youtube', parsed.title, parsed.artist),
-                        ),
+                      IconButton(
+                        tooltip: 'Listen on YouTube',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(Symbols.play_circle, size: 19, color: colorScheme.primary),
+                        onPressed: () => _launchSearch('youtube', parsed.title, parsed.artist),
                       ),
-                      Tooltip(
-                        message: 'Find on Spotify',
-                        child: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                          padding: EdgeInsets.zero,
-                          icon: Icon(Symbols.graphic_eq, size: 18, color: colorScheme.onSurfaceVariant),
-                          onPressed: () => _launchSearch('spotify', parsed.title, parsed.artist),
-                        ),
+                      IconButton(
+                        tooltip: 'Find on Spotify',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(Symbols.graphic_eq, size: 18, color: colorScheme.onSurfaceVariant),
+                        onPressed: () => _launchSearch('spotify', parsed.title, parsed.artist),
                       ),
-                      Tooltip(
-                        message: isFav ? 'Remove from OST Favorites' : 'Save to OST Favorites',
-                        child: IconButton(
-                          visualDensity: VisualDensity.compact,
-                          constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
-                          padding: EdgeInsets.zero,
-                          icon: Icon(
-                            Symbols.favorite,
-                            size: 18,
-                            fill: isFav ? 1 : 0,
-                            color: isFav
-                                ? AppColors.adaptAccent(context, const Color(0xFFEC4899))
-                                : colorScheme.onSurfaceVariant,
-                          ),
-                          onPressed: () {
+                      IconButton(
+                        tooltip: isFav ? 'Remove from OST Favorites' : 'Save to OST Favorites',
+                        visualDensity: VisualDensity.compact,
+                        constraints: const BoxConstraints(minWidth: 30, minHeight: 30),
+                        padding: EdgeInsets.zero,
+                        icon: Icon(
+                          Symbols.favorite,
+                          size: 18,
+                          fill: isFav ? 1 : 0,
+                          color: isFav
+                              ? AppColors.adaptAccent(context, const Color(0xFFEC4899))
+                              : colorScheme.onSurfaceVariant,
+                        ),
+                        onPressed: () {
                             final added = ref.read(favoriteThemesProvider.notifier).toggleFavorite(favTrack);
                             InAppNotification.success(
                               context,
@@ -347,7 +346,6 @@ class _ThemeSongVaultCardState extends ConsumerState<ThemeSongVaultCard> {
                             );
                           },
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -374,8 +372,9 @@ class _TabPill extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
+    final pillRadius = AniSurfaceStyle.badgeBorderRadiusOf(context);
     return InkWell(
-      borderRadius: BorderRadius.circular(6),
+      borderRadius: pillRadius,
       onTap: onTap,
       child: AnimatedContainer(
         duration: AppMotion.selectionDuration,
@@ -383,7 +382,7 @@ class _TabPill extends StatelessWidget {
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
         decoration: BoxDecoration(
           color: selected ? colorScheme.primary.withValues(alpha: 0.2) : Colors.transparent,
-          borderRadius: BorderRadius.circular(6),
+          borderRadius: pillRadius,
         ),
         child: AnimatedDefaultTextStyle(
           duration: AppMotion.selectionDuration,

@@ -1,20 +1,29 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
+import 'package:anitrack/core/constants/app_spacing.dart';
+import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
 import 'package:anitrack/features/scrobble/models/scrobble_models.dart';
 import 'package:anitrack/features/scrobble/providers/scrobble_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
 class ScrobbleActivitySheet extends ConsumerWidget {
   const ScrobbleActivitySheet({super.key});
 
   static Future<void> show(BuildContext context) {
     final isWide = ScreenContext.of(context).isDesktop;
+    final glassEnabled = AniSurfaceStyle.isGlassEnabled(context);
     if (isWide) {
-      return showDialog<void>(
+      return showAniDialog<void>(
         context: context,
+        blurSigma: glassEnabled ? 10.0 : 0.0,
+        barrierColor: Colors.black.withValues(alpha: 0.54),
         builder: (_) => Dialog(
+          backgroundColor: Colors.transparent,
+          elevation: 0,
           insetPadding: const EdgeInsets.all(24),
           child: ConstrainedBox(
             constraints: const BoxConstraints(maxWidth: 680, maxHeight: 680),
@@ -23,10 +32,11 @@ class ScrobbleActivitySheet extends ConsumerWidget {
         ),
       );
     }
-    return showModalBottomSheet<void>(
+    return showAniModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
-      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      blurSigma: glassEnabled ? 8.0 : 0.0,
       builder: (_) => const SizedBox(
         height: 580,
         child: ScrobbleActivitySheet(),
@@ -88,7 +98,7 @@ class ScrobbleActivitySheet extends ConsumerWidget {
                     decoration: BoxDecoration(
                       color: colorScheme.surfaceContainerHighest
                           .withValues(alpha: 0.35),
-                      borderRadius: BorderRadius.circular(12),
+                      borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                     ),
                     child: Column(
                       children: [
@@ -131,10 +141,11 @@ class _PendingEventCard extends ConsumerWidget {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    return Card(
-      margin: const EdgeInsets.only(bottom: 10),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: GlassContainer(
+        enableBlur: false,
+        padding: const EdgeInsets.all(AppSpacing.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -150,9 +161,21 @@ class _PendingEventCard extends ConsumerWidget {
                     ),
                   ),
                 ),
-                Chip(
-                  label: Text(event.provider.toUpperCase()),
-                  visualDensity: VisualDensity.compact,
+                const SizedBox(width: 8),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.7),
+                    borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                  ),
+                  child: Text(
+                    event.provider.toUpperCase(),
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                      color: colorScheme.onSurfaceVariant,
+                    ),
+                  ),
                 ),
               ],
             ),
@@ -177,12 +200,10 @@ class _PendingEventCard extends ConsumerWidget {
                 runSpacing: 8,
                 children: event.candidates.map((cand) {
                   final pct = (cand.score * 100).round();
-                  return ActionChip(
-                    avatar: const Icon(Symbols.check_circle, size: 16),
-                    label: Text(
-                      '${cand.titleEnglish ?? cand.titleRomaji} ($pct%)',
-                    ),
-                    onPressed: () async {
+                  return AniFilterChip(
+                    icon: Symbols.check_circle,
+                    label: '${cand.titleEnglish ?? cand.titleRomaji} ($pct%)',
+                    onTap: () async {
                       final ok = await ref
                           .read(scrobbleProvider.notifier)
                           .confirmPendingEvent(
@@ -209,9 +230,10 @@ class _PendingEventCard extends ConsumerWidget {
             const SizedBox(height: 8),
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton.icon(
-                icon: const Icon(Symbols.edit, size: 16),
-                label: const Text('Enter Anime ID'),
+              child: AniButton.ghost(
+                size: AniButtonSize.small,
+                icon: Symbols.edit,
+                label: 'Enter Anime ID',
                 onPressed: () => _promptManualId(context, ref),
               ),
             ),
@@ -223,34 +245,42 @@ class _PendingEventCard extends ConsumerWidget {
 
   Future<void> _promptManualId(BuildContext context, WidgetRef ref) async {
     final controller = TextEditingController();
-    final selectedId = await showDialog<int>(
+    final selectedId = await AniDialog.show<int>(
       context: context,
-      builder: (ctx) => AlertDialog(
-        title: const Text('Link Pending Scrobble'),
-        content: TextField(
+      icon: Symbols.link,
+      title: 'Link Pending Scrobble',
+      maxWidth: 400,
+      child: Builder(
+        builder: (dialogCtx) => AniTextField(
           controller: controller,
+          labelText: 'AniTrack Anime ID',
+          hintText: 'e.g. 42',
           keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'AniTrack Anime ID',
-            hintText: 'e.g. 42',
-          ),
+          prefixIcon: Symbols.tag,
+          onSubmitted: (val) {
+            final parsed = int.tryParse(val.trim());
+            if (parsed != null && parsed > 0) {
+              AniDialog.pop<int>(dialogCtx, parsed);
+            }
+          },
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(ctx).pop(),
-            child: const Text('Cancel'),
-          ),
-          FilledButton(
-            onPressed: () {
-              final parsed = int.tryParse(controller.text.trim());
-              if (parsed != null && parsed > 0) {
-                Navigator.of(ctx).pop(parsed);
-              }
-            },
-            child: const Text('Link & Update'),
-          ),
-        ],
       ),
+      actionsBuilder: (ctx) => [
+        AniButton.ghost(
+          label: 'Cancel',
+          onPressed: () => AniDialog.pop<int>(ctx),
+        ),
+        AniButton.primary(
+          icon: Symbols.link,
+          label: 'Link & Update',
+          onPressed: () {
+            final parsed = int.tryParse(controller.text.trim());
+            if (parsed != null && parsed > 0) {
+              AniDialog.pop<int>(ctx, parsed);
+            }
+          },
+        ),
+      ],
     );
     controller.dispose();
     if (selectedId == null || !context.mounted) return;
@@ -284,8 +314,8 @@ class _HistoryEventTile extends ConsumerWidget {
     final colorScheme = theme.colorScheme;
     final isApplied = event.status == 'APPLIED';
     final statusColor = switch (event.status) {
-      'APPLIED' => Colors.green,
-      'REVERTED' => Colors.orange,
+      'APPLIED' => AppColors.adaptAccent(context, const Color(0xFF10B981)),
+      'REVERTED' => AppColors.adaptAccent(context, const Color(0xFFF59E0B)),
       'IGNORED_BELOW_THRESHOLD' => colorScheme.onSurfaceVariant,
       'IGNORED_DUPLICATE' => colorScheme.onSurfaceVariant,
       _ => colorScheme.error,

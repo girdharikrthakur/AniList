@@ -1,5 +1,6 @@
 from app.models.base import Base, TimestampMixin
 from app.models.user import (
+    AuthSecurityEvent,
     User,
     OAuthAccount,
     RefreshToken,
@@ -8,7 +9,18 @@ from app.models.user import (
     UserSMSOTP,
     UserTrustedDevice,
 )
-from app.models.anime import Anime, AnimeGenre, AnimeTag, TagDefinition, Studio, AnimeStudio, AnimeRelation, AnimeImage
+from app.models.anime import (
+    AiringScheduleEntry,
+    Anime,
+    AnimeGenre,
+    AnimeImage,
+    AnimeIntegrityAudit,
+    AnimeRelation,
+    AnimeStudio,
+    AnimeTag,
+    Studio,
+    TagDefinition,
+)
 from app.models.character import Character, VoiceActor
 from app.models.episode import Episode, EpisodeNote
 from app.models.streaming import StreamingLink
@@ -26,12 +38,20 @@ from app.models.admin import (
 )
 from app.models.community import (
     FeedPost,
+    PostHashtag,
     PostInteraction,
     PostComment,
+    PostCommentLike,
     UserFollow,
+    UserBlock,
+    CommunityPoll,
+    CommunityPollOption,
+    CommunityPollVote,
     CommunityTournament,
     CommunityTournamentVote,
     CommunityTierList,
+    CommunityTierListInteraction,
+    CommunityTierListComment,
     WatchPartyRoom,
     WatchPartyMessage,
 )
@@ -55,12 +75,26 @@ from app.models.notifications import (
     AnimeNotificationSubscription,
     UserDeviceToken,
 )
+from app.models.goblin import (
+    GoblinListTab,
+    GoblinListSection,
+    GoblinListEntry,
+    GoblinConspiracyCase,
+    GoblinConspiracyStory,
+    GoblinConspiracyScore,
+    GoblinStoryVote,
+)
+from app.models.security import (
+    SecurityIpQuarantine,
+    SecurityIncidentRecord,
+)
 
 __all__ = [
     "Base",
     "TimestampMixin",
     "User",
     "UserTrustedDevice",
+    "AuthSecurityEvent",
     "OAuthAccount",
     "RefreshToken",
     "EmailOTP",
@@ -73,6 +107,8 @@ __all__ = [
     "AnimeStudio",
     "AnimeRelation",
     "AnimeImage",
+    "AnimeIntegrityAudit",
+    "AiringScheduleEntry",
     "Character",
     "VoiceActor",
     "Episode",
@@ -89,12 +125,20 @@ __all__ = [
     "SystemSetting",
     "SearchTelemetry",
     "FeedPost",
+    "PostHashtag",
     "PostInteraction",
     "PostComment",
+    "PostCommentLike",
     "UserFollow",
+    "UserBlock",
+    "CommunityPoll",
+    "CommunityPollOption",
+    "CommunityPollVote",
     "CommunityTournament",
     "CommunityTournamentVote",
     "CommunityTierList",
+    "CommunityTierListInteraction",
+    "CommunityTierListComment",
     "WatchPartyRoom",
     "WatchPartyMessage",
     "BehaviorEvent",
@@ -112,4 +156,13 @@ __all__ = [
     "UserNotification",
     "AnimeNotificationSubscription",
     "UserDeviceToken",
+    "GoblinListTab",
+    "GoblinListSection",
+    "GoblinListEntry",
+    "GoblinConspiracyCase",
+    "GoblinConspiracyStory",
+    "GoblinConspiracyScore",
+    "GoblinStoryVote",
+    "SecurityIpQuarantine",
+    "SecurityIncidentRecord",
 ]

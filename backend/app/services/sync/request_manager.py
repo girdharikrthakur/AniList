@@ -82,6 +82,24 @@ DEFAULT_PROFILES: Dict[str, SourceProfile] = {
         max_retries=3,
         timeout_s=10.0,
     ),
+    # MangaUpdates v1 API: Conservative 30 RPM (~0.5 req/s) for continuation lookups.
+    "mangaupdates": SourceProfile(
+        name="mangaupdates",
+        target_rpm=30.0,
+        burst_capacity=2.0,
+        max_concurrency=2,
+        max_retries=2,
+        timeout_s=8.0,
+    ),
+    # Media CDNs (AniList/Kitsu/MAL/Amazon image hosts): Bounded rate and concurrency for artwork downloads.
+    "media_cdn": SourceProfile(
+        name="media_cdn",
+        target_rpm=120.0,
+        burst_capacity=6.0,
+        max_concurrency=3,
+        max_retries=2,
+        timeout_s=15.0,
+    ),
 }
 
 
@@ -108,38 +126,40 @@ class AdaptiveTokenBucket:
 
     async def acquire(self) -> float:
         """
-        Acquire 1 token. Suspends execution if rate limit is exhausted or upstream is paused.
-        Returns the duration waited in seconds.
+        Acquire 1 token by reserving the next permissible dispatch timestamp under
+        the lock, then sleeping outside the lock so concurrent tasks never stall
+        each other on header updates or cooldowns.
         """
-        waited = 0.0
         async with self._lock:
-            # 1. Respect any active cooldown or Retry-After pause
             now = time.monotonic()
-            if self.paused_until > now:
-                pause_wait = self.paused_until - now
-                waited += pause_wait
-                await asyncio.sleep(pause_wait)
-                now = time.monotonic()
-
-            # 2. Refill tokens based on elapsed wall-clock time
-            elapsed = now - self.last_refill
-            self.last_refill = now
-            self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
-
-            # 3. Check token availability
-            if self.tokens < 1.0:
-                deficit = 1.0 - self.tokens
-                token_wait = deficit / self.rate
-                waited += token_wait
-                self.throttled_requests += 1
-                await asyncio.sleep(token_wait)
+            base = max(now, self.last_refill)
+            if self.paused_until > base:
+                base = self.paused_until
                 self.tokens = 0.0
-                self.last_refill = time.monotonic()
+                self.last_refill = base
             else:
+                elapsed = base - self.last_refill
+                if elapsed > 0:
+                    self.tokens = min(self.capacity, self.tokens + elapsed * self.rate)
+                    self.last_refill = base
+
+            if self.tokens >= 1.0:
                 self.tokens -= 1.0
+                wait_for = max(0.0, base - now)
+            else:
+                deficit = 1.0 - self.tokens
+                token_wait = deficit / max(self.rate, 0.01)
+                slot_at = base + token_wait
+                wait_for = max(0.0, slot_at - now)
+                self.tokens = 0.0
+                self.last_refill = slot_at
+                self.throttled_requests += 1
 
             self.total_requests += 1
-            return waited
+
+        if wait_for > 0.0:
+            await asyncio.sleep(wait_for)
+        return wait_for
 
     async def update_from_headers(self, headers: Mapping[str, str]) -> None:
         """
@@ -518,15 +538,22 @@ class UpstreamRequestManager:
 
         return await _call_queued()
 
-    def is_source_congested(self, source: str, max_queue_depth: int = 4) -> bool:
+    def is_source_congested(
+        self,
+        source: str,
+        max_queue_depth: int = 8,
+        *,
+        allow_interactive_probe: bool = False,
+    ) -> bool:
         """Return True if the upstream source is circuit-broken, rate-limit paused, or backed up."""
-        if http_pool.breaker(source).is_open:
+        if http_pool.breaker(source).should_block(is_interactive=allow_interactive_probe):
             return True
         limiter = self._limiters.get(source)
         if limiter is not None and limiter.paused_until > time.monotonic():
             return True
         queue = self._queues.get(source)
-        if queue is not None and queue.qsize() >= max_queue_depth:
+        effective_depth = max(max_queue_depth, 10) if allow_interactive_probe else max_queue_depth
+        if queue is not None and queue.qsize() >= effective_depth:
             return True
         return False
 
@@ -539,10 +566,14 @@ class UpstreamRequestManager:
             queue = self._queues[name]
             data[name] = {
                 "target_rpm": profile.target_rpm,
+                "burst_capacity": profile.burst_capacity,
+                "max_concurrency": profile.max_concurrency,
                 "current_tokens": round(limiter.tokens, 2),
                 "queue_depth": queue.qsize(),
                 "is_paused": limiter.paused_until > now,
                 "paused_remaining_s": round(max(0.0, limiter.paused_until - now), 1),
+                "circuit_state": http_pool.breaker(name).state,
+                "is_congested": self.is_source_congested(name),
                 "total_requests": limiter.total_requests,
                 "throttled_requests": limiter.throttled_requests,
                 "retried_429s": limiter.retried_429s,

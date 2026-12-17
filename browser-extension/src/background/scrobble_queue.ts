@@ -21,7 +21,26 @@ export interface RecentScrobbleRecord {
   timestamp: number;
 }
 
-export const DEFAULT_API_BASE_URL = 'http://127.0.0.1:8000/api/v1';
+export const DEFAULT_API_BASE_URL = 'https://api.anitrack.app/api/v1';
+export const DEFAULT_FETCH_TIMEOUT_MS = 10_000;
+
+export async function fetchWithTimeout(
+  fetchImpl: typeof fetch,
+  url: string,
+  init: RequestInit,
+  timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      signal: controller.signal,
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function isAllowedApiOrigin(rawUrl: string): boolean {
   let parsed: URL;
@@ -69,22 +88,28 @@ export async function sendOrEnqueueScrobble(params: {
   payload: ScrobblePayload;
   storageArea: chrome.storage.StorageArea;
   fetchImpl?: typeof fetch;
+  timeoutMs?: number;
 }): Promise<{ delivered: boolean; status: string }> {
-  const { payload, storageArea, fetchImpl = fetch } = params;
+  const { payload, storageArea, fetchImpl = fetch, timeoutMs = DEFAULT_FETCH_TIMEOUT_MS } = params;
   const config = await loadExtensionConfig(storageArea);
   if (!config.scrobbleEnabled || !config.scrobbleToken) {
     return { delivered: false, status: 'SKIPPED_UNCONFIGURED' };
   }
 
   try {
-    const res = await fetchImpl(`${config.apiBaseUrl}/scrobble/events`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Scrobble-Token': config.scrobbleToken,
+    const res = await fetchWithTimeout(
+      fetchImpl,
+      `${config.apiBaseUrl}/scrobble/events`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Scrobble-Token': config.scrobbleToken,
+        },
+        body: JSON.stringify(payload),
       },
-      body: JSON.stringify(payload),
-    });
+      timeoutMs
+    );
 
     if (res.ok) {
       const json = (await res.json()) as { status?: string };
@@ -132,7 +157,8 @@ export async function enqueuePending(
 
 export async function flushPendingQueue(
   storageArea: chrome.storage.StorageArea,
-  fetchImpl: typeof fetch = fetch
+  fetchImpl: typeof fetch = fetch,
+  timeoutMs: number = DEFAULT_FETCH_TIMEOUT_MS
 ): Promise<number> {
   const config = await loadExtensionConfig(storageArea);
   if (!config.scrobbleToken) return 0;
@@ -146,14 +172,19 @@ export async function flushPendingQueue(
 
   for (const item of queue) {
     try {
-      const res = await fetchImpl(`${config.apiBaseUrl}/scrobble/events`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'X-Scrobble-Token': config.scrobbleToken,
+      const res = await fetchWithTimeout(
+        fetchImpl,
+        `${config.apiBaseUrl}/scrobble/events`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Scrobble-Token': config.scrobbleToken,
+          },
+          body: JSON.stringify(item.payload),
         },
-        body: JSON.stringify(item.payload),
-      });
+        timeoutMs
+      );
       if (res.ok) {
         const json = (await res.json()) as { status?: string };
         deliveredCount++;

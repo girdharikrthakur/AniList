@@ -229,8 +229,14 @@ class TitleEngine:
         topic: str,
         context: Optional[str] = None,
         anime_title: Optional[str] = None,
+        platform: Optional[str] = None,
+        audience: Optional[str] = None,
     ) -> TitleGenerationResponse:
         """Generates 9 distinctive title styles for an anime topic and ranks them."""
+        style_canonical = {re.sub(r"[\s_]+", "-", s).lower(): s for s in TITLE_STYLES}
+        platform_hint = f"Target Platform: {platform}\n" if platform else ""
+        audience_hint = f"Target Audience: {audience}\n" if audience else ""
+
         system_instruction = (
             "You are an expert anime content strategist and YouTube CTR optimization director. "
             "Generate exactly 9 distinct high-performing titles for an anime video/post based on the given topic. "
@@ -251,36 +257,39 @@ class TitleEngine:
         prompt = (
             f"Topic: {topic}\n"
             f"Anime Title: {anime_title or 'Relevant Anime'}\n"
+            f"{platform_hint}"
+            f"{audience_hint}"
             f"Additional Context / Facts: {context or 'Focus on canonical revelations and community discussion.'}\n\n"
             "Generate exactly 9 titles, one for each style: Curiosity, Educational, Search-intent, "
             "Comparison, Ranking, Question, Storytelling, News, Emotional."
         )
 
-        generated_items: List[Dict[str, str]] = []
+        by_style: Dict[str, Dict[str, str]] = {}
 
         try:
             res = await self.llm.generate_json(prompt, system_instruction=system_instruction)
             raw_titles = res.get("titles", []) if isinstance(res, dict) else []
             for item in raw_titles:
                 if isinstance(item, dict) and "title" in item and "style" in item:
-                    generated_items.append({
-                        "style": str(item["style"]),
-                        "title": str(item["title"]).strip().strip('"'),
-                    })
+                    norm_key = re.sub(r"[\s_]+", "-", str(item["style"]).strip()).lower()
+                    canonical_style = style_canonical.get(norm_key, str(item["style"]).strip())
+                    if canonical_style not in by_style:
+                        by_style[canonical_style] = {
+                            "style": canonical_style,
+                            "title": str(item["title"]).strip().strip('"'),
+                        }
         except Exception as e:
             logger.warning(f"LLM 9-style title generation failed ({e}), using rule-based generator.")
 
         # Ensure all 9 styles are populated even if LLM returned partial results
-        existing_styles = {item["style"].lower() for item in generated_items}
         fallback_templates = self._get_fallback_titles(topic, anime_title)
-
         for style, title in fallback_templates.items():
-            if style.lower() not in existing_styles:
-                generated_items.append({"style": style, "title": title})
+            if style not in by_style:
+                by_style[style] = {"style": style, "title": title}
 
         # Score and rank all titles
         scored_list: List[ScoredTitle] = []
-        for item in generated_items:
+        for item in by_style.values():
             score = self.score_title(item["title"], topic=anime_title or topic)
             scored_list.append(ScoredTitle(
                 title=item["title"],

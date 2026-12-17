@@ -162,6 +162,8 @@ async def test_anilist_oauth_authorize_url_callback_link_and_unlink(monkeypatch)
                 if u:
                     await db.delete(u)
                     await db.commit()
+            from app.dependencies import invalidate_user_auth_cache
+            await invalidate_user_auth_cache(user_id)
     finally:
         await pool_client.aclose()
 

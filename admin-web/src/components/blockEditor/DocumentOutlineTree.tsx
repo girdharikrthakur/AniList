@@ -1,18 +1,16 @@
 import React from 'react';
 import {
-  ChevronRight,
-  ChevronDown,
-  Trash2,
-  Copy,
-  ArrowUp,
-  ArrowDown,
-  Box,
-  Columns,
-  Type,
-  Image as ImageIcon,
-  Youtube,
-  Heading,
-} from 'lucide-react';
+  IconArrowDown,
+  IconArrowUp,
+  IconBox,
+  IconColumns,
+  IconCopy,
+  IconHeading,
+  IconImage,
+  IconTrash,
+  IconType,
+  IconYoutube,
+} from '../MinimalistIcons';
 import { BlockDocument, BlockNode } from '../../types/blockEditor';
 import { moveBlockSibling, duplicateBlock, deleteBlock } from '../../lib/blockOperations';
 
@@ -63,20 +61,20 @@ export const DocumentOutlineTree: React.FC<DocumentOutlineTreeProps> = ({
   const getBlockIcon = (type: string) => {
     switch (type) {
       case 'section':
-        return <Box className="h-3.5 w-3.5 text-blue-500" />;
+        return <IconBox className="h-3.5 w-3.5 text-blue-500" />;
       case 'columns':
       case 'column':
-        return <Columns className="h-3.5 w-3.5 text-indigo-500" />;
+        return <IconColumns className="h-3.5 w-3.5 text-indigo-500" />;
       case 'heading':
-        return <Heading className="h-3.5 w-3.5 text-amber-500" />;
+        return <IconHeading className="h-3.5 w-3.5 text-amber-500" />;
       case 'image':
       case 'gallery':
-        return <ImageIcon className="h-3.5 w-3.5 text-emerald-500" />;
+        return <IconImage className="h-3.5 w-3.5 text-emerald-500" />;
       case 'youtube':
       case 'video':
-        return <Youtube className="h-3.5 w-3.5 text-rose-500" />;
+        return <IconYoutube className="h-3.5 w-3.5 text-rose-500" />;
       default:
-        return <Type className="h-3.5 w-3.5 text-slate-400" />;
+        return <IconType className="h-3.5 w-3.5 text-slate-400" />;
     }
   };
 
@@ -95,20 +93,25 @@ export const DocumentOutlineTree: React.FC<DocumentOutlineTreeProps> = ({
     return (
       <div key={node.id} className="space-y-0.5">
         <div
-          onClick={() => onSelectBlock(node.id)}
           style={{ paddingLeft: `${Math.max(6, depth * 14)}px` }}
-          className={`group flex items-center justify-between py-1.5 pr-2 rounded-lg cursor-pointer text-xs transition select-none ${
+          className={`group flex items-center justify-between py-1.5 pr-2 rounded-lg text-xs transition select-none ${
             isSelected
               ? 'bg-orange-500/10 border border-orange-500/40 text-orange-600 dark:text-orange-400 font-semibold'
               : 'hover:bg-slate-100 dark:hover:bg-white/5 text-slate-700 dark:text-slate-300'
           }`}
         >
-          <div className="flex items-center gap-1.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => onSelectBlock(node.id)}
+            aria-label={`Select ${node.type} block: ${summary}`}
+            aria-current={isSelected ? 'true' : undefined}
+            className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+          >
             {getBlockIcon(node.type)}
             <span className="truncate max-w-[130px] font-mono text-[11px]">
               {summary}
             </span>
-          </div>
+          </button>
 
           <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition">
             <button
@@ -119,8 +122,9 @@ export const DocumentOutlineTree: React.FC<DocumentOutlineTreeProps> = ({
               }}
               className="p-0.5 rounded text-slate-400 hover:text-orange-500"
               title="Move Up"
+              aria-label={`Move ${node.type} block up`}
             >
-              <ArrowUp className="h-3 w-3" />
+              <IconArrowUp className="h-3 w-3" />
             </button>
             <button
               type="button"
@@ -130,8 +134,9 @@ export const DocumentOutlineTree: React.FC<DocumentOutlineTreeProps> = ({
               }}
               className="p-0.5 rounded text-slate-400 hover:text-orange-500"
               title="Move Down"
+              aria-label={`Move ${node.type} block down`}
             >
-              <ArrowDown className="h-3 w-3" />
+              <IconArrowDown className="h-3 w-3" />
             </button>
             <button
               type="button"
@@ -141,8 +146,9 @@ export const DocumentOutlineTree: React.FC<DocumentOutlineTreeProps> = ({
               }}
               className="p-0.5 rounded text-slate-400 hover:text-orange-500"
               title="Duplicate"
+              aria-label={`Duplicate ${node.type} block`}
             >
-              <Copy className="h-3 w-3" />
+              <IconCopy className="h-3 w-3" />
             </button>
             <button
               type="button"
@@ -152,8 +158,9 @@ export const DocumentOutlineTree: React.FC<DocumentOutlineTreeProps> = ({
               }}
               className="p-0.5 rounded text-slate-400 hover:text-rose-500"
               title="Delete"
+              aria-label={`Delete ${node.type} block`}
             >
-              <Trash2 className="h-3 w-3" />
+              <IconTrash className="h-3 w-3" />
             </button>
           </div>
         </div>

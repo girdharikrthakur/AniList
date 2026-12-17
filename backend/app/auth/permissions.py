@@ -64,6 +64,9 @@ PERMISSION_CATALOG: Tuple[Dict[str, str], ...] = (
 ALL_PERMISSION_KEYS: Tuple[str, ...] = tuple(item["key"] for item in PERMISSION_CATALOG)
 VALID_PERMISSION_SET = frozenset(ALL_PERMISSION_KEYS)
 
+# Privileged staff roles governed by admin_max_concurrent_sessions.
+ADMIN_STAFF_ROLES = frozenset({"super_admin", "admin", "moderator", "catalog_editor", "analyst"})
+
 ROLE_DEFAULT_PERMISSIONS: Dict[str, Tuple[str, ...]] = {
     "user": (),
     "analyst": ("analytics:read",),

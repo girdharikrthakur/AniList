@@ -111,11 +111,11 @@ void main() {
         expect(find.text('Trending Now'), findsOneWidget);
       }
 
-      // Navigation bar should have destination labels
+      // Navigation bar should have primary destination labels (Settings moved to profile/header menu)
       expect(find.text('Discover'), findsWidgets);
+      expect(find.text('Community'), findsWidgets);
       expect(find.text('Search'), findsWidgets);
       expect(find.text('My List'), findsWidgets);
-      expect(find.text('Settings'), findsWidgets);
 
       // Unmount app to cancel background timers cleanly
       await tester.pumpWidget(const SizedBox());

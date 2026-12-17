@@ -1,29 +1,30 @@
 import React, { useState, useMemo } from 'react';
 import {
-  Type,
-  Heading,
-  Quote,
-  AlertCircle,
-  Code,
-  List,
-  EyeOff,
-  Table,
-  Minus,
-  Image as ImageIcon,
-  LayoutGrid,
-  Youtube,
-  Video,
-  Music,
-  Box,
-  Columns,
-  MoveVertical,
-  BarChart2,
-  ChevronDown,
-  GitCommit,
-  MousePointer,
-  Search,
-  Plus,
-} from 'lucide-react';
+  IconAlertCircle,
+  IconBarChart,
+  IconBox,
+  IconChevronDown,
+  IconCode,
+  IconColumns,
+  IconEyeOff,
+  IconGitCommit,
+  IconHeading,
+  IconImage,
+  IconLayoutGrid,
+  IconList,
+  IconMinus,
+  IconMousePointer,
+  IconMoveVertical,
+  IconMusic,
+  IconPlus,
+  IconQuote,
+  IconSearchMinimal,
+  IconTable,
+  IconType,
+  IconVideo,
+  IconYoutube,
+} from '../MinimalistIcons';
+import { interactiveSurfaceProps } from '../../lib/a11y';
 import { BLOCK_DEFINITIONS } from '../../lib/blockRegistry';
 import { BlockCategory, BlockType } from '../../types/blockEditor';
 
@@ -62,49 +63,49 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
     const props = { className: 'h-4 w-4 shrink-0 text-orange-500' };
     switch (iconName) {
       case 'Type':
-        return <Type {...props} />;
+        return <IconType {...props} />;
       case 'Heading':
-        return <Heading {...props} />;
+        return <IconHeading {...props} />;
       case 'Quote':
-        return <Quote {...props} />;
+        return <IconQuote {...props} />;
       case 'AlertCircle':
-        return <AlertCircle {...props} />;
+        return <IconAlertCircle {...props} />;
       case 'Code':
-        return <Code {...props} />;
+        return <IconCode {...props} />;
       case 'List':
-        return <List {...props} />;
+        return <IconList {...props} />;
       case 'EyeOff':
-        return <EyeOff {...props} />;
+        return <IconEyeOff {...props} />;
       case 'Table':
-        return <Table {...props} />;
+        return <IconTable {...props} />;
       case 'Minus':
-        return <Minus {...props} />;
+        return <IconMinus {...props} />;
       case 'Image':
-        return <ImageIcon {...props} />;
+        return <IconImage {...props} />;
       case 'LayoutGrid':
-        return <LayoutGrid {...props} />;
+        return <IconLayoutGrid {...props} />;
       case 'Youtube':
-        return <Youtube {...props} />;
+        return <IconYoutube {...props} />;
       case 'Video':
-        return <Video {...props} />;
+        return <IconVideo {...props} />;
       case 'Music':
-        return <Music {...props} />;
+        return <IconMusic {...props} />;
       case 'Box':
-        return <Box {...props} />;
+        return <IconBox {...props} />;
       case 'Columns':
-        return <Columns {...props} />;
+        return <IconColumns {...props} />;
       case 'MoveVertical':
-        return <MoveVertical {...props} />;
+        return <IconMoveVertical {...props} />;
       case 'BarChart2':
-        return <BarChart2 {...props} />;
+        return <IconBarChart {...props} />;
       case 'ChevronDown':
-        return <ChevronDown {...props} />;
+        return <IconChevronDown {...props} />;
       case 'GitCommit':
-        return <GitCommit {...props} />;
+        return <IconGitCommit {...props} />;
       case 'MousePointer':
-        return <MousePointer {...props} />;
+        return <IconMousePointer {...props} />;
       default:
-        return <Type {...props} />;
+        return <IconType {...props} />;
     }
   };
 
@@ -112,12 +113,13 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
     <div className="flex flex-col h-full space-y-3 text-xs min-h-0">
       {/* Search Input */}
       <div className="relative shrink-0">
-        <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
+        <IconSearchMinimal className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-slate-400" />
         <input
           type="text"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search block types..."
+          aria-label="Search block types"
           className="w-full pl-8 pr-3 py-1.5 rounded-lg border border-slate-200 dark:border-white/10 bg-white dark:bg-white/5 text-xs outline-none focus:border-orange-500"
         />
       </div>
@@ -155,7 +157,7 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
                 className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-orange-500 text-left transition"
               >
                 <div className="font-bold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1">
-                  <Columns className="w-3.5 h-3.5 text-orange-500" />
+                  <IconColumns className="w-3.5 h-3.5 text-orange-500" />
                   <span>2 Columns</span>
                 </div>
                 <div className="text-[10px] text-slate-400 mt-0.5">50% / 50% split</div>
@@ -169,7 +171,7 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
                 className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-orange-500 text-left transition"
               >
                 <div className="font-bold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1">
-                  <Columns className="w-3.5 h-3.5 text-orange-500" />
+                  <IconColumns className="w-3.5 h-3.5 text-orange-500" />
                   <span>3 Columns</span>
                 </div>
                 <div className="text-[10px] text-slate-400 mt-0.5">33% trio</div>
@@ -183,7 +185,7 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
                 className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-orange-500 text-left transition"
               >
                 <div className="font-bold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1">
-                  <Columns className="w-3.5 h-3.5 text-orange-500" />
+                  <IconColumns className="w-3.5 h-3.5 text-orange-500" />
                   <span>4 Columns</span>
                 </div>
                 <div className="text-[10px] text-slate-400 mt-0.5">25% quad</div>
@@ -197,7 +199,7 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
                 className="p-2 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-white/10 hover:border-orange-500 text-left transition"
               >
                 <div className="font-bold text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1">
-                  <Columns className="w-3.5 h-3.5 text-orange-500" />
+                  <IconColumns className="w-3.5 h-3.5 text-orange-500" />
                   <span>60 / 40 Split</span>
                 </div>
                 <div className="text-[10px] text-slate-400 mt-0.5">Text & Media</div>
@@ -214,6 +216,7 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
               e.dataTransfer.setData('application/json', JSON.stringify({ action: 'insert_block', type: def.type }));
             }}
             onClick={() => onInsertBlock(def.type)}
+            {...interactiveSurfaceProps(() => onInsertBlock(def.type), `Insert ${def.label} block`)}
             className="group flex items-start gap-2.5 p-2 rounded-xl border border-slate-200 dark:border-white/10 bg-white dark:bg-[#141b29] hover:border-orange-500/60 hover:bg-orange-500/[0.02] cursor-pointer transition select-none shadow-xs"
           >
             <div className="mt-0.5 p-1.5 rounded-lg bg-orange-500/10 dark:bg-orange-500/15 group-hover:scale-105 transition">
@@ -225,7 +228,7 @@ export const BlockLibraryPanel: React.FC<BlockLibraryPanelProps> = ({
                   {def.label}
                 </span>
                 <span className="text-[10px] text-slate-400 opacity-0 group-hover:opacity-100 transition flex items-center gap-0.5">
-                  <Plus className="h-3 w-3" /> Add
+                  <IconPlus className="h-3 w-3" /> Add
                 </span>
               </div>
               <p className="text-[10px] text-slate-400 line-clamp-1 mt-0.5">

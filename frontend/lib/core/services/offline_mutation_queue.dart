@@ -23,6 +23,7 @@ enum OfflineWatchlistOpType {
 
 class OfflineWatchlistMutation {
   final int animeId;
+  final int? userId;
   final OfflineWatchlistOpType op;
   final Map<String, dynamic> payload;
   final DateTime queuedAt;
@@ -30,6 +31,7 @@ class OfflineWatchlistMutation {
 
   const OfflineWatchlistMutation({
     required this.animeId,
+    this.userId,
     required this.op,
     required this.payload,
     required this.queuedAt,
@@ -38,12 +40,14 @@ class OfflineWatchlistMutation {
 
   OfflineWatchlistMutation copyWith({
     OfflineWatchlistOpType? op,
+    int? userId,
     Map<String, dynamic>? payload,
     DateTime? queuedAt,
     int? retryCount,
   }) {
     return OfflineWatchlistMutation(
       animeId: animeId,
+      userId: userId ?? this.userId,
       op: op ?? this.op,
       payload: payload ?? this.payload,
       queuedAt: queuedAt ?? this.queuedAt,
@@ -53,6 +57,7 @@ class OfflineWatchlistMutation {
 
   Map<String, dynamic> toJson() => {
         'anime_id': animeId,
+        if (userId != null) 'user_id': userId,
         'op': op.wireName,
         'payload': payload,
         'queued_at': queuedAt.toUtc().toIso8601String(),
@@ -62,6 +67,7 @@ class OfflineWatchlistMutation {
   factory OfflineWatchlistMutation.fromJson(Map<String, dynamic> json) {
     return OfflineWatchlistMutation(
       animeId: (json['anime_id'] as num).toInt(),
+      userId: (json['user_id'] as num?)?.toInt(),
       op: OfflineWatchlistOpType.fromWire(json['op'] as String?),
       payload: Map<String, dynamic>.from(
         (json['payload'] as Map?) ?? const {},
@@ -95,8 +101,15 @@ class OfflineQueueReplayResult {
 class OfflineMutationQueue {
   static const _queueKey = 'watchlist_pending_ops_v1';
   final Box? _boxOverride;
+  Future<void> _lockTail = Future<void>.value();
 
   OfflineMutationQueue({Box? queueBox}) : _boxOverride = queueBox;
+
+  Future<T> _synchronized<T>(Future<T> Function() action) {
+    final next = _lockTail.then((_) => action());
+    _lockTail = next.then((_) {}, onError: (_) {});
+    return next;
+  }
 
   Box? _box() {
     if (_boxOverride != null) return _boxOverride;
@@ -145,7 +158,13 @@ class OfflineMutationQueue {
   Set<int> pendingAnimeIds() => loadAll().map((e) => e.animeId).toSet();
   int get pendingCount => loadAll().length;
 
-  Future<void> enqueue(OfflineWatchlistMutation incoming) async {
+  int pendingCountForUser(int? userId) {
+    final ops = loadAll();
+    if (userId == null) return ops.length;
+    return ops.where((e) => e.userId == null || e.userId == userId).length;
+  }
+
+  Future<void> enqueue(OfflineWatchlistMutation incoming) => _synchronized(() async {
     final ops = List<OfflineWatchlistMutation>.from(loadAll());
     final idx = ops.indexWhere((e) => e.animeId == incoming.animeId);
     if (idx == -1) {
@@ -155,10 +174,12 @@ class OfflineMutationQueue {
     }
 
     final existing = ops[idx];
+    final effectiveUserId = incoming.userId ?? existing.userId;
     switch (incoming.op) {
       case OfflineWatchlistOpType.add:
         ops[idx] = existing.copyWith(
           op: OfflineWatchlistOpType.add,
+          userId: effectiveUserId,
           payload: {...existing.payload, ...incoming.payload},
           queuedAt: incoming.queuedAt,
         );
@@ -168,6 +189,7 @@ class OfflineMutationQueue {
           op: existing.op == OfflineWatchlistOpType.add
               ? OfflineWatchlistOpType.add
               : OfflineWatchlistOpType.update,
+          userId: effectiveUserId,
           payload: {...existing.payload, ...incoming.payload},
           queuedAt: incoming.queuedAt,
         );
@@ -176,13 +198,31 @@ class OfflineMutationQueue {
           // Created offline then deleted before ever reaching server: cancel cleanly
           ops.removeAt(idx);
         } else {
-          ops[idx] = incoming;
+          ops[idx] = incoming.copyWith(userId: effectiveUserId);
         }
     }
     await _saveAll(ops);
-  }
+  });
 
-  Future<void> clearAll() => _saveAll(const []);
+  Future<void> clearAll() => _synchronized(() => _saveAll(const []));
+
+  /// Remove pending mutations belonging to [userId] (e.g. explicit logout/delete)
+  /// while leaving any other user's scoped entries intact.
+  Future<void> clearForUser(int userId) => _synchronized(() async {
+    final retained = loadAll()
+        .where((op) => op.userId != null && op.userId != userId)
+        .toList();
+    await _saveAll(retained);
+  });
+
+  /// Remove pending mutations belonging to accounts other than [activeUserId]
+  /// so a new login on a shared device never inherits or replays prior user ops.
+  Future<void> clearForOtherUsers(int activeUserId) => _synchronized(() async {
+    final retained = loadAll()
+        .where((op) => op.userId == null || op.userId == activeUserId)
+        .toList();
+    await _saveAll(retained);
+  });
 
   static bool _isRetryableDioError(DioException e) {
     final code = e.response?.statusCode;
@@ -191,7 +231,8 @@ class OfflineMutationQueue {
     return false;
   }
 
-  Future<OfflineQueueReplayResult> replay(Dio dio) async {
+  Future<OfflineQueueReplayResult> replay(Dio dio, {int? currentUserId}) =>
+      _synchronized(() async {
     final ops = List<OfflineWatchlistMutation>.from(loadAll());
     if (ops.isEmpty) {
       return const OfflineQueueReplayResult();
@@ -206,6 +247,13 @@ class OfflineMutationQueue {
 
     for (var i = 0; i < ops.length; i++) {
       final item = ops[i];
+      // Prevent cross-account leakage if an orphaned entry from another user persisted
+      if (currentUserId != null &&
+          item.userId != null &&
+          item.userId != currentUserId) {
+        dropped++;
+        continue;
+      }
       if (stopForConnectivity) {
         remaining.add(item);
         continue;
@@ -288,7 +336,7 @@ class OfflineMutationQueue {
       serverUpdatedEntries: updatedEntries,
       deletedAnimeIds: deletedIds,
     );
-  }
+  });
 }
 
 final offlineMutationQueueProvider = Provider<OfflineMutationQueue>((ref) {

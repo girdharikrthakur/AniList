@@ -4,7 +4,7 @@ import uuid
 import pytest
 from httpx import ASGITransport, AsyncClient
 from app.auth.jwt import create_access_token
-from app.db.database import async_session_factory, ensure_schema_columns
+from app.db.database import async_session_factory, ensure_sqlite_fts5
 from app.main import app
 from app.models.anime import Anime, AnimeGenre
 from app.models.user import User
@@ -14,7 +14,7 @@ from app.services.notification_service import NotificationService
 
 @pytest.mark.asyncio
 async def test_notifications_lifecycle_watchlist_interest_post_and_flags():
-    await ensure_schema_columns()
+    await ensure_sqlite_fts5()
     uid = uuid.uuid4().hex[:8]
     now_ts = int(datetime.now(timezone.utc).timestamp())
 
@@ -153,7 +153,7 @@ async def test_notifications_lifecycle_watchlist_interest_post_and_flags():
 
 @pytest.mark.asyncio
 async def test_notifications_hydrate_missing_cover_and_route_from_anime():
-    await ensure_schema_columns()
+    await ensure_sqlite_fts5()
     uid = uuid.uuid4().hex[:8]
 
     async with async_session_factory() as db:
@@ -204,7 +204,7 @@ async def test_notifications_hydrate_missing_cover_and_route_from_anime():
 
 @pytest.mark.asyncio
 async def test_notifications_dispatch_emits_episode_drop_for_released_episodes():
-    await ensure_schema_columns()
+    await ensure_sqlite_fts5()
     uid = uuid.uuid4().hex[:8]
     now_ts = int(datetime.now(timezone.utc).timestamp())
 
@@ -247,3 +247,153 @@ async def test_notifications_dispatch_emits_episode_drop_for_released_episodes()
             item["anime_id"] == target_anime_id and item["category"] == "episode_drop"
             for item in drops
         )
+
+
+@pytest.mark.asyncio
+async def test_notifications_promote_rolled_over_episodes_and_prior_wl_reminders():
+    await ensure_sqlite_fts5()
+    uid = uuid.uuid4().hex[:8]
+    now_ts = int(datetime.now(timezone.utc).timestamp())
+
+    async with async_session_factory() as db:
+        viewer = User(
+            email=f"notif_roll_{uid}@anitrack.com",
+            username=f"notif_roll_{uid}",
+            role="user",
+            is_active=True,
+            preferences_json='{"notify_watchlist_episodes": true}',
+        )
+        rolled_anime = Anime(
+            title_romaji=f"Rolled Weekly {uid}",
+            format="TV",
+            status="RELEASING",
+            # Next episode is already Ep 11 (+6.5 days away) -> Ep 10 dropped ~12h ago
+            next_airing_episode_json=json.dumps({"episode": 11, "airingAt": now_ts + (6 * 86400 + 43200)}),
+        )
+        prior_reminder_anime = Anime(
+            title_romaji=f"Prior Reminder Show {uid}",
+            format="TV",
+            status="RELEASING",
+            next_airing_episode_json=json.dumps({"episode": 10, "airingAt": now_ts + (4 * 86400)}),
+        )
+        db.add_all([viewer, rolled_anime, prior_reminder_anime])
+        await db.commit()
+        await db.refresh(viewer)
+        await db.refresh(rolled_anime)
+        await db.refresh(prior_reminder_anime)
+
+        # Watchlist added 2 days ago before Ep 10 dropped
+        wl = Watchlist(user_id=viewer.id, anime_id=rolled_anime.id, status="WATCHING", progress=9)
+        db.add(wl)
+        await db.flush()
+        wl.created_at = datetime.utcfromtimestamp(now_ts - 2 * 86400)
+
+        # Prior watchlist_airing reminder for Ep 9 (now rolled to Ep 10)
+        await NotificationService._create_notification_if_new(
+            db,
+            user_id=viewer.id,
+            category="watchlist_airing",
+            title=f"Prior Reminder Show {uid} • Ep 9",
+            body="Watchlist update: Episode 9 airs in 30m.",
+            dedupe_key=f"wl_ep:{prior_reminder_anime.id}:9:{viewer.id}",
+            anime_id=prior_reminder_anime.id,
+        )
+        await db.commit()
+
+        created = await NotificationService.dispatch_watchlist_and_schedule_reminders(db)
+        assert created >= 2
+        token = create_access_token({"sub": str(viewer.id), "role": "user"})
+        rolled_id = rolled_anime.id
+        prior_id = prior_reminder_anime.id
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        res = await client.get(
+            "/api/v1/notifications",
+            params={"category": "episode_drop"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+        assert res.status_code == 200
+        drops = res.json()["items"]
+        keys = {d["dedupe_key"] for d in drops}
+        assert f"ep_drop:{rolled_id}:10:{viewer.id}" in keys
+        assert f"ep_drop:{prior_id}:9:{viewer.id}" in keys
+
+
+@pytest.mark.asyncio
+async def test_admin_broadcast_resolves_anilist_id_validates_target_and_serializes_utc():
+    await ensure_sqlite_fts5()
+    uid = uuid.uuid4().hex[:8]
+    fake_anilist_id = 900000000 + int(uid[:6], 16) % 90000000
+
+    async with async_session_factory() as db:
+        admin = User(
+            email=f"notif_bcast_adm_{uid}@anitrack.com",
+            username=f"notif_bcast_adm_{uid}",
+            role="super_admin",
+            is_active=True,
+        )
+        target = User(
+            email=f"notif_bcast_usr_{uid}@anitrack.com",
+            username=f"notif_bcast_usr_{uid}",
+            role="user",
+            is_active=True,
+        )
+        anime = Anime(
+            anilist_id=fake_anilist_id,
+            title_romaji=f"Broadcast Target {uid}",
+            format="TV",
+            status="RELEASING",
+        )
+        db.add_all([admin, target, anime])
+        await db.commit()
+        await db.refresh(admin)
+        await db.refresh(target)
+        await db.refresh(anime)
+
+        admin_token = create_access_token({"sub": str(admin.id), "role": "super_admin"})
+        target_token = create_access_token({"sub": str(target.id), "role": "user"})
+        target_id = target.id
+        anime_db_id = anime.id
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        # 1. Invalid target_user_id -> 404 instead of FK 500
+        bad_user = await client.post(
+            "/api/v1/admin/notifications/broadcast",
+            json={"category": "system", "title": "Bad Target", "body": "Testing missing user", "target_user_id": 999999991},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert bad_user.status_code == 404
+
+        # 2. Invalid anime_id -> 404 instead of FK 500
+        bad_anime = await client.post(
+            "/api/v1/admin/notifications/broadcast",
+            json={"category": "episode_drop", "title": "Bad Anime", "body": "Testing missing anime", "anime_id": 999999991, "target_user_id": target_id},
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert bad_anime.status_code == 404
+
+        # 3. AniList ID resolves cleanly to internal anime.id and sets explicit UTC 'Z'
+        ok_res = await client.post(
+            "/api/v1/admin/notifications/broadcast",
+            json={
+                "category": "episode_drop",
+                "title": f"Ep Dropped {uid}",
+                "body": "Fresh episode is available now.",
+                "anime_id": fake_anilist_id,
+                "target_user_id": target_id,
+            },
+            headers={"Authorization": f"Bearer {admin_token}"},
+        )
+        assert ok_res.status_code == 200
+        assert ok_res.json()["sent_count"] == 1
+
+        inbox = await client.get(
+            "/api/v1/notifications",
+            headers={"Authorization": f"Bearer {target_token}"},
+        )
+        assert inbox.status_code == 200
+        items = inbox.json()["items"]
+        assert len(items) == 1
+        assert items[0]["anime_id"] == anime_db_id
+        assert items[0]["category"] == "episode_drop"
+        assert items[0]["created_at"].endswith("Z")

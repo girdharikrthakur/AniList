@@ -1,6 +1,8 @@
 from datetime import datetime
 from typing import List, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import Field, field_validator
+
+from app.schemas.base import UtcBaseModel as BaseModel
 from app.schemas.user import (
     AppEmailStr,
     UserResponse,
@@ -33,7 +35,7 @@ class UserLogin(BaseModel):
 
 
 class TokenResponse(BaseModel):
-    access_token: str
+    access_token: Optional[str] = None
     token_type: str = "bearer"
     refresh_token: Optional[str] = None
     user: UserResponse
@@ -116,7 +118,50 @@ class RegenerateRecoveryCodesResponse(BaseModel):
 
 
 class RefreshTokenRequest(BaseModel):
-    refresh_token: str
+    refresh_token: Optional[str] = None
+
+
+class ActiveSessionItem(BaseModel):
+    id: int
+    family_id: Optional[str] = None
+    device_name: str
+    device_type: str
+    ip_address: Optional[str] = None
+    last_ip_address: Optional[str] = None
+    created_at: datetime
+    last_used_at: Optional[datetime] = None
+    expires_at: datetime
+    is_current: bool = False
+
+
+class ActiveSessionListResponse(BaseModel):
+    sessions: List[ActiveSessionItem]
+    total: int
+    is_staff_capped: bool = False
+    max_concurrent_sessions: Optional[int] = None
+
+
+class AuthSecurityEventItem(BaseModel):
+    id: int
+    session_id: Optional[int] = None
+    family_id: Optional[str] = None
+    event_type: str
+    severity: str
+    ip_address: Optional[str] = None
+    device_name: Optional[str] = None
+    user_agent: Optional[str] = None
+    metadata: Optional[dict] = None
+    created_at: datetime
+
+
+class AuthSecurityEventListResponse(BaseModel):
+    events: List[AuthSecurityEventItem]
+    total: int
+
+
+class RevokeSessionsResponse(BaseModel):
+    revoked_count: int
+    message: str
 
 
 class OAuthLoginRequest(BaseModel):
@@ -193,6 +238,17 @@ class PhoneVerifyOTPRequest(BaseModel):
     code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
 
 
+class PhoneLoginSendOTPRequest(BaseModel):
+    phone_number: str = Field(..., min_length=7, max_length=32)
+
+
+class PhoneLoginVerifyOTPRequest(BaseModel):
+    phone_number: str = Field(..., min_length=7, max_length=32)
+    code: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    trusted_device_token: Optional[str] = None
+    device_fingerprint: Optional[str] = None
+
+
 class AuthProviderCapabilityItem(BaseModel):
     enabled: bool = False
     configured: bool = False
@@ -250,5 +306,10 @@ class TrustedDeviceItem(BaseModel):
 
 class TrustedDeviceListResponse(BaseModel):
     devices: List[TrustedDeviceItem]
+
+
+class DeleteAccountRequest(BaseModel):
+    password: Optional[str] = Field(default=None, max_length=128)
+    confirmation: Optional[str] = Field(default=None, max_length=32)
 
 

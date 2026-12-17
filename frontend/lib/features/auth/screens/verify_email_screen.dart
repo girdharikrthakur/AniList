@@ -101,7 +101,10 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
 
     if (result.ok) {
       InAppNotification.success(context, context.l10n.authEmailVerifiedSuccess);
-      if (context.canPop()) {
+      final user = ref.read(currentUserProvider);
+      if (user != null && !user.profileCompleted) {
+        context.go(AppRoutes.onboarding);
+      } else if (context.canPop()) {
         context.pop(true);
       } else {
         context.go(AppRoutes.discover);
@@ -183,7 +186,6 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
             constraints: const BoxConstraints(maxWidth: AppDimensions.authCardMaxWidth),
             child: GlassContainer(
               padding: const EdgeInsets.all(AppSpacing.xl),
-              borderRadius: AppRadius.cardRadius,
               child: Form(
                 key: _formKey,
                 child: Column(
@@ -248,7 +250,7 @@ class _VerifyEmailScreenState extends ConsumerState<VerifyEmailScreen> {
                         padding: const EdgeInsets.all(10),
                         decoration: BoxDecoration(
                           color: colorScheme.errorContainer.withValues(alpha: 0.3),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                           border: Border.all(
                             color: colorScheme.error.withValues(alpha: 0.4),
                           ),

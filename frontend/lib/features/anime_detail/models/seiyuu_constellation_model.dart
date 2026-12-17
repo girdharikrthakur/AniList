@@ -1,3 +1,5 @@
+import 'package:anitrack/shared/models/anime_model.dart';
+
 class SeiyuuCharacterRoleModel {
   final String characterName;
   final String? characterImage;
@@ -18,10 +20,10 @@ class SeiyuuCharacterRoleModel {
   factory SeiyuuCharacterRoleModel.fromJson(Map<String, dynamic> json) {
     return SeiyuuCharacterRoleModel(
       characterName: json['character_name'] as String? ?? 'Character',
-      characterImage: json['character_image'] as String?,
+      characterImage: resolveMediaUrl(json['character_image']),
       animeId: json['anime_id'] as int? ?? 0,
       animeTitle: json['anime_title'] as String? ?? 'Anime',
-      animeCover: json['anime_cover'] as String?,
+      animeCover: resolveMediaUrl(json['anime_cover']),
       roleType: json['role_type'] as String? ?? 'MAIN',
     );
   }
@@ -49,7 +51,7 @@ class SeiyuuConstellationNodeModel {
     return SeiyuuConstellationNodeModel(
       voiceActorName: json['voice_actor_name'] as String? ?? 'Voice Actor',
       voiceActorNative: json['voice_actor_native'] as String?,
-      voiceActorImage: json['voice_actor_image'] as String?,
+      voiceActorImage: resolveMediaUrl(json['voice_actor_image']),
       language: json['language'] as String? ?? 'Japanese',
       currentCharacterName: json['current_character_name'] as String? ?? 'Lead',
       iconicRoles: rawRoles.map((e) => SeiyuuCharacterRoleModel.fromJson(e as Map<String, dynamic>)).toList(),

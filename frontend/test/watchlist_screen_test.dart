@@ -297,4 +297,60 @@ void main() {
     final container = ProviderScope.containerOf(tester.element(sliderFinder));
     expect(container.read(fontScaleProvider), greaterThan(1.0));
   });
+
+  testWidgets('WatchlistScreen uses ~40% smaller compact cards on desktop Grid View',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(1280, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    final summary = WatchlistSummaryModel(
+      total: 3,
+      byStatus: const {'WATCHING': 3},
+      meanScore: 8.5,
+      episodesWatched: 9,
+      items: [
+        for (int i = 1; i <= 3; i++)
+          WatchlistEntryModel(
+            id: i,
+            userId: 1,
+            animeId: 400 + i,
+            status: 'WATCHING',
+            progress: i,
+            score: 8.5,
+            anime: AnimeModel(
+              id: 400 + i,
+              titleRomaji: 'Desktop Grid $i',
+              titleEnglish: 'Desktop Grid $i',
+              episodes: 12,
+              avgScore: 8.5,
+              format: 'TV',
+              seasonYear: 2024,
+              genres: const ['Action'],
+            ),
+          ),
+      ],
+    );
+
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          isAuthenticatedProvider.overrideWithValue(true),
+          watchlistProvider.overrideWith((ref) => _TestWatchlistNotifier(summary, ref)),
+        ],
+        child: const MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: WatchlistScreen(),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('watchlist_view_grid')));
+    await tester.pumpAndSettle();
+
+    final grid = tester.widget<GridView>(find.byType(GridView));
+    final delegate = grid.gridDelegate as SliverGridDelegateWithFixedCrossAxisCount;
+    expect(delegate.crossAxisCount, greaterThanOrEqualTo(8));
+  });
 }

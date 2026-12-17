@@ -1,11 +1,10 @@
-import 'package:cached_network_image/cached_network_image.dart';
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:webview_windows/webview_windows.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
+import 'package:anitrack/features/community/widgets/youtube_embed_surface.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 
 class YouTubeEmbedPlayer extends StatefulWidget {
   final String videoId;
@@ -13,6 +12,7 @@ class YouTubeEmbedPlayer extends StatefulWidget {
   final String? caption;
   final int startSeconds;
   final bool compactCardPreview;
+  final bool autoPlay;
 
   const YouTubeEmbedPlayer({
     super.key,
@@ -21,6 +21,7 @@ class YouTubeEmbedPlayer extends StatefulWidget {
     this.caption,
     this.startSeconds = 0,
     this.compactCardPreview = false,
+    this.autoPlay = false,
   });
 
   @override
@@ -28,9 +29,9 @@ class YouTubeEmbedPlayer extends StatefulWidget {
 }
 
 class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
-  bool _playingInline = false;
-  bool _loadingPlayer = false;
-  WebviewController? _controller;
+  late bool _playingInline;
+  String? _errorMessage;
+  int _attempt = 0;
 
   static const Set<String> _allowedYouTubeHosts = {
     'youtube.com',
@@ -39,10 +40,14 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
     'youtu.be',
   };
 
-  String get _safeVideoId => extractYouTubeId(widget.videoId) ?? '';
+  @override
+  void initState() {
+    super.initState();
+    _playingInline =
+        widget.autoPlay && !widget.compactCardPreview && _safeVideoId.isNotEmpty;
+  }
 
-  String get _embedUrl =>
-      'https://www.youtube-nocookie.com/embed/$_safeVideoId?autoplay=1&rel=0${widget.startSeconds > 0 ? '&start=${widget.startSeconds}' : ''}';
+  String get _safeVideoId => extractYouTubeId(widget.videoId) ?? '';
 
   String get _watchUrl {
     final candidate = widget.url?.trim();
@@ -58,53 +63,21 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
     return 'https://www.youtube.com/watch?v=$_safeVideoId';
   }
 
-  @override
-  void dispose() {
-    _controller?.dispose();
-    super.dispose();
+  void _activatePlayer() {
+    if (widget.compactCardPreview || _safeVideoId.isEmpty) return;
+    setState(() {
+      _errorMessage = null;
+      _attempt++;
+      _playingInline = true;
+    });
   }
 
-  Future<void> _activatePlayer() async {
-    if (_loadingPlayer || _playingInline) return;
-    if (_safeVideoId.isEmpty) return;
-    if (widget.compactCardPreview ||
-        kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.windows) {
-      await _openExternal();
-      return;
-    }
-
+  void _handleEmbedError(String message) {
+    if (!mounted) return;
     setState(() {
-      _loadingPlayer = true;
+      _playingInline = false;
+      _errorMessage = message;
     });
-
-    WebviewController? ctrl;
-    try {
-      ctrl = WebviewController();
-      await ctrl.initialize();
-      await ctrl.setBackgroundColor(Colors.black);
-      await ctrl.loadUrl(_embedUrl);
-      if (!mounted) {
-        await ctrl.dispose();
-        return;
-      }
-      setState(() {
-        _controller = ctrl;
-        _playingInline = true;
-        _loadingPlayer = false;
-      });
-    } catch (_) {
-      try {
-        await ctrl?.dispose();
-      } catch (_) {}
-      if (mounted) {
-        setState(() {
-          _loadingPlayer = false;
-          _playingInline = false;
-        });
-      }
-      await _openExternal();
-    }
   }
 
   Future<void> _openExternal() async {
@@ -125,36 +98,59 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
       children: [
         ClipRRect(
-          borderRadius: BorderRadius.circular(14),
+          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
           child: AspectRatio(
             aspectRatio: 16 / 9,
             child: Container(
               color: Colors.black,
-              child: _playingInline && _controller != null
+              child: _playingInline && _safeVideoId.isNotEmpty
                   ? Stack(
+                      fit: StackFit.expand,
                       children: [
-                        Webview(_controller!),
+                        buildPlatformYouTubeEmbedSurface(
+                          key: ValueKey('yt_surface_${_safeVideoId}_$_attempt'),
+                          videoId: _safeVideoId,
+                          startSeconds: widget.startSeconds,
+                          onError: _handleEmbedError,
+                        ),
                         Positioned(
                           top: 8,
                           right: 8,
                           child: Material(
                             color: Colors.black.withValues(alpha: 0.65),
-                            borderRadius: BorderRadius.circular(8),
+                            borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(
+                              context,
+                              compact: true,
+                            ),
                             child: InkWell(
-                              borderRadius: BorderRadius.circular(8),
+                              borderRadius: AniSurfaceStyle.buttonBorderRadiusOf(
+                                context,
+                                compact: true,
+                              ),
                               onTap: _openExternal,
                               child: const Padding(
-                                padding: EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                                padding: EdgeInsets.symmetric(
+                                  horizontal: 8,
+                                  vertical: 4,
+                                ),
                                 child: Row(
                                   mainAxisSize: MainAxisSize.min,
                                   children: [
-                                    Icon(Symbols.open_in_new, size: 14, color: Colors.white),
+                                    Icon(
+                                      Symbols.open_in_new,
+                                      size: 14,
+                                      color: Colors.white,
+                                    ),
                                     SizedBox(width: 4),
                                     Text(
                                       'YouTube',
-                                      style: TextStyle(color: Colors.white, fontSize: 11),
+                                      style: TextStyle(
+                                        color: Colors.white,
+                                        fontSize: 11,
+                                      ),
                                     ),
                                   ],
                                 ),
@@ -164,99 +160,9 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
                         ),
                       ],
                     )
-                  : InkWell(
-                      onTap: widget.compactCardPreview ? null : _activatePlayer,
-                      child: Stack(
-                        fit: StackFit.expand,
-                        children: [
-                          CachedNetworkImage(
-                            imageUrl: 'https://img.youtube.com/vi/$cleanId/hqdefault.jpg',
-                            fit: BoxFit.cover,
-                            errorWidget: (_, _, _) => Container(
-                              color: cs.surfaceContainerHighest,
-                              child: const Icon(Symbols.smart_display, size: 42),
-                            ),
-                          ),
-                          Container(
-                            decoration: BoxDecoration(
-                              gradient: LinearGradient(
-                                begin: Alignment.topCenter,
-                                end: Alignment.bottomCenter,
-                                colors: [
-                                  Colors.black.withValues(alpha: 0.15),
-                                  Colors.black.withValues(alpha: 0.65),
-                                ],
-                              ),
-                            ),
-                          ),
-                          Center(
-                            child: _loadingPlayer
-                                ? const CircularProgressIndicator(color: Colors.white)
-                                : Container(
-                                    width: 60,
-                                    height: 42,
-                                    decoration: BoxDecoration(
-                                      color: const Color(0xFFFF0000),
-                                      borderRadius: BorderRadius.circular(12),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(alpha: 0.45),
-                                          blurRadius: 14,
-                                        ),
-                                      ],
-                                    ),
-                                    child: const Icon(
-                                      Symbols.play_arrow,
-                                      color: Colors.white,
-                                      size: 28,
-                                      fill: 1,
-                                    ),
-                                  ),
-                          ),
-                          Positioned(
-                            left: 12,
-                            bottom: 10,
-                            right: 12,
-                            child: Row(
-                              children: [
-                                Flexible(
-                                  child: Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                                    decoration: BoxDecoration(
-                                      color: Colors.black.withValues(alpha: 0.7),
-                                      borderRadius: BorderRadius.circular(6),
-                                    ),
-                                    child: Text(
-                                      widget.compactCardPreview
-                                          ? 'YouTube Video Attached'
-                                          : 'Tap to Play Embedded Video',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                        color: Colors.white,
-                                        fontSize: 11,
-                                        fontWeight: FontWeight.w600,
-                                      ),
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                if (!widget.compactCardPreview)
-                                  IconButton(
-                                    tooltip: 'Open in YouTube',
-                                    onPressed: _openExternal,
-                                    icon: const Icon(
-                                      Symbols.open_in_new,
-                                      color: Colors.white,
-                                      size: 18,
-                                    ),
-                                  ),
-                              ],
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
+                  : _errorMessage != null
+                      ? _buildInlineError(context, cs)
+                      : _buildThumbnailPreview(context, cs, cleanId),
             ),
           ),
         ),
@@ -272,6 +178,153 @@ class _YouTubeEmbedPlayerState extends State<YouTubeEmbedPlayer> {
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildInlineError(BuildContext context, ColorScheme cs) {
+    return Container(
+      color: const Color(0xFF0E121B),
+      padding: const EdgeInsets.all(16),
+      alignment: Alignment.center,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          const Icon(Symbols.smart_display, size: 34, color: Colors.white70),
+          const SizedBox(height: 8),
+          Text(
+            _errorMessage ?? 'Unable to play video inline.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white, fontSize: 12.5),
+          ),
+          const SizedBox(height: 12),
+          Wrap(
+            spacing: 8,
+            runSpacing: 8,
+            alignment: WrapAlignment.center,
+            children: [
+              OutlinedButton.icon(
+                style: OutlinedButton.styleFrom(
+                  foregroundColor: Colors.white,
+                  side: const BorderSide(color: Colors.white38),
+                ),
+                onPressed: _activatePlayer,
+                icon: const Icon(Symbols.refresh, size: 16),
+                label: const Text('Retry'),
+              ),
+              FilledButton.icon(
+                onPressed: _openExternal,
+                icon: const Icon(Symbols.open_in_new, size: 16),
+                label: const Text('Open in YouTube'),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildThumbnailPreview(
+    BuildContext context,
+    ColorScheme cs,
+    String cleanId,
+  ) {
+    return InkWell(
+      key: const Key('youtube_embed_play_btn'),
+      onTap: widget.compactCardPreview ? null : _activatePlayer,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          AniNetworkImage(
+            imageUrl: 'https://img.youtube.com/vi/$cleanId/hqdefault.jpg',
+            memCacheWidth: 640,
+            fit: BoxFit.cover,
+            showRetryOnError: false,
+            errorWidget: Container(
+              color: cs.surfaceContainerHighest,
+              child: const Icon(Symbols.smart_display, size: 42),
+            ),
+          ),
+          Container(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.topCenter,
+                end: Alignment.bottomCenter,
+                colors: [
+                  Colors.black.withValues(alpha: 0.15),
+                  Colors.black.withValues(alpha: 0.65),
+                ],
+              ),
+            ),
+          ),
+          Center(
+            child: Container(
+              width: 60,
+              height: 42,
+              decoration: BoxDecoration(
+                color: const Color(0xFFFF0000),
+                borderRadius: BorderRadius.circular(12),
+                boxShadow: [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: 0.45),
+                    blurRadius: 14,
+                  ),
+                ],
+              ),
+              child: const Icon(
+                Symbols.play_arrow,
+                color: Colors.white,
+                size: 28,
+                fill: 1,
+              ),
+            ),
+          ),
+          Positioned(
+            left: 12,
+            bottom: 10,
+            right: 12,
+            child: Row(
+              children: [
+                Flexible(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.7),
+                      borderRadius:
+                          AniSurfaceStyle.badgeBorderRadiusOf(context),
+                    ),
+                    child: Text(
+                      widget.compactCardPreview
+                          ? 'YouTube Video Attached'
+                          : 'Tap to Play In App',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (!widget.compactCardPreview)
+                  IconButton(
+                    tooltip: 'Open in YouTube',
+                    onPressed: _openExternal,
+                    icon: const Icon(
+                      Symbols.open_in_new,
+                      color: Colors.white,
+                      size: 18,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

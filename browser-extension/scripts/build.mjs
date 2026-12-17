@@ -35,7 +35,21 @@ await esbuild.build({
   minify: false,
 });
 
-fs.copyFileSync('src/manifest.json', path.join(distDir, 'manifest.json'));
+const isDevBuild = process.argv.includes('--dev') || process.env.ANITRACK_EXT_DEV === '1';
+const rawManifest = JSON.parse(fs.readFileSync('src/manifest.json', 'utf-8'));
+if (!isDevBuild && Array.isArray(rawManifest.host_permissions)) {
+  rawManifest.host_permissions = rawManifest.host_permissions.filter(
+    (origin) =>
+      typeof origin === 'string' &&
+      !origin.includes('://localhost/') &&
+      !origin.includes('://127.0.0.1/')
+  );
+}
+fs.writeFileSync(
+  path.join(distDir, 'manifest.json'),
+  JSON.stringify(rawManifest, null, 2) + '\n',
+  'utf-8'
+);
 fs.copyFileSync('src/popup/popup.html', path.join(distDir, 'popup', 'popup.html'));
 fs.copyFileSync('src/popup/popup.css', path.join(distDir, 'popup', 'popup.css'));
 

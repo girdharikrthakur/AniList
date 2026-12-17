@@ -1,10 +1,10 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/models/anime_model.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 
 /// Shared catalog search dialog returning an [AnimeModel] selected by the user.
 class AnimeCatalogPickerDialog {
@@ -119,28 +119,30 @@ class AnimeCatalogPickerDialog {
                                   ? '${anime.avgScore!.round()}%'
                                   : 'NR';
                               return InkWell(
-                                borderRadius: BorderRadius.circular(12),
+                                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(ctx),
                                 onTap: () => Navigator.of(ctx, rootNavigator: true).pop(anime),
                                 child: Container(
                                   padding: const EdgeInsets.all(8),
                                   decoration: AppSurfaces.panelDecoration(
                                     ctx,
-                                    radius: 12,
                                   ),
                                   child: Row(
                                     children: [
                                       ClipRRect(
-                                        borderRadius: BorderRadius.circular(8),
+                                        borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                                          ctx,
+                                          compact: true,
+                                        ),
                                         child: SizedBox(
                                           width: 38,
                                           height: 52,
                                           child: thumbUrl != null && thumbUrl.isNotEmpty
-                                              ? CachedNetworkImage(
+                                              ? AniNetworkImage(
                                                   imageUrl: thumbUrl,
                                                   memCacheWidth: 120,
-                                                  memCacheHeight: 160,
                                                   fit: BoxFit.cover,
-                                                  errorWidget: (_, _, _) => Container(
+                                                  showRetryOnError: false,
+                                                  errorWidget: Container(
                                                     color: cs.surfaceContainerHigh,
                                                     child: const Icon(Symbols.movie, size: 18),
                                                   ),

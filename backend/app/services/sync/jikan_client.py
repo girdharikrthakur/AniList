@@ -157,7 +157,12 @@ class JikanClient:
             action_name=action,
         )
 
-    async def get_episodes(self, mal_id: int, page: int = 1) -> List[Dict[str, Any]]:
+    async def get_episodes(
+        self,
+        mal_id: int,
+        page: int = 1,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> List[Dict[str, Any]]:
         """Fetch episode list for an anime by its MyAnimeList ID."""
         if not self.is_enabled:
             return []
@@ -197,7 +202,13 @@ class JikanClient:
         async def _compute_jikan_eps() -> Optional[List[Dict[str, Any]]]:
             t0 = time.monotonic()
             try:
-                res = await self._get(url, params={"page": page}, action="get_episodes", item_identifier=item_id)
+                res = await self._get(
+                    url,
+                    params={"page": page},
+                    action="get_episodes",
+                    item_identifier=item_id,
+                    priority=priority,
+                )
                 latency_ms = (time.monotonic() - t0) * 1000
                 if res.status_code == 200:
                     breaker.record_success()
@@ -282,7 +293,11 @@ class JikanClient:
                 pass
         return result
 
-    async def get_pictures(self, mal_id: int) -> List[str]:
+    async def get_pictures(
+        self,
+        mal_id: int,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> List[str]:
         """Fetch gallery pictures and screenshots for an anime by MyAnimeList ID."""
         if not self.is_enabled:
             return []
@@ -300,7 +315,12 @@ class JikanClient:
         url = f"{self.base_url}/anime/{mal_id}/pictures"
         t0 = time.monotonic()
         try:
-            res = await self._get(url, action="get_pictures", item_identifier=item_id)
+            res = await self._get(
+                url,
+                action="get_pictures",
+                item_identifier=item_id,
+                priority=priority,
+            )
             latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
@@ -359,7 +379,11 @@ class JikanClient:
             logger.warning(f"Failed to fetch pictures from Jikan for {mal_id}: {e}")
             return []
 
-    async def get_relations(self, mal_id: int) -> List[Dict[str, Any]]:
+    async def get_relations(
+        self,
+        mal_id: int,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> List[Dict[str, Any]]:
         """Fetch prequel, sequel, and franchise relations by MyAnimeList ID."""
         if not self.is_enabled:
             return []
@@ -377,7 +401,12 @@ class JikanClient:
         url = f"{self.base_url}/anime/{mal_id}/relations"
         t0 = time.monotonic()
         try:
-            res = await self._get(url, action="get_relations", item_identifier=item_id)
+            res = await self._get(
+                url,
+                action="get_relations",
+                item_identifier=item_id,
+                priority=priority,
+            )
             latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
@@ -430,7 +459,11 @@ class JikanClient:
             logger.warning(f"Failed to fetch relations from Jikan for {mal_id}: {e}")
             return []
 
-    async def get_themes(self, mal_id: int) -> Dict[str, List[str]]:
+    async def get_themes(
+        self,
+        mal_id: int,
+        priority: int = RequestPriority.INTERACTIVE,
+    ) -> Dict[str, List[str]]:
         """Fetch Opening (OP) and Ending (ED) theme songs by MyAnimeList ID."""
         if not self.is_enabled:
             return {"openings": [], "endings": []}
@@ -448,7 +481,12 @@ class JikanClient:
         url = f"{self.base_url}/anime/{mal_id}/themes"
         t0 = time.monotonic()
         try:
-            res = await self._get(url, action="get_themes", item_identifier=item_id)
+            res = await self._get(
+                url,
+                action="get_themes",
+                item_identifier=item_id,
+                priority=priority,
+            )
             latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code == 200:
                 breaker.record_success()
@@ -513,11 +551,11 @@ class JikanClient:
         status: Optional[str] = None,
         min_score: Optional[float] = None,
         sort: Optional[str] = None,
+        priority: int = RequestPriority.INTERACTIVE,
     ) -> Tuple[List[Dict[str, Any]], bool]:
         """Search MyAnimeList via Jikan v4 and return normalized anime payloads."""
         if not self.is_enabled:
             return [], False
-        await self._rate_limit()
         params: Dict[str, Any] = {
             "page": max(1, page),
             "limit": min(max(per_page, 1), 25),
@@ -544,7 +582,7 @@ class JikanClient:
         url = f"{self.base_url}/anime"
         item_id = f"search:{query or 'all'}"
         breaker = http_pool.breaker("jikan")
-        if breaker.is_open:
+        if breaker.should_block(is_interactive=(priority == RequestPriority.INTERACTIVE)):
             SourceLogger.fire_and_forget(
                 "jikan",
                 "search_anime",
@@ -555,7 +593,13 @@ class JikanClient:
             return [], False
         t0 = time.monotonic()
         try:
-            res = await self._get(url, params=params, action="search_anime", item_identifier=item_id)
+            res = await self._get(
+                url,
+                params=params,
+                action="search_anime",
+                item_identifier=item_id,
+                priority=priority,
+            )
             latency_ms = (time.monotonic() - t0) * 1000
             if res.status_code != 200:
                 if res.status_code == 429:

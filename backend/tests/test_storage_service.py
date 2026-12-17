@@ -312,3 +312,97 @@ async def test_upsert_refreshes_stale_external_character_and_va_images():
         ).scalar_one()
         assert va.image_url == "https://s4.anilist.co/file/anilistcdn/staff/large/n1-newhash.png"
         await db.rollback()
+
+
+@pytest.mark.asyncio
+async def test_cache_image_asset_ssrf_redirect_and_format_and_size_guards(tmp_path, monkeypatch):
+    import httpx
+    from unittest.mock import AsyncMock
+    from app.services.storage import manager
+
+    manager.clear_dead_image_url_cache()
+    provider = LocalStorageProvider(base_dir=tmp_path, public_base_url="/media/cached")
+
+    # 1. Per-hop redirect SSRF block (even if initial URL is public)
+    def fake_safe_url(u: str) -> bool:
+        return "127.0.0.1" not in u and "localhost" not in u
+
+    monkeypatch.setattr(manager, "is_safe_external_url", fake_safe_url)
+    redirect_client = AsyncMock(spec=httpx.AsyncClient)
+    redirect_client.get = AsyncMock(
+        return_value=httpx.Response(
+            302,
+            headers={"location": "http://127.0.0.1/latest/meta-data/"},
+        )
+    )
+    assert (
+        await manager.cache_image_asset(
+            "https://cdn.example.com/cover.jpg",
+            "covers/1_large_a.jpg",
+            provider,
+            redirect_client,
+        )
+        is None
+    )
+
+    # 2. Reject HTML payload masquerading as 200 OK image
+    html_client = AsyncMock(spec=httpx.AsyncClient)
+    html_client.get = AsyncMock(
+        return_value=httpx.Response(
+            200,
+            content=b"<!DOCTYPE html><html><body>Access denied</body></html>" * 5,
+            headers={"content-type": "text/html"},
+        )
+    )
+    assert (
+        await manager.cache_image_asset(
+            "https://cdn.example.com/html.jpg",
+            "covers/1_large_b.jpg",
+            provider,
+            html_client,
+        )
+        is None
+    )
+
+    # 3. Reject oversized Content-Length > 15MB
+    oversized_client = AsyncMock(spec=httpx.AsyncClient)
+    oversized_client.get = AsyncMock(
+        return_value=httpx.Response(
+            200,
+            content=b"\xff\xd8\xff\xe0" + b"a" * 200,
+            headers={"content-length": str(manager.MAX_IMAGE_DOWNLOAD_BYTES + 1)},
+        )
+    )
+    assert (
+        await manager.cache_image_asset(
+            "https://cdn.example.com/huge.jpg",
+            "covers/1_large_c.jpg",
+            provider,
+            oversized_client,
+        )
+        is None
+    )
+
+    # 4. Accept valid JPEG with versioned key and clean up with delete_cached_asset
+    valid_jpeg = b"\xff\xd8\xff\xe0" + (b"\x00" * 160)
+    ok_client = AsyncMock(spec=httpx.AsyncClient)
+    ok_client.get = AsyncMock(
+        return_value=httpx.Response(
+            200,
+            content=valid_jpeg,
+            headers={"content-type": "image/jpeg"},
+        )
+    )
+    key = manager.build_versioned_object_key("covers", "42_large", "https://cdn.example.com/v2.jpg")
+    cached_url = await manager.cache_image_asset(
+        "https://cdn.example.com/v2.jpg",
+        key,
+        provider,
+        ok_client,
+    )
+    assert cached_url is not None and cached_url.endswith(key)
+    assert provider.head_object(key) is not None
+    assert manager.delete_cached_asset(cached_url, provider, public_base_url="/media/cached") is True
+    assert provider.head_object(key) is None
+    assert manager.delete_cached_asset("https://s4.anilist.co/external.jpg", provider) is False
+

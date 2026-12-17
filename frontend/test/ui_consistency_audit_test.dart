@@ -83,12 +83,18 @@ void main() {
           textScale: 1.0,
         );
         expect(delegate.crossAxisCount, greaterThanOrEqualTo(3));
-        expect(delegate.mainAxisExtent, greaterThan(220.0));
+        expect(delegate.mainAxisExtent, greaterThan(195.0));
       }
 
       final w600 = AnimeGridDelegate.posterGrid(maxWidth: 600, textScale: 1.0);
       final w1600 = AnimeGridDelegate.posterGrid(maxWidth: 1600, textScale: 1.0);
+      final w2200 = AnimeGridDelegate.posterGrid(maxWidth: 2200, textScale: 1.0);
       expect(w1600.crossAxisCount, greaterThan(w600.crossAxisCount));
+      expect(w2200.crossAxisCount, greaterThan(w1600.crossAxisCount));
+
+      final w2200Layout = AnimeGridDelegate.computeLayout(maxWidth: 2200);
+      expect(w2200Layout.crossAxisCount, w2200.crossAxisCount);
+      expect(w2200Layout.cardWidth, greaterThanOrEqualTo(114.0));
     });
   });
 }

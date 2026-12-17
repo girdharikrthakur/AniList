@@ -273,9 +273,14 @@ Win32Window::MessageHandler(HWND hwnd,
       if (wparam == SIZE_MAXIMIZED || wparam == SIZE_RESTORED) {
         last_size_state_ = static_cast<UINT>(wparam);
       }
+      if (wparam == SIZE_MINIMIZED) {
+        return 0;
+      }
       RECT rect = GetClientArea();
-      if (child_content_ != nullptr) {
-        // Size and position the child window.
+      if (child_content_ != nullptr &&
+          (rect.right - rect.left) > 0 &&
+          (rect.bottom - rect.top) > 0) {
+        // Size and position the child window while preserving non-zero area.
         MoveWindow(child_content_, rect.left, rect.top, rect.right - rect.left,
                    rect.bottom - rect.top, TRUE);
       }
@@ -283,7 +288,7 @@ Win32Window::MessageHandler(HWND hwnd,
     }
 
     case WM_ACTIVATE:
-      if (child_content_ != nullptr) {
+      if (LOWORD(wparam) != WA_INACTIVE && child_content_ != nullptr) {
         SetFocus(child_content_);
       }
       return 0;

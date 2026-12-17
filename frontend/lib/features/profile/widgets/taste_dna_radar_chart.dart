@@ -6,7 +6,7 @@ import 'package:anitrack/core/theme/app_colors.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/anime_detail/widgets/theme_song_vault_card.dart';
 import 'package:anitrack/features/profile/providers/taste_dna_provider.dart';
-import 'package:anitrack/shared/design_system/in_app_notification.dart';
+import 'package:anitrack/shared/design_system/design_system.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 /// Hexagonal Taste DNA Radar Chart & Archetype Card for the Profile screen.
@@ -21,7 +21,6 @@ class TasteDnaRadarCard extends ConsumerWidget {
 
     return GlassContainer(
       padding: const EdgeInsets.all(16),
-      borderRadius: BorderRadius.circular(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -31,7 +30,10 @@ class TasteDnaRadarCard extends ConsumerWidget {
                 padding: const EdgeInsets.all(7),
                 decoration: BoxDecoration(
                   color: colorScheme.primary.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(10),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                    context,
+                    compact: true,
+                  ),
                 ),
                 child: Icon(Symbols.radar, size: 20, color: colorScheme.primary),
               ),
@@ -55,7 +57,7 @@ class TasteDnaRadarCard extends ConsumerWidget {
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
                   color: colorScheme.primary.withValues(alpha: 0.14),
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                   border: Border.all(color: colorScheme.primary.withValues(alpha: 0.35)),
                 ),
                 child: Text(
@@ -183,7 +185,7 @@ class TasteDnaRadarCard extends ConsumerWidget {
                 ),
                 if (profile.isUsingSeedCalibration)
                   InkWell(
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     onTap: () => ref.read(tasteCalibrationSeedsProvider.notifier).clear(),
                     child: Padding(
                       padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
@@ -200,27 +202,23 @@ class TasteDnaRadarCard extends ConsumerWidget {
               ],
             ),
             const SizedBox(height: 8),
-            Wrap(
-              spacing: 6,
-              runSpacing: 6,
-              children: kTasteAxisLabels.map((axis) {
-                final selected = ref.watch(tasteCalibrationSeedsProvider).contains(axis);
-                return FilterChip(
-                  label: Text(
-                    axis,
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                    ),
-                  ),
-                  selected: selected,
-                  showCheckmark: false,
-                  visualDensity: VisualDensity.compact,
-                  materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
-                  onSelected: (_) =>
-                      ref.read(tasteCalibrationSeedsProvider.notifier).toggleAxis(axis),
-                );
-              }).toList(),
+            SizedBox(
+              width: double.infinity,
+              child: Wrap(
+                alignment: WrapAlignment.spaceBetween,
+                runAlignment: WrapAlignment.start,
+                spacing: 6,
+                runSpacing: 6,
+                children: kTasteAxisLabels.map((axis) {
+                  final selected = ref.watch(tasteCalibrationSeedsProvider).contains(axis);
+                  return AniFilterChip(
+                    label: axis,
+                    isSelected: selected,
+                    onTap: () =>
+                        ref.read(tasteCalibrationSeedsProvider.notifier).toggleAxis(axis),
+                  );
+                }).toList(),
+              ),
             ),
           ],
 
@@ -246,7 +244,7 @@ class TasteDnaRadarCard extends ConsumerWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                     decoration: BoxDecoration(
                       color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.65),
-                      borderRadius: BorderRadius.circular(6),
+                      borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     ),
                     child: Text(
                       g,
@@ -407,7 +405,6 @@ class SavedOstFavoritesCard extends ConsumerWidget {
 
     return GlassContainer(
       padding: const EdgeInsets.all(16),
-      borderRadius: BorderRadius.circular(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -423,7 +420,10 @@ class SavedOstFavoritesCard extends ConsumerWidget {
                     padding: const EdgeInsets.all(7),
                     decoration: BoxDecoration(
                       color: ostHeartColor.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                        context,
+                        compact: true,
+                      ),
                     ),
                     child: Icon(
                       Symbols.favorite,
@@ -458,7 +458,7 @@ class SavedOstFavoritesCard extends ConsumerWidget {
               padding: const EdgeInsets.all(14),
               decoration: BoxDecoration(
                 color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.35),
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
               ),
               child: Row(
                 children: [
@@ -481,7 +481,7 @@ class SavedOstFavoritesCard extends ConsumerWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                   decoration: BoxDecoration(
                     color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.38),
-                    borderRadius: BorderRadius.circular(10),
+                    borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
                   ),
                   child: Row(
                     children: [
@@ -489,7 +489,7 @@ class SavedOstFavoritesCard extends ConsumerWidget {
                         padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
                         decoration: BoxDecoration(
                           color: colorScheme.primary.withValues(alpha: 0.16),
-                          borderRadius: BorderRadius.circular(6),
+                          borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                         ),
                         child: Text(
                           track.type,

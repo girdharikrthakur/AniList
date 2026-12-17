@@ -1,13 +1,18 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'package:material_symbols_icons/symbols.dart';
-import 'package:anitrack/core/router/guarded_navigation.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/core/utils/external_url_launcher.dart';
 import 'package:anitrack/features/community/models/community_models.dart';
+import 'package:anitrack/features/community/widgets/og_link_preview_card.dart';
+import 'package:anitrack/features/community/widgets/poll_block_widget.dart';
+import 'package:anitrack/features/community/widgets/post_media_carousel.dart';
+import 'package:anitrack/features/community/widgets/post_video_player.dart';
+import 'package:anitrack/features/community/widgets/shared_anime_embed_card.dart';
+import 'package:anitrack/features/community/widgets/spoiler_media_shield.dart';
 import 'package:anitrack/features/community/widgets/youtube_embed_player.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
 Color resolvePostAccentColor(String accent, ColorScheme cs) {
@@ -33,12 +38,14 @@ class RichBlockRenderer extends StatelessWidget {
   final List<ContentBlockModel> blocks;
   final PostStyleModel style;
   final String fallbackBody;
+  final List<PollModel> polls;
 
   const RichBlockRenderer({
     super.key,
     required this.blocks,
     required this.style,
     this.fallbackBody = '',
+    this.polls = const [],
   });
 
   @override
@@ -57,12 +64,47 @@ class RichBlockRenderer extends StatelessWidget {
       );
     }
 
+    final widgets = <Widget>[];
+    int idx = 0;
+    while (idx < blocks.length) {
+      final blk = blocks[idx];
+      // Group consecutive gallery/carousel media blocks when multiple images/videos follow directly
+      if (blk.type == 'gallery' ||
+          blk.type == 'video' ||
+          (blk.type == 'image' &&
+              idx + 1 < blocks.length &&
+              (blocks[idx + 1].type == 'image' ||
+                  blocks[idx + 1].type == 'video' ||
+                  blocks[idx + 1].type == 'gallery'))) {
+        final run = <ContentBlockModel>[];
+        while (idx < blocks.length &&
+            (blocks[idx].type == 'image' ||
+                blocks[idx].type == 'video' ||
+                blocks[idx].type == 'gallery')) {
+          run.add(blocks[idx]);
+          idx++;
+        }
+        final slides = extractMediaSlidesFromBlocks(run).take(10).toList();
+        if (slides.isNotEmpty) {
+          widgets.add(PostMediaCarousel(
+            slides: slides,
+            accentColor: accentColor,
+            spoilerShield: style.spoilerShield,
+            spoilerLabel: style.spoilerLabel,
+          ));
+        }
+      } else {
+        widgets.add(_buildBlock(context, blk, accentColor));
+        idx++;
+      }
+    }
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (int i = 0; i < blocks.length; i++) ...[
-          _buildBlock(context, blocks[i], accentColor),
-          if (i < blocks.length - 1) const SizedBox(height: 16),
+        for (int i = 0; i < widgets.length; i++) ...[
+          widgets[i],
+          if (i < widgets.length - 1) const SizedBox(height: 16),
         ],
       ],
     );
@@ -104,7 +146,7 @@ class RichBlockRenderer extends StatelessWidget {
           padding: const EdgeInsets.all(16),
           decoration: BoxDecoration(
             color: qColor.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
             border: Border(left: BorderSide(color: qColor, width: 4)),
           ),
           child: Row(
@@ -160,27 +202,36 @@ class RichBlockRenderer extends StatelessWidget {
                 cursor: SystemMouseCursors.click,
                 child: GestureDetector(
                   onTap: () => _showFullImage(context, resolvedUrl, block.caption),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(14),
-                child: ratio != null
-                    ? AspectRatio(
-                        aspectRatio: ratio,
-                        child: CachedNetworkImage(
-                          imageUrl: resolvedUrl,
-                          fit: BoxFit.cover,
-                          errorWidget: (_, _, _) => _brokenImagePlaceholder(cs),
-                        ),
-                      )
-                    : ConstrainedBox(
-                        constraints: const BoxConstraints(maxHeight: 520),
-                        child: CachedNetworkImage(
-                          imageUrl: resolvedUrl,
-                          fit: BoxFit.contain,
-                          errorWidget: (_, _, _) => _brokenImagePlaceholder(cs),
-                        ),
-                      ),
-              ),
-            ),
+                  child: ClipRRect(
+                    borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
+                    child: SpoilerMediaShield(
+                      enabled: style.spoilerShield,
+                      label: style.spoilerLabel,
+                      accentColor: accentColor,
+                      child: ratio != null
+                          ? AspectRatio(
+                              aspectRatio: ratio,
+                              child: AniNetworkImage(
+                                imageUrl: resolvedUrl,
+                                memCacheWidth: 960,
+                                fit: BoxFit.cover,
+                                showRetryOnError: false,
+                                errorWidget: _brokenImagePlaceholder(cs),
+                              ),
+                            )
+                          : ConstrainedBox(
+                              constraints: const BoxConstraints(maxHeight: 520),
+                              child: AniNetworkImage(
+                                imageUrl: resolvedUrl,
+                                memCacheWidth: 960,
+                                fit: BoxFit.contain,
+                                showRetryOnError: false,
+                                errorWidget: _brokenImagePlaceholder(cs),
+                              ),
+                            ),
+                    ),
+                  ),
+                ),
           ),
         ),
             if (block.caption != null && block.caption!.trim().isNotEmpty)
@@ -198,82 +249,73 @@ class RichBlockRenderer extends StatelessWidget {
       case 'youtube':
         final vid = block.videoId ?? extractYouTubeId(block.url);
         if (vid == null || vid.isEmpty) return const SizedBox.shrink();
-        return YouTubeEmbedPlayer(
-          videoId: vid,
-          url: block.url,
-          caption: block.caption,
-          startSeconds: block.startSeconds,
+        return SpoilerMediaShield(
+          enabled: style.spoilerShield,
+          label: style.spoilerLabel,
+          accentColor: accentColor,
+          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
+          child: YouTubeEmbedPlayer(
+            videoId: vid,
+            url: block.url,
+            caption: block.caption,
+            startSeconds: block.startSeconds,
+          ),
         );
 
       case 'anime_card':
         if (block.animeId == null) return const SizedBox.shrink();
-        return Consumer(
-          builder: (context, ref, child) => InkWell(
-            borderRadius: BorderRadius.circular(14),
-            onTap: () => GuardedNavigation.openAnimeDetail(
-              context,
-              ref,
-              animeId: block.animeId!,
-            ),
-            child: child!,
+        return SharedAnimeEmbedCard(
+          anime: LinkedAnimeSnippetModel(
+            id: block.animeId!,
+            titleRomaji: block.animeTitle ?? 'Anime #${block.animeId}',
+            titleEnglish: block.animeTitle,
+            coverImageLarge: block.animeCover,
+            avgScore: block.animeScore,
+            format: block.attributes?['format']?.toString(),
+            season: block.attributes?['season']?.toString(),
+            seasonYear: (block.attributes?['season_year'] as num?)?.toInt(),
+            episodes: (block.attributes?['episodes'] as num?)?.toInt(),
+            status: block.attributes?['status']?.toString(),
+            genres: (block.attributes?['genres'] as List<dynamic>? ?? const [])
+                .map((e) => e.toString())
+                .toList(),
+            shortDescription: block.attributes?['short_description']?.toString(),
           ),
-          child: Container(
-            padding: const EdgeInsets.all(12),
-            decoration: AppSurfaces.panelDecoration(context, radius: 14),
-            child: Row(
-              children: [
-                if (resolveCommunityMediaUrl(block.animeCover) != null)
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(8),
-                    child: CachedNetworkImage(
-                      imageUrl: resolveCommunityMediaUrl(block.animeCover)!,
-                      width: 48,
-                      height: 68,
-                      fit: BoxFit.cover,
-                      errorWidget: (_, _, _) => const Icon(Symbols.movie),
-                    ),
-                  )
-                else
-                  Container(
-                    width: 48,
-                    height: 68,
-                    decoration: BoxDecoration(
-                      color: accentColor.withValues(alpha: 0.15),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Icon(Symbols.movie, color: accentColor),
-                  ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'REFERENCED ANIME',
-                        style: TextStyle(
-                          fontSize: 10,
-                          fontWeight: FontWeight.w700,
-                          letterSpacing: 1,
-                          color: accentColor,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        block.animeTitle ?? 'Anime #${block.animeId}',
-                        style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
-                      ),
-                      if (block.animeScore != null)
-                        Text(
-                          'Community Score: ${block.animeScore!.toStringAsFixed(0)}%',
-                          style: theme.textTheme.bodySmall,
-                        ),
-                    ],
-                  ),
-                ),
-                Icon(Symbols.arrow_forward_ios, size: 16, color: cs.onSurfaceVariant),
-              ],
-            ),
+          accentColor: accentColor,
+          headerLabel: 'REFERENCED ANIME',
+        );
+
+      case 'embed':
+        final preview = OgLinkPreviewModel.fromBlock(block);
+        if (preview == null) return const SizedBox.shrink();
+        return OgLinkPreviewCard(
+          preview: preview,
+          accentColor: accentColor,
+        );
+
+      case 'video':
+        final vidUrl = resolveCommunityMediaUrl(block.url);
+        if (vidUrl == null) return const SizedBox.shrink();
+        return SpoilerMediaShield(
+          enabled: style.spoilerShield,
+          label: style.spoilerLabel,
+          accentColor: accentColor,
+          borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
+          child: PostVideoPlayer(
+            videoUrl: vidUrl,
+            posterUrl: block.attributes?['poster']?.toString(),
+            caption: block.caption,
           ),
+        );
+
+      case 'gallery':
+        final slides = extractMediaSlidesFromBlocks([block]).take(10).toList();
+        if (slides.isEmpty) return const SizedBox.shrink();
+        return PostMediaCarousel(
+          slides: slides,
+          accentColor: accentColor,
+          spoilerShield: style.spoilerShield,
+          spoilerLabel: style.spoilerLabel,
         );
 
       case 'rating_card':
@@ -281,7 +323,7 @@ class RichBlockRenderer extends StatelessWidget {
         if (scores.isEmpty) return const SizedBox.shrink();
         return Container(
           padding: const EdgeInsets.all(16),
-          decoration: AppSurfaces.panelDecoration(context, radius: 14),
+          decoration: AppSurfaces.panelDecoration(context),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -358,6 +400,14 @@ class RichBlockRenderer extends StatelessWidget {
 
       case 'divider':
         return Divider(color: cs.outlineVariant.withValues(alpha: 0.6), height: 20);
+
+      case 'poll':
+        if (polls.isEmpty) return const SizedBox.shrink();
+        final match = polls.firstWhere(
+          (p) => block.pollId != null && p.id == block.pollId,
+          orElse: () => polls.first,
+        );
+        return PollBlockWidget(poll: match, accentColor: accentColor);
 
       default:
         return SelectableText.rich(
@@ -477,10 +527,11 @@ class RichBlockRenderer extends StatelessWidget {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     Flexible(
-                      child: CachedNetworkImage(
+                      child: AniNetworkImage(
                         imageUrl: url,
+                        memCacheWidth: 1440,
                         fit: BoxFit.contain,
-                        errorWidget: (_, _, _) => Icon(
+                        errorWidget: Icon(
                           Symbols.broken_image,
                           size: 48,
                           color: Colors.white70,
@@ -536,15 +587,16 @@ class _SpoilerBlockCardState extends State<_SpoilerBlockCard> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final panelRadius = AniSurfaceStyle.panelBorderRadiusOf(context);
     return InkWell(
-      borderRadius: BorderRadius.circular(12),
+      borderRadius: panelRadius,
       onTap: () => setState(() => _revealed = !_revealed),
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 220),
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: cs.errorContainer.withValues(alpha: _revealed ? 0.16 : 0.28),
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: panelRadius,
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

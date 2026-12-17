@@ -1,15 +1,20 @@
 import 'dart:async';
+import 'dart:collection';
+import 'dart:convert';
 import 'dart:math';
+import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:hive_flutter/hive_flutter.dart';
 import 'package:anitrack/core/constants/app_constants.dart';
 import 'package:anitrack/core/errors/app_error_handler.dart';
 import 'package:anitrack/core/l10n/app_locale.dart';
 import 'package:anitrack/core/providers/storage_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/app_logger.dart';
+import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/core/utils/device_fingerprint_util.dart';
 
 /// Incremented whenever a terminal 401 expires the user session.
@@ -18,12 +23,141 @@ final sessionExpiredSignalProvider = StateProvider<int>((ref) => 0);
 /// Incremented when backend returns X-Bg-Sync: 1 so active lists refresh shortly after DB enrichment.
 final bgSyncHintSignalProvider = StateProvider<int>((ref) => 0);
 
+class BackendEndpointState {
+  final String? customOrigin;
+  final String effectiveOrigin;
+  final String apiBaseUrl;
+  final String wsBaseUrl;
+
+  const BackendEndpointState({
+    required this.customOrigin,
+    required this.effectiveOrigin,
+    required this.apiBaseUrl,
+    required this.wsBaseUrl,
+  });
+
+  bool get isCustom => customOrigin != null;
+
+  factory BackendEndpointState.fromConstants() => BackendEndpointState(
+        customOrigin: AppConstants.customBackendOrigin,
+        effectiveOrigin: AppConstants.effectiveOrigin,
+        apiBaseUrl: AppConstants.effectiveApiBaseUrl,
+        wsBaseUrl: AppConstants.effectiveWsBaseUrl,
+      );
+}
+
+class BackendEndpointNotifier extends StateNotifier<BackendEndpointState> {
+  final Ref _ref;
+
+  BackendEndpointNotifier(this._ref) : super(BackendEndpointState.fromConstants());
+
+  Future<void> _clearCachesForOriginSwitch() async {
+    EtagCacheInterceptor.instance.clear();
+    try {
+      final cache = _ref.read(dataCacheServiceProvider);
+      await cache.clearDomain(CacheDomain.catalog);
+      await cache.clearDomain(CacheDomain.community);
+      await cache.clearDomain(CacheDomain.user);
+    } catch (_) {}
+  }
+
+  Future<bool> setCustomOrigin(
+    String? rawOrigin, {
+    bool enforceHttpsForRemote = kReleaseMode,
+  }) async {
+    if (rawOrigin != null && rawOrigin.trim().isNotEmpty) {
+      final normalized = AppConstants.normalizeOriginInput(rawOrigin);
+      if (normalized == null ||
+          (enforceHttpsForRemote && AppConstants.isCleartextRemoteHttp(normalized))) {
+        return false;
+      }
+      AppConstants.setCustomBackendOrigin(
+        normalized,
+        enforceHttpsForRemote: enforceHttpsForRemote,
+      );
+      if (Hive.isBoxOpen(AppConstants.settingsBoxName)) {
+        await Hive.box(AppConstants.settingsBoxName)
+            .put(AppConstants.customBackendOriginKey, normalized);
+      }
+    } else {
+      await resetToDefault();
+      return true;
+    }
+    await _clearCachesForOriginSwitch();
+    state = BackendEndpointState.fromConstants();
+    return true;
+  }
+
+  Future<void> resetToDefault() async {
+    AppConstants.setCustomBackendOrigin(null);
+    if (Hive.isBoxOpen(AppConstants.settingsBoxName)) {
+      await Hive.box(AppConstants.settingsBoxName)
+          .delete(AppConstants.customBackendOriginKey);
+    }
+    await _clearCachesForOriginSwitch();
+    state = BackendEndpointState.fromConstants();
+  }
+
+  Future<({bool ok, int? latencyMs, String message})> testConnection(
+    String rawOrigin,
+  ) async {
+    final normalized = AppConstants.normalizeOriginInput(rawOrigin);
+    if (normalized == null) {
+      return (
+        ok: false,
+        latencyMs: null,
+        message: 'Enter a valid host/IP and port (e.g. 192.168.1.50:8000).',
+      );
+    }
+    final sw = Stopwatch()..start();
+    final probeDio = Dio(
+      BaseOptions(
+        connectTimeout: const Duration(seconds: 4),
+        receiveTimeout: const Duration(seconds: 4),
+        validateStatus: (code) => code != null && code < 500,
+      ),
+    );
+    try {
+      final res = await probeDio.get('$normalized/api/v1/health');
+      sw.stop();
+      if (res.statusCode == 200) {
+        return (
+          ok: true,
+          latencyMs: sw.elapsedMilliseconds,
+          message: 'Backend reachable (${sw.elapsedMilliseconds}ms)',
+        );
+      }
+      return (
+        ok: false,
+        latencyMs: sw.elapsedMilliseconds,
+        message: 'Server responded with HTTP ${res.statusCode}',
+      );
+    } catch (e) {
+      sw.stop();
+      return (
+        ok: false,
+        latencyMs: null,
+        message: 'Could not reach $normalized. Check IP, port, and firewall.',
+      );
+    } finally {
+      probeDio.close(force: true);
+    }
+  }
+}
+
+final backendEndpointProvider =
+    StateNotifierProvider<BackendEndpointNotifier, BackendEndpointState>((ref) {
+  return BackendEndpointNotifier(ref);
+});
+
+enum _RefreshOutcome { refreshed, expired, transient }
+
 class AuthInterceptor extends Interceptor {
   final TokenStorage _tokenStorage;
   final VoidCallback? onSessionExpired;
   final VoidCallback? onBgSyncHint;
   final String Function()? acceptLanguageProvider;
-  Completer<String?>? _refreshCompleter;
+  Completer<({ _RefreshOutcome status, String? accessToken })>? _refreshCompleter;
   Dio? _serviceDio;
   DateTime? _lastExpiryEmittedAt;
 
@@ -32,6 +166,7 @@ class AuthInterceptor extends Interceptor {
     this.onSessionExpired,
     this.onBgSyncHint,
     this.acceptLanguageProvider,
+    @visibleForTesting this._serviceDio,
   });
 
   void _emitSessionExpired() {
@@ -60,6 +195,9 @@ class AuthInterceptor extends Interceptor {
         },
       ),
     );
+    created.transformer = SyncTransformer(jsonDecodeCallback: decodeDioJsonAdaptive);
+    created.interceptors.add(ObservabilityInterceptor());
+    created.interceptors.add(EtagCacheInterceptor.instance);
     _serviceDio = created;
     return created;
   }
@@ -112,25 +250,50 @@ class AuthInterceptor extends Interceptor {
     } catch (_) {}
 
     if (!kIsWeb && !options.headers.containsKey('User-Agent')) {
-      options.headers['User-Agent'] = 'AniTrack/2.0.0 ($platformName)';
+      options.headers['User-Agent'] = 'AniTrack/${AppConstants.appVersion} ($platformName)';
     }
 
     return handler.next(options);
   }
 
-  Future<String?> _tryRefreshToken(RequestOptions failedOptions) async {
+  static String? _extractBearerToken(RequestOptions options) {
+    final raw = options.headers['Authorization']?.toString();
+    if (raw == null || raw.isEmpty) return null;
+    if (raw.toLowerCase().startsWith('bearer ')) {
+      final token = raw.substring(7).trim();
+      return token.isEmpty ? null : token;
+    }
+    return null;
+  }
+
+  Future<({ _RefreshOutcome status, String? accessToken })> _tryRefreshToken(
+    RequestOptions failedOptions,
+  ) async {
     if (_refreshCompleter != null) {
       return _refreshCompleter!.future;
     }
 
-    final completer = Completer<String?>();
+    final completer = Completer<({ _RefreshOutcome status, String? accessToken })>();
     _refreshCompleter = completer;
 
     try {
+      // If another tab or concurrent flow already rotated to a newer access token, reuse it immediately
+      final sentToken = _extractBearerToken(failedOptions);
+      final latestAccess = await _tokenStorage.getAccessToken();
+      if (latestAccess != null &&
+          latestAccess.isNotEmpty &&
+          sentToken != null &&
+          latestAccess != sentToken) {
+        final reused = (status: _RefreshOutcome.refreshed, accessToken: latestAccess);
+        completer.complete(reused);
+        return reused;
+      }
+
       final refreshToken = await _tokenStorage.getRefreshToken();
       if (refreshToken == null || refreshToken.isEmpty) {
-        completer.complete('EXPIRED');
-        return 'EXPIRED';
+        const res = (status: _RefreshOutcome.expired, accessToken: null);
+        completer.complete(res);
+        return res;
       }
 
       final refreshDio = _getServiceDio(failedOptions);
@@ -158,31 +321,42 @@ class AuthInterceptor extends Interceptor {
             accessToken: newAccess,
             refreshToken: newRefresh ?? refreshToken,
           );
-          completer.complete(newAccess);
-          return newAccess;
+          final ok = (status: _RefreshOutcome.refreshed, accessToken: newAccess);
+          completer.complete(ok);
+          return ok;
         }
       }
-      completer.complete(null);
-      return null;
+      const fallback = (status: _RefreshOutcome.transient, accessToken: null);
+      completer.complete(fallback);
+      return fallback;
     } on DioException catch (dioErr) {
-      if (dioErr.response?.statusCode == 401 || dioErr.response?.statusCode == 403) {
+      if (dioErr.response?.statusCode == 401) {
         // Refresh token definitively rejected by server
-        completer.complete('EXPIRED');
-        return 'EXPIRED';
+        const exp = (status: _RefreshOutcome.expired, accessToken: null);
+        completer.complete(exp);
+        return exp;
       }
-      // Socket timeouts, connection errors, or 5xx server issues should not destroy the session
-      completer.complete(null);
-      return null;
+      // 403 policy/WAF blocks, socket timeouts, 429 rate limits, or 5xx issues must not destroy the session
+      const tr = (status: _RefreshOutcome.transient, accessToken: null);
+      completer.complete(tr);
+      return tr;
     } catch (_) {
-      completer.complete(null);
-      return null;
+      const tr = (status: _RefreshOutcome.transient, accessToken: null);
+      completer.complete(tr);
+      return tr;
     } finally {
       _refreshCompleter = null;
     }
   }
 
+  static bool _isExternalOauthError(Response? response) {
+    final scope = response?.headers.value('x-auth-scope')?.toLowerCase().trim();
+    return scope == 'external_oauth';
+  }
+
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) async {
+    final isExternalOauth = _isExternalOauthError(err.response);
     final isAuthEndpoint = err.requestOptions.path.contains('/auth/refresh') ||
         err.requestOptions.path.contains('/auth/login') ||
         err.requestOptions.path.contains('/auth/register') ||
@@ -192,12 +366,24 @@ class AuthInterceptor extends Interceptor {
 
     if (err.response?.statusCode == 401 &&
         !isAuthEndpoint &&
+        !isExternalOauth &&
         err.requestOptions.extra['_retried_auth'] != true) {
-      final newToken = await _tryRefreshToken(err.requestOptions);
-      if (newToken != null && newToken != 'EXPIRED' && newToken.isNotEmpty) {
+      final outcome = await _tryRefreshToken(err.requestOptions);
+      if (outcome.status == _RefreshOutcome.refreshed &&
+          outcome.accessToken != null &&
+          outcome.accessToken!.isNotEmpty) {
         final retryOptions = err.requestOptions;
         retryOptions.extra['_retried_auth'] = true;
-        retryOptions.headers['Authorization'] = 'Bearer $newToken';
+        retryOptions.headers['Authorization'] = 'Bearer ${outcome.accessToken}';
+        if (retryOptions.data is FormData) {
+          final originalForm = retryOptions.data as FormData;
+          if (originalForm.isFinalized) {
+            retryOptions.data = originalForm.clone();
+          }
+          retryOptions.headers.removeWhere(
+            (k, _) => k.toLowerCase() == 'content-type',
+          );
+        }
         try {
           final retryDio = _getServiceDio(retryOptions);
           final response = await retryDio.fetch(retryOptions);
@@ -206,21 +392,43 @@ class AuthInterceptor extends Interceptor {
           }
           return handler.resolve(response);
         } on DioException catch (retryErr) {
-          if (retryErr.response?.statusCode == 401) {
-            await _tokenStorage.clearTokens();
-            _emitSessionExpired();
+          if (retryErr.response?.statusCode == 401 &&
+              !_isExternalOauthError(retryErr.response)) {
+            final latestAfterRetry = await _tokenStorage.getAccessToken();
+            final retriedSent = _extractBearerToken(retryErr.requestOptions);
+            final rotatedElsewhere = latestAfterRetry != null &&
+                latestAfterRetry.isNotEmpty &&
+                retriedSent != null &&
+                latestAfterRetry != retriedSent;
+            if (!rotatedElsewhere) {
+              await _tokenStorage.clearTokens();
+              _emitSessionExpired();
+            }
           }
           return handler.next(retryErr);
         }
       }
 
-      if (newToken == 'EXPIRED') {
+      if (outcome.status == _RefreshOutcome.expired) {
+        await _tokenStorage.clearTokens();
+        _emitSessionExpired();
+      } else if (outcome.status == _RefreshOutcome.transient) {
+        err.requestOptions.extra['_refresh_transient_error'] = true;
+      }
+    } else if (err.response?.statusCode == 401 &&
+        !isAuthEndpoint &&
+        !isExternalOauth &&
+        err.requestOptions.extra['_refresh_transient_error'] != true) {
+      final latestToken = await _tokenStorage.getAccessToken();
+      final sentToken = _extractBearerToken(err.requestOptions);
+      final rotatedElsewhere = latestToken != null &&
+          latestToken.isNotEmpty &&
+          sentToken != null &&
+          latestToken != sentToken;
+      if (!rotatedElsewhere) {
         await _tokenStorage.clearTokens();
         _emitSessionExpired();
       }
-    } else if (err.response?.statusCode == 401 && !isAuthEndpoint) {
-      await _tokenStorage.clearTokens();
-      _emitSessionExpired();
     }
 
     // Attach human-readable error descriptions
@@ -260,21 +468,39 @@ class AuthInterceptor extends Interceptor {
   }
 }
 
+/// Top-level JSON decode worker used by [compute] for large HTTP payloads.
+dynamic _decodeDioJsonWorker(String raw) => jsonDecode(raw);
+
+/// Byte/character threshold above which HTTP JSON decoding is offloaded off the
+/// UI isolate on native platforms to avoid frame drops on large catalog responses.
+const int dioBackgroundDecodeThresholdChars = 32 * 1024;
+
+/// Decodes small payloads synchronously (avoiding isolate spawn overhead) and
+/// offloads large payloads (`>= 32 KB`) to a background isolate on native platforms.
+FutureOr<dynamic> decodeDioJsonAdaptive(String raw) {
+  if (!kIsWeb && raw.length >= dioBackgroundDecodeThresholdChars) {
+    return compute(_decodeDioJsonWorker, raw);
+  }
+  return jsonDecode(raw);
+}
+
 final dioProvider = Provider<Dio>((ref) {
   final tokenStorage = ref.watch(tokenStorageProvider);
+  final endpoint = ref.watch(backendEndpointProvider);
   final dio = Dio(
     BaseOptions(
-      baseUrl: AppConstants.apiBaseUrl,
+      baseUrl: endpoint.apiBaseUrl,
       connectTimeout: const Duration(seconds: 15),
       receiveTimeout: const Duration(seconds: 20),
     ),
   );
 
-  // Use synchronous JSON transformer across all platforms.
-  // Dart's native SIMD C++ parser decodes large JSON payloads in under 2ms without
-  // isolate spawning overhead or SendPort serialization restrictions.
-  dio.transformer = SyncTransformer();
+  // Decode small JSON payloads synchronously and offload large payloads (>= 32 KB)
+  // to a background isolate on native platforms so UI frames remain unblocked.
+  dio.transformer = SyncTransformer(jsonDecodeCallback: decodeDioJsonAdaptive);
 
+  // Order matters: AuthInterceptor sets Authorization + Accept-Language before
+  // EtagCacheInterceptor computes its user/locale-scoped conditional cache key.
   dio.interceptors.add(
     ObservabilityInterceptor(
       onBgSyncHint: () {
@@ -304,6 +530,7 @@ final dioProvider = Provider<Dio>((ref) {
       },
     ),
   );
+  dio.interceptors.add(EtagCacheInterceptor.instance);
   return dio;
 });
 
@@ -350,5 +577,84 @@ class ObservabilityInterceptor extends Interceptor {
       );
     }
     handler.next(err);
+  }
+}
+
+/// Bounded HTTP conditional-request (`ETag` / `If-None-Match` -> `304`) interceptor
+/// for public catalog & system endpoints, saving bandwidth across repeated fetches.
+class EtagCacheInterceptor extends Interceptor {
+  static const int maxEntries = 128;
+  static final EtagCacheInterceptor instance = EtagCacheInterceptor._();
+
+  EtagCacheInterceptor._();
+
+  @visibleForTesting
+  EtagCacheInterceptor.isolated();
+
+  final LinkedHashMap<String, ({String etag, dynamic data})> _entries =
+      LinkedHashMap<String, ({String etag, dynamic data})>();
+
+  int get entryCount => _entries.length;
+
+  void clear() => _entries.clear();
+
+  static bool _isCacheableRequest(RequestOptions options) {
+    if (options.method.toUpperCase() != 'GET') return false;
+    if (options.extra['skip_etag_cache'] == true) return false;
+    final p = options.path;
+    return p.startsWith('/anime') || p.startsWith('/system/');
+  }
+
+  static String _userScope(RequestOptions options) {
+    final auth = (options.headers['Authorization'] ?? '').toString().trim();
+    if (auth.isEmpty) return 'anon';
+    return sha256.convert(utf8.encode(auth)).toString().substring(0, 16);
+  }
+
+  static String _cacheKey(RequestOptions options) {
+    final lang = (options.headers['Accept-Language'] ?? '').toString().trim();
+    return '${_userScope(options)}|$lang|${options.uri}';
+  }
+
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    if (_isCacheableRequest(options)) {
+      final key = _cacheKey(options);
+      final cached = _entries.remove(key);
+      if (cached != null) {
+        _entries[key] = cached; // refresh LRU order
+        options.headers.putIfAbsent('If-None-Match', () => cached.etag);
+        final prevValidate = options.validateStatus;
+        options.validateStatus = (code) => code == 304 || prevValidate(code);
+        options.extra['_etag_cache_key'] = key;
+      }
+    }
+    handler.next(options);
+  }
+
+  @override
+  void onResponse(Response response, ResponseInterceptorHandler handler) {
+    final opts = response.requestOptions;
+    if (_isCacheableRequest(opts)) {
+      final key = (opts.extra['_etag_cache_key'] as String?) ?? _cacheKey(opts);
+      if (response.statusCode == 304) {
+        final cached = _entries[key];
+        if (cached != null) {
+          response.data = cached.data;
+          response.statusCode = 200;
+          response.headers.set('x-client-etag-hit', '1');
+        }
+      } else if (response.statusCode == 200 && response.data != null) {
+        final etag = response.headers.value('etag');
+        if (etag != null && etag.isNotEmpty) {
+          _entries.remove(key);
+          _entries[key] = (etag: etag, data: response.data);
+          while (_entries.length > maxEntries) {
+            _entries.remove(_entries.keys.first);
+          }
+        }
+      }
+    }
+    handler.next(response);
   }
 }

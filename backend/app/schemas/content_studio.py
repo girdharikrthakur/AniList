@@ -1,7 +1,9 @@
 import json
 from datetime import datetime
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
+
+from app.schemas.base import UtcBaseModel as BaseModel
 
 
 def _safe_json_loads(val: Optional[str], default: Any = None) -> Any:
@@ -45,9 +47,11 @@ OpportunityStatusType = Literal[
     "discovered",
     "saved",
     "generating",
+    "in_progress",
     "completed",
     "dismissed",
     "archived",
+    "active",
 ]
 
 ScheduleStatusType = Literal[
@@ -126,8 +130,8 @@ class ContentOpportunityUpdate(BaseModel):
 
 
 class OpportunityStatusUpdateRequest(BaseModel):
-    status: Optional[str] = None
-    new_status: Optional[str] = None
+    status: Optional[OpportunityStatusType] = None
+    new_status: Optional[OpportunityStatusType] = None
 
     def resolve_status(self) -> str:
         s = self.status or self.new_status
@@ -306,6 +310,7 @@ class GeneratedContentItemResponse(GeneratedContentItemBase):
     hashtags: List[str] = Field(default_factory=list)
     research_context: Optional[Any] = None
     claims_requiring_verification: List[str] = Field(default_factory=list)
+    slides_breakdown: Optional[List[Dict[str, Any]]] = None
     generation_mode: Optional[str] = None
     llm_provider: Optional[str] = None
 

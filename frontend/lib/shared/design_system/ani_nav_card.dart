@@ -1,18 +1,21 @@
 import 'package:flutter/material.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
+import 'package:anitrack/shared/widgets/glass_container.dart';
 
-/// Floating rounded-pill navigation card shared across the desktop sidebar,
+/// Floating navigation card shared across the desktop sidebar,
 /// desktop settings rail, and mobile settings category list.
 class AniNavCard extends StatefulWidget {
   final IconData icon;
+  final Widget Function(BuildContext context, Color color, bool selected, double size)? iconBuilder;
   final String title;
   final String? subtitle;
   final String? tooltip;
   final bool isSelected;
   final bool isCollapsed;
   final double height;
-  final double borderRadius;
+  final double? borderRadius;
   final double iconSize;
   final double fontSize;
   final Widget? trailing;
@@ -22,13 +25,14 @@ class AniNavCard extends StatefulWidget {
   const AniNavCard({
     super.key,
     required this.icon,
+    this.iconBuilder,
     required this.title,
     this.subtitle,
     this.tooltip,
     this.isSelected = false,
     this.isCollapsed = false,
     this.height = 44.0,
-    this.borderRadius = 12.0,
+    this.borderRadius,
     this.iconSize = 19.0,
     this.fontSize = 13.0,
     this.trailing,
@@ -63,14 +67,14 @@ class _AniNavCardState extends State<AniNavCard> {
           : cs.primary.withValues(alpha: isDark ? 0.20 : 0.13);
       borderColor = cs.primary.withValues(alpha: isDark ? 0.88 : 0.92);
       borderWidth = 1.5;
-      shadows = [
-        BoxShadow(
-          color: cs.primary.withValues(alpha: isDark ? 0.16 : 0.10),
-          blurRadius: 8,
-          spreadRadius: -2,
-          offset: const Offset(0, 2),
-        ),
-      ];
+      shadows = AppShadows.customGlow(
+        context,
+        color: cs.primary,
+        alpha: isDark ? 0.16 : 0.10,
+        blurRadius: 8,
+        spreadRadius: -2,
+        offset: const Offset(0, 2),
+      );
     } else {
       final baseCard = isDark ? cs.surfaceContainer : cs.surfaceContainerLowest;
       final hoverCard = isDark ? cs.surfaceContainerHigh : cs.surfaceContainerLowest;
@@ -79,23 +83,16 @@ class _AniNavCardState extends State<AniNavCard> {
           ? cs.outlineVariant.withValues(alpha: isDark ? 0.45 : 0.55)
           : cs.outlineVariant.withValues(alpha: isDark ? 0.24 : 0.18);
       borderWidth = 1.0;
-      shadows = isDark
-          ? [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: _isHovered ? 0.28 : 0.18),
-                blurRadius: _isHovered ? 10 : 6,
-                spreadRadius: -2,
-                offset: const Offset(0, 2),
-              ),
-            ]
-          : [
-              BoxShadow(
-                color: const Color(0xFF0F172A).withValues(alpha: _isHovered ? 0.07 : 0.04),
-                blurRadius: _isHovered ? 10 : 6,
-                spreadRadius: -2,
-                offset: const Offset(0, 2),
-              ),
-            ];
+      shadows = AppShadows.customGlow(
+        context,
+        color: isDark ? Colors.black : cs.shadow,
+        alpha: isDark
+            ? (_isHovered ? 0.28 : 0.18)
+            : (_isHovered ? 0.07 : 0.04),
+        blurRadius: _isHovered ? 10 : 6,
+        spreadRadius: -2,
+        offset: const Offset(0, 2),
+      );
     }
 
     final Color iconColor;
@@ -113,7 +110,9 @@ class _AniNavCardState extends State<AniNavCard> {
       titleColor = cs.onSurface.withValues(alpha: 0.90);
     }
 
-    final radius = BorderRadius.circular(widget.borderRadius);
+    final radius = BorderRadius.circular(
+      widget.borderRadius ?? AniSurfaceStyle.navRadiusOf(context),
+    );
 
     Widget content;
     if (widget.isCollapsed) {
@@ -123,12 +122,14 @@ class _AniNavCardState extends State<AniNavCard> {
           child: Stack(
             clipBehavior: Clip.none,
             children: [
-              Icon(
-                widget.icon,
-                size: widget.iconSize,
-                fill: isSelected ? 1 : 0,
-                color: iconColor,
-              ),
+              widget.iconBuilder != null
+                  ? widget.iconBuilder!(context, iconColor, isSelected, widget.iconSize)
+                  : Icon(
+                      widget.icon,
+                      size: widget.iconSize,
+                      fill: isSelected ? 1 : 0,
+                      color: iconColor,
+                    ),
               if (widget.badgeCount > 0)
                 Positioned(
                   right: -4,
@@ -151,22 +152,28 @@ class _AniNavCardState extends State<AniNavCard> {
         ),
       );
     } else {
+      final sp = context.aniSpacing;
+      final resolvedMinHeight = widget.height == 44.0
+          ? sp.navItemHeight
+          : (widget.height + (sp.navItemHeight - 42.0)).clamp(30.0, 72.0);
       content = ConstrainedBox(
-        constraints: BoxConstraints(minHeight: widget.height),
+        constraints: BoxConstraints(minHeight: resolvedMinHeight),
         child: Padding(
           padding: EdgeInsets.symmetric(
-            horizontal: hasSubtitle ? 14 : 12,
-            vertical: hasSubtitle ? 12 : 9,
+            horizontal: hasSubtitle ? sp.navPadH + 2.0 : sp.navPadH,
+            vertical: hasSubtitle ? sp.navPadV + 2.0 : sp.navPadV,
           ),
           child: Row(
             children: [
-              Icon(
-                widget.icon,
-                size: widget.iconSize,
-                fill: isSelected ? 1 : 0,
-                color: iconColor,
-              ),
-              const SizedBox(width: 11),
+              widget.iconBuilder != null
+                  ? widget.iconBuilder!(context, iconColor, isSelected, widget.iconSize)
+                  : Icon(
+                      widget.icon,
+                      size: widget.iconSize,
+                      fill: isSelected ? 1 : 0,
+                      color: iconColor,
+                    ),
+              SizedBox(width: sp.sm + 2.0),
               Expanded(
                 child: hasSubtitle
                     ? Column(
@@ -176,6 +183,7 @@ class _AniNavCardState extends State<AniNavCard> {
                           Text(
                             widget.title,
                             maxLines: 1,
+                            softWrap: false,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.titleMedium?.copyWith(
                               fontSize: widget.fontSize,
@@ -188,6 +196,7 @@ class _AniNavCardState extends State<AniNavCard> {
                           Text(
                             widget.subtitle!,
                             maxLines: 1,
+                            softWrap: false,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(
                               fontSize: 11.5,
@@ -199,6 +208,7 @@ class _AniNavCardState extends State<AniNavCard> {
                     : Text(
                         widget.title,
                         maxLines: 1,
+                        softWrap: false,
                         overflow: TextOverflow.ellipsis,
                         style: theme.textTheme.bodyMedium?.copyWith(
                           fontSize: widget.fontSize,

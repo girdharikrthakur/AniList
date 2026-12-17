@@ -6,13 +6,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:anitrack/core/providers/analytics_provider.dart';
-import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/services/analytics_service.dart';
 import 'package:anitrack/core/services/app_logger.dart';
-import 'package:anitrack/features/admin/models/admin_models.dart';
-import 'package:anitrack/features/admin/providers/admin_provider.dart';
-import 'package:anitrack/features/admin/widgets/behavior_intelligence_panel.dart';
-import 'package:anitrack/features/admin/widgets/creator_studio_panel.dart';
 import 'package:anitrack/features/profile/widgets/user_behavior_insights_sheet.dart';
 
 class _RecordingAdapter implements HttpClientAdapter {
@@ -104,151 +99,7 @@ void main() {
     });
   });
 
-  group('Admin Behavior & Creator Studio widgets', () {
-    testWidgets('BehaviorIntelligencePanel renders metrics and UX learning insights',
-        (tester) async {
-      const summary = BehaviorAnalyticsSummaryModel(
-        windowDays: 30,
-        totalEvents: 420,
-        dau: 38,
-        wau: 112,
-        activeSessions: 145,
-        avgSessionMinutes: 9.4,
-        recommendationCtrPercent: 24.5,
-        actionableInsights: [
-          ActionableInsightModel(
-            severity: 'high',
-            category: 'search',
-            title: 'Zero-result search cluster detected',
-            detail: 'Users searched "blue box s2" 14 times with 0 results.',
-            metricBadge: '14 misses',
-          ),
-        ],
-      );
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            adminBehaviorAnalyticsProvider.overrideWith((ref) async => summary),
-          ],
-          child: const MaterialApp(
-            home: Scaffold(
-              body: SingleChildScrollView(
-                child: BehaviorIntelligencePanel(),
-              ),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('38 / 112'), findsOneWidget);
-      expect(find.text('420'), findsOneWidget);
-      expect(find.text('24.5%'), findsOneWidget);
-      expect(find.text('Automated Product & UX Learning Insights'), findsOneWidget);
-      expect(find.text('search · Zero-result search cluster detected'), findsOneWidget);
-    });
-
-    testWidgets('CreatorStudioPanel loads opportunities and generates YouTube/Social pack',
-        (tester) async {
-      tester.view.physicalSize = const Size(1280, 960);
-      tester.view.devicePixelRatio = 1.0;
-      addTearDown(tester.view.resetPhysicalSize);
-
-      final adapter = _RecordingAdapter()
-        ..nextStatusCode = 200
-        ..responseBuilder = (options) {
-          if (options.path.contains('/admin/analytics/content-pack')) {
-            return {
-              'headline': 'Why Solo Leveling Arise Broke 92% Completion',
-              'anime_id': 77,
-              'anime_title': 'Solo Leveling: Arise from the Shadow',
-              'best_post_window': 'Thu 20:00 UTC',
-              'stat_callouts': ['92% Completion', '3.4x Watchlist Surge'],
-              'youtube': {
-                'titles': ['The Real Reason Everyone Finished Solo Leveling S2'],
-                'thumbnail_text': '92% FINISHED IT',
-                'hook_60s': 'In the last 7 days, completion rates spiked to 92%...',
-                'outline_chapters': ['00:00 The Data Spike', '02:15 Pacing Breakdown'],
-                'description': 'Data-backed breakdown.',
-                'tags': ['anime', 'sololeveling'],
-              },
-              'short_form': {
-                'hook_3s': 'Stop scrolling—92% of viewers binged this in one week.',
-                'body_beats': ['Beat 1: 3.4x surge', 'Beat 2: Zero drop-off after ep 4'],
-                'cta_outro': 'Follow for daily anime data.',
-                'on_screen_captions': ['92% COMPLETION'],
-                'hashtags': ['#anime', '#shorts'],
-              },
-              'social': {
-                'x_thread': ['1/ The numbers on Solo Leveling S2 are unreal:'],
-                'instagram_carousel': ['Slide 1: 92% Completion'],
-                'poll_question': 'Did S2 beat S1 for you?',
-                'poll_options': ['Yes', 'Equal', 'No'],
-              },
-              'anitrack_post_title': 'Data Spotlight: Solo Leveling S2',
-              'anitrack_post_body': 'Community completion hit 92% this week.',
-            };
-          }
-          return {};
-        };
-      final dio = Dio(BaseOptions(baseUrl: 'http://localhost:8000'));
-      dio.httpClientAdapter = adapter;
-
-      const opps = CreatorOpportunitiesResponseModel(
-        peakPostingWindow: 'Thu 20:00 UTC',
-        audienceSummary: 'Peak anime discovery happens Thursday nights.',
-        opportunities: [
-          CreatorOpportunityModel(
-            opportunityId: 'breakout_77',
-            opportunityType: 'breakout_rising',
-            badgeLabel: 'BREAKOUT',
-            title: 'Solo Leveling: Arise from the Shadow',
-            hookAngle: '3.4x surge in watchlist adds and 92% completion rate.',
-            opportunityScore: 94,
-            animeId: 77,
-            animeTitle: 'Solo Leveling: Arise from the Shadow',
-          ),
-        ],
-      );
-
-      await tester.pumpWidget(
-        ProviderScope(
-          overrides: [
-            dioProvider.overrideWithValue(dio),
-            creatorOpportunitiesProvider.overrideWith((ref) async => opps),
-          ],
-          child: const MaterialApp(
-            home: Scaffold(
-              body: CreatorStudioPanel(),
-            ),
-          ),
-        ),
-      );
-      await tester.pumpAndSettle();
-
-      expect(find.text('YouTube & Social Creator Studio'), findsOneWidget);
-      expect(find.text('Peak Window: Thu 20:00 UTC'), findsOneWidget);
-      expect(find.text('Solo Leveling: Arise from the Shadow'), findsOneWidget);
-
-      await tester.tap(find.text('Generate YT & Social Pack'));
-      await tester.pumpAndSettle();
-
-      expect(find.text('Why Solo Leveling Arise Broke 92% Completion'), findsOneWidget);
-      expect(find.text('Open in AniTrack Post Studio'), findsOneWidget);
-      expect(find.text('The Real Reason Everyone Finished Solo Leveling S2'), findsOneWidget);
-
-      // Switch to Shareable Card tab and toggle aspect ratio
-      await tester.tap(find.text('Shareable Card'));
-      await tester.pumpAndSettle();
-      expect(find.text('Export PNG Card'), findsOneWidget);
-      expect(find.text('92% FINISHED IT'), findsOneWidget);
-
-      await tester.tap(find.text('16:9 YouTube Thumbnail'));
-      await tester.pumpAndSettle();
-      expect(find.text('AniTrack Audience Data'), findsOneWidget);
-    });
-
+  group('User Behavior Insights widget', () {
     testWidgets('UserBehaviorInsightsSheet renders taste archetype, genre affinities, and search intents', (tester) async {
       const mockInsights = UserBehaviorInsightsModel(
         analyticsEnabled: true,

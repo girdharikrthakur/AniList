@@ -3,6 +3,7 @@ import 'package:anitrack/core/providers/dio_provider.dart';
 import 'package:anitrack/core/providers/user_preferences_provider.dart';
 import 'package:anitrack/core/services/data_cache_service.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
+import 'package:anitrack/shared/models/anime_model.dart';
 
 final animeDetailProvider =
     FutureProvider.autoDispose.family<AnimeDetailModel, int>((ref, animeId) async {
@@ -17,11 +18,9 @@ final animeDetailProvider =
       return res.data as Map<String, dynamic>;
     },
     parser: (raw) => AnimeDetailModel.fromJson(raw as Map<String, dynamic>),
-    isValidCache: (model) => !model.needsMetadataHeal,
-    shouldCacheNetworkJson: (raw) {
-      if (raw is! Map<String, dynamic>) return false;
-      return !AnimeDetailModel.fromJson(raw).needsMetadataHeal;
-    },
+    isValidCache: (model) => model.id > 0 && model.displayTitle.trim().isNotEmpty,
+    shouldCacheNetworkJson: (raw) =>
+        raw is Map<String, dynamic> && (raw['id'] as num?) != null,
   );
   await cache.recordRecentlyViewed(detail.toJson());
   return detail;
@@ -92,14 +91,7 @@ final animeEpisodesProvider =
     parser: (raw) => (raw as List<dynamic>)
         .map((e) => EpisodeItemModel.fromJson(e as Map<String, dynamic>))
         .toList(),
-    isValidCache: (parsed) => parsed.isNotEmpty,
-    shouldCacheNetworkJson: (raw) {
-      if (raw is! List) return false;
-      final parsed = raw
-          .map((e) => EpisodeItemModel.fromJson(e as Map<String, dynamic>))
-          .toList();
-      return parsed.isNotEmpty;
-    },
+    shouldCacheNetworkJson: (raw) => raw is List,
     offlineFallback: () => [],
   );
 });
@@ -142,4 +134,28 @@ class SkipFillerNotifier extends StateNotifier<bool> {
 
 final skipFillerModeProvider = StateNotifierProvider<SkipFillerNotifier, bool>((ref) {
   return SkipFillerNotifier(ref);
+});
+
+final animeDetailRecommendationsProvider =
+    FutureProvider.autoDispose.family<List<AnimeModel>, int>((ref, animeId) async {
+  final dio = ref.watch(dioProvider);
+  final cache = ref.watch(dataCacheServiceProvider);
+  final filter18Plus = ref.watch(userPreferencesProvider).filter18Plus;
+
+  return cache.fetchWithTimestampCache<List<AnimeModel>>(
+    domain: CacheDomain.catalog,
+    key: 'anime_recs_v2_${animeId}_$filter18Plus',
+    networkFetch: () async {
+      final res = await dio.get(
+        '/anime/$animeId/recommendations',
+        queryParameters: {'limit': 6, 'filter_18_plus': filter18Plus},
+      );
+      return res.data as List<dynamic>;
+    },
+    parser: (raw) => (raw as List<dynamic>)
+        .map((e) => AnimeModel.fromJson(Map<String, dynamic>.from(e as Map)))
+        .toList(),
+    shouldCacheNetworkJson: (raw) => raw is List,
+    offlineFallback: () => const [],
+  );
 });

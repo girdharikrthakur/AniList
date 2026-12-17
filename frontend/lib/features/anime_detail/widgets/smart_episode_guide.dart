@@ -1,8 +1,8 @@
-import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/theme/app_colors.dart';
+import 'package:anitrack/core/theme/app_theme.dart';
 import 'package:anitrack/core/theme/app_transitions.dart';
 import 'package:anitrack/features/anime_detail/models/anime_detail_model.dart';
 import 'package:anitrack/features/anime_detail/providers/anime_detail_provider.dart';
@@ -14,6 +14,7 @@ import 'package:anitrack/features/anime_detail/widgets/episode_rating_modal.dart
 import 'package:anitrack/shared/design_system/ani_button.dart';
 import 'package:anitrack/shared/design_system/ani_dialog.dart';
 import 'package:anitrack/shared/design_system/in_app_notification.dart';
+import 'package:anitrack/shared/widgets/ani_network_image.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 import 'package:anitrack/shared/widgets/loading_shimmer.dart';
 
@@ -96,7 +97,11 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
             3,
             (_) => Padding(
               padding: const EdgeInsets.only(bottom: 8),
-              child: ShimmerBox(width: double.infinity, height: 64, borderRadius: BorderRadius.circular(12)),
+              child: ShimmerBox(
+                width: double.infinity,
+                height: 64,
+                borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
+              ),
             ),
           ),
         ],
@@ -176,29 +181,27 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
               ),
             ),
             if (hasIncompleteMetadata)
-              Tooltip(
-                message: 'Fetch episode titles & thumbnails',
-                child: IconButton(
-                  onPressed: _isRefreshingEpisodes ? null : _handleRefreshEpisodes,
-                  visualDensity: VisualDensity.compact,
-                  iconSize: 18,
-                  icon: _isRefreshingEpisodes
-                      ? SizedBox(
-                          width: 14,
-                          height: 14,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: colorScheme.primary,
-                          ),
-                        )
-                      : Icon(Symbols.refresh, size: 18, color: colorScheme.primary),
-                ),
+              IconButton(
+                tooltip: 'Fetch episode titles & thumbnails',
+                onPressed: _isRefreshingEpisodes ? null : _handleRefreshEpisodes,
+                visualDensity: VisualDensity.compact,
+                iconSize: 18,
+                icon: _isRefreshingEpisodes
+                    ? SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: colorScheme.primary,
+                        ),
+                      )
+                    : Icon(Symbols.refresh, size: 18, color: colorScheme.primary),
               ),
             if (fillerCount > 0)
               Tooltip(
                 message: 'Automatically skip filler & recap episodes when advancing progress',
                 child: InkWell(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                   onTap: () {
                     final next = !skipFiller;
                     ref.read(skipFillerModeProvider.notifier).setEnabled(next);
@@ -213,7 +216,7 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                       color: skipFiller
                           ? colorScheme.primary.withValues(alpha: 0.16)
                           : AppSurfaces.panelFill(context),
-                      borderRadius: BorderRadius.circular(8),
+                      borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                       border: Border.all(
                         color: skipFiller
                             ? colorScheme.primary.withValues(alpha: 0.45)
@@ -269,16 +272,18 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                 Container(
                   padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                   decoration: BoxDecoration(
-                    color: Colors.amber.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(16),
-                    border: Border.all(color: Colors.amber.withValues(alpha: 0.35)),
+                    color: AppColors.planToWatch.withValues(alpha: 0.12),
+                    borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
+                    border: Border.all(
+                      color: AppColors.planToWatch.withValues(alpha: 0.35),
+                    ),
                   ),
                   child: Text(
                     'Mixed Canon ($mixedCount)',
                     style: TextStyle(
                       fontSize: 11.5,
                       fontWeight: FontWeight.w700,
-                      color: Colors.amber.shade700,
+                      color: AppColors.adaptAccent(context, AppColors.planToWatch),
                     ),
                   ),
                 ),
@@ -308,7 +313,7 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
                 decoration: BoxDecoration(
                   color: AppColors.watching.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(16),
+                  borderRadius: AniSurfaceStyle.chipBorderRadiusOf(context),
                   border: Border.all(color: AppColors.watching.withValues(alpha: 0.35)),
                 ),
                 child: const Text(
@@ -424,13 +429,14 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
         children: [
           if (ep.thumbnailUrl != null) ...[
             ClipRRect(
-              borderRadius: BorderRadius.circular(12),
+              borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(context),
               child: AspectRatio(
                 aspectRatio: 16 / 9,
-                child: CachedNetworkImage(
+                child: AniNetworkImage(
                   imageUrl: ep.thumbnailUrl!,
+                  memCacheWidth: 720,
                   fit: BoxFit.cover,
-                  errorWidget: (_, _, _) => Container(
+                  errorWidget: Container(
                     color: colorScheme.surfaceContainerHighest,
                     child: const Icon(Symbols.image_not_supported, size: 32),
                   ),
@@ -447,7 +453,7 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                 padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                 decoration: BoxDecoration(
                   color: badgeColor.withValues(alpha: 0.16),
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                   border: Border.all(color: badgeColor.withValues(alpha: 0.45)),
                 ),
                 child: Text(
@@ -464,7 +470,7 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
                   padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
                   decoration: BoxDecoration(
                     color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.16),
-                    borderRadius: BorderRadius.circular(6),
+                    borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                     border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
                   ),
                   child: Text(
@@ -532,12 +538,25 @@ class _SmartEpisodeGuideState extends ConsumerState<SmartEpisodeGuide> {
             label: isWatched ? 'Already Watched (Ep ${ep.number})' : 'Mark Up to Ep ${ep.number}',
             onPressed: isWatched
                 ? null
-                : () {
-                    ref
+                : () async {
+                    final ok = await ref
                         .read(watchlistProvider.notifier)
                         .updateProgress(widget.anime.id, ep.number);
+                    if (!dialogCtx.mounted) return;
                     AniDialog.pop(dialogCtx);
-                    InAppNotification.success(context, 'Progress updated to Episode ${ep.number}');
+                    if (!context.mounted) return;
+                    if (ok) {
+                      InAppNotification.success(
+                        context,
+                        'Progress updated to Episode ${ep.number}',
+                      );
+                    } else {
+                      InAppNotification.error(
+                        context,
+                        ref.read(watchlistProvider.notifier).lastErrorMessage ??
+                            'Failed to update progress',
+                      );
+                    }
                   },
           ),
       ],
@@ -563,8 +582,9 @@ class _FilterChip extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final activeColor = accentColor ?? colorScheme.primary;
 
+    final chipRadius = AniSurfaceStyle.chipBorderRadiusOf(context);
     return InkWell(
-      borderRadius: BorderRadius.circular(8),
+      borderRadius: chipRadius,
       onTap: onTap,
       child: AnimatedContainer(
         duration: AppMotion.selectionDuration,
@@ -574,7 +594,7 @@ class _FilterChip extends StatelessWidget {
           color: selected
               ? activeColor.withValues(alpha: 0.16)
               : AppSurfaces.panelFill(context),
-          borderRadius: BorderRadius.circular(8),
+          borderRadius: chipRadius,
           border: Border.all(
             color: selected
                 ? activeColor.withValues(alpha: 0.55)
@@ -628,13 +648,13 @@ class _EpisodeRowCard extends StatelessWidget {
       padding: const EdgeInsets.only(bottom: 8),
       child: GlassContainer(
         padding: EdgeInsets.zero,
-        borderRadius: BorderRadius.circular(12),
+        borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
         enableBlur: false,
         customBorder: isWatched
             ? Border.all(color: colorScheme.primary.withValues(alpha: 0.35))
             : null,
         child: InkWell(
-          borderRadius: BorderRadius.circular(12),
+          borderRadius: AniSurfaceStyle.panelBorderRadiusOf(context),
           onTap: onTap,
           child: Padding(
             padding: const EdgeInsets.all(10),
@@ -642,7 +662,10 @@ class _EpisodeRowCard extends StatelessWidget {
               children: [
                 // Thumbnail (16:9 Kitsu episode still or episode number placeholder)
                 ClipRRect(
-                  borderRadius: BorderRadius.circular(8),
+                  borderRadius: AniSurfaceStyle.mediaBorderRadiusOf(
+                    context,
+                    compact: true,
+                  ),
                   child: SizedBox(
                     width: 88,
                     height: 50,
@@ -650,11 +673,12 @@ class _EpisodeRowCard extends StatelessWidget {
                       fit: StackFit.expand,
                       children: [
                         if (episode.thumbnailUrl != null)
-                          CachedNetworkImage(
+                          AniNetworkImage(
                             imageUrl: episode.thumbnailUrl!,
                             memCacheWidth: 240,
                             fit: BoxFit.cover,
-                            errorWidget: (_, _, _) => _buildEpNumberBox(colorScheme),
+                            showRetryOnError: false,
+                            errorWidget: _buildEpNumberBox(colorScheme),
                           )
                         else
                           _buildEpNumberBox(colorScheme),
@@ -665,7 +689,7 @@ class _EpisodeRowCard extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                             decoration: BoxDecoration(
                               color: Colors.black.withValues(alpha: 0.72),
-                              borderRadius: BorderRadius.circular(4),
+                              borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                             ),
                             child: Text(
                               'EP ${episode.number}',
@@ -709,7 +733,7 @@ class _EpisodeRowCard extends StatelessWidget {
                               padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                               decoration: BoxDecoration(
                                 color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.16),
-                                borderRadius: BorderRadius.circular(4),
+                                borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                                 border: Border.all(color: AppColors.adaptAccent(context, Colors.amber).withValues(alpha: 0.45)),
                               ),
                               child: Text(
@@ -734,7 +758,7 @@ class _EpisodeRowCard extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
                             decoration: BoxDecoration(
                               color: statusColor.withValues(alpha: 0.14),
-                              borderRadius: BorderRadius.circular(4),
+                              borderRadius: AniSurfaceStyle.badgeBorderRadiusOf(context),
                               border: Border.all(
                                 color: statusColor.withValues(alpha: isFillerOrRecap ? 0.45 : 0.25),
                               ),

@@ -1,10 +1,10 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:material_symbols_icons/symbols.dart';
 import 'package:anitrack/core/router/app_router.dart' show rootNavigatorKey;
 import 'package:anitrack/core/theme/app_theme.dart';
+import 'package:anitrack/core/utils/platform_guard.dart';
 import 'package:anitrack/core/utils/screen_context.dart';
 import 'package:anitrack/shared/widgets/glass_container.dart';
 
@@ -432,7 +432,10 @@ class _PillNotificationState extends State<_PillNotificationOverlay>
 
     final glassEnabled = AniSurfaceStyle.isGlassEnabled(context);
 
-    final pillBody = Container(
+    final toastBorderRadius = AniSurfaceStyle.toastBorderRadiusOf(context);
+    final pillBody = Semantics(
+      liveRegion: true,
+      child: Container(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
       decoration: BoxDecoration(
         gradient: AppSurfaces.cardGradient(
@@ -440,7 +443,7 @@ class _PillNotificationState extends State<_PillNotificationOverlay>
           tier: GlassSurfaceTier.overlay,
           accentColor: accent,
         ),
-        borderRadius: BorderRadius.circular(100),
+        borderRadius: toastBorderRadius,
         border: Border.all(
           color: AppSurfaces.borderColor(
             context,
@@ -533,7 +536,11 @@ class _PillNotificationState extends State<_PillNotificationOverlay>
                     tapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     backgroundColor: accent.withValues(alpha: 0.12),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(50),
+                      borderRadius: AniSurfaceStyle.buttonRadiusOf(context, compact: true) >= 900.0
+                          ? BorderRadius.circular(50)
+                          : BorderRadius.circular(
+                              AniSurfaceStyle.buttonRadiusOf(context, compact: true),
+                            ),
                     ),
                   ),
                   onPressed: () {
@@ -552,32 +559,36 @@ class _PillNotificationState extends State<_PillNotificationOverlay>
               ],
 
               // Close / Dismiss 'X' Button
-              const SizedBox(width: 6),
-              GestureDetector(
-                onTap: dismiss,
-                behavior: HitTestBehavior.opaque,
-                child: Padding(
-                  padding: const EdgeInsets.all(2.0),
-                  child: Icon(
-                    Symbols.close,
-                    size: 14,
-                    color: colorScheme.onSurface.withValues(alpha: 0.45),
-                  ),
+              const SizedBox(width: 2),
+              IconButton(
+                onPressed: dismiss,
+                tooltip: 'Dismiss notification',
+                icon: Icon(
+                  Symbols.close,
+                  size: 16,
+                  color: colorScheme.onSurface.withValues(alpha: 0.65),
                 ),
+                constraints: const BoxConstraints(minWidth: 48, minHeight: 48),
+                padding: EdgeInsets.zero,
               ),
             ],
           ),
-        );
+        ),
+      );
 
+    final hasBlur = glassEnabled && PlatformGuard.allowModalBackdropBlur;
     return ClipRRect(
-      borderRadius: BorderRadius.circular(100),
-      child: glassEnabled
-          ? BackdropFilter(
-              filter: ImageFilter.blur(
-                sigmaX: AppSurfaces.overlayBlurSigma,
-                sigmaY: AppSurfaces.overlayBlurSigma,
+      borderRadius: toastBorderRadius,
+      clipBehavior: PlatformGuard.resolvedBlurClipBehavior(
+        hasBackdropBlur: hasBlur,
+      ),
+      child: hasBlur
+          ? RepaintBoundary(
+              child: AppSurfaces.buildBackdropFilter(
+                context,
+                sigma: AppSurfaces.platformOverlayBlurSigma,
+                child: pillBody,
               ),
-              child: pillBody,
             )
           : pillBody,
     );

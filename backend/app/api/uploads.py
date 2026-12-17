@@ -23,6 +23,7 @@ MEDIA_ROOT = BACKEND_DIR / "media"
 UPLOADS_DIR = MEDIA_ROOT / "uploads"
 ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".mp4", ".webm", ".mp3", ".wav"}
 ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+AVATAR_ALLOWED_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _EXT_TO_MIME = {
     ".png": "image/png",
     ".jpg": "image/jpeg",
@@ -36,6 +37,9 @@ _EXT_TO_MIME = {
 }
 MAX_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB
 MAX_IMAGE_BYTES = 10 * 1024 * 1024  # 10 MB
+AVATAR_MAX_BYTES = 2 * 1024 * 1024  # 2 MB
+AVATAR_MIN_DIM = 128
+AVATAR_MAX_DIM = 2048
 _READ_CHUNK_BYTES = 64 * 1024
 
 
@@ -69,15 +73,30 @@ def _matches_media_magic(raw: bytes, ext: str) -> bool:
     return False
 
 
-def _sanitize_and_reencode_image(raw_bytes: bytes, ext: str) -> bytes:
-    """Strip EXIF, inspect pixel dimensions, and re-encode to eliminate polyglots and embedded payloads."""
+def _sanitize_and_reencode_image(
+    raw_bytes: bytes,
+    ext: str,
+    *,
+    min_dim: int = 1,
+    max_dim: int = 8000,
+) -> tuple[bytes, int, int]:
+    """Strip EXIF, validate min/max dimensions, and re-encode to eliminate embedded payloads."""
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:
             img.verify()
 
         with Image.open(io.BytesIO(raw_bytes)) as img:
-            if img.width > 8000 or img.height > 8000:
-                raise ValueError("Image dimensions exceed 8000x8000 maximum allowed limit")
+            width, height = img.width, img.height
+            if width < min_dim or height < min_dim:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Image resolution {width}x{height} px is too small. Minimum required is {min_dim}x{min_dim} px.",
+                )
+            if width > max_dim or height > max_dim:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"Image resolution {width}x{height} px exceeds the {max_dim}x{max_dim} px maximum limit.",
+                )
 
             out_buf = io.BytesIO()
             if ext == ".png":
@@ -95,32 +114,71 @@ def _sanitize_and_reencode_image(raw_bytes: bytes, ext: str) -> bytes:
             else:
                 raise ValueError("Unsupported image format")
 
-            return out_buf.getvalue()
+            return out_buf.getvalue(), width, height
+    except HTTPException:
+        raise
     except Exception as e:
-        if isinstance(e, HTTPException):
-            raise
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Image decoding and sanitization failed: {str(e)}",
         )
 
 
-@router.post(
-    "/images",
-    status_code=status.HTTP_201_CREATED,
-    dependencies=[Depends(rate_limit_dependency("upload_media", limit=30, window_seconds=60))],
-)
-async def upload_post_image(
-    current_user: User = Depends(get_current_user),
-    db: AsyncSession = Depends(get_db),
-    file: UploadFile = File(...),
-):
-    """Upload an image attachment, persisting to configured storage provider (S3 / R2 / Local)."""
+async def delete_uploaded_image_asset(
+    db: AsyncSession,
+    *,
+    url: Optional[str] = None,
+    object_key: Optional[str] = None,
+    filename: Optional[str] = None,
+) -> None:
+    """Best-effort cleanup deleting an uploaded asset from local disk and active storage."""
+    resolved_name = filename
+    if not resolved_name and url:
+        clean_path = url.split("?")[0].rstrip("/")
+        if "/media/uploads/" in clean_path:
+            resolved_name = clean_path.split("/media/uploads/")[-1]
+    if resolved_name and "/" not in resolved_name and "\\" not in resolved_name:
+        target = (UPLOADS_DIR / resolved_name).resolve()
+        if target.parent == UPLOADS_DIR.resolve():
+            await asyncio.to_thread(target.unlink, missing_ok=True)
+
+    resolved_key = object_key
+    if not resolved_key and resolved_name:
+        if "/media/avatars/" in (url or ""):
+            resolved_key = f"avatars/{resolved_name}"
+        elif "/media/uploads/" in (url or ""):
+            resolved_key = f"uploads/{resolved_name}"
+        else:
+            resolved_key = f"avatars/{resolved_name}"
+    if resolved_key:
+        try:
+            storage_config = await get_storage_config(db)
+            if storage_config.get("enabled") and storage_config.get("provider") in ("s3", "r2"):
+                provider = create_storage_provider(storage_config)
+                await asyncio.to_thread(provider.delete_object, resolved_key)
+        except Exception as e:
+            logger.warning("Cleanup delete_object failed for %s: %s", resolved_key, e)
+
+
+async def save_sanitized_image(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    file: UploadFile,
+    key_prefix: str = "uploads",
+    allowed_extensions: Optional[set[str]] = None,
+    max_bytes: int = MAX_IMAGE_BYTES,
+    min_dim: int = 1,
+    max_dim: int = 8000,
+) -> dict:
+    """Validate format/size/resolution, EXIF-strip/re-encode, and persist an uploaded image."""
+    allowed = allowed_extensions or ALLOWED_IMAGE_EXTENSIONS
     ext = Path(file.filename or "").suffix.lower()
-    if ext not in ALLOWED_IMAGE_EXTENSIONS:
+    if ext not in allowed:
+        pretty_exts = ", ".join(e.lstrip(".").upper() for e in sorted(allowed))
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Unsupported image type. Allowed: {', '.join(sorted(ALLOWED_IMAGE_EXTENSIONS))}",
+            detail=f"Unsupported image format. Allowed: {pretty_exts}.",
         )
 
     chunks = bytearray()
@@ -129,8 +187,12 @@ async def upload_post_image(
         if not chunk:
             break
         chunks.extend(chunk)
-        if len(chunks) > MAX_IMAGE_BYTES:
-            raise HTTPException(status_code=413, detail="Image exceeds 10 MB size limit")
+        if len(chunks) > max_bytes:
+            max_mb = max(1, max_bytes // (1024 * 1024))
+            raise HTTPException(
+                status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                detail=f"Image exceeds the {max_mb} MB size limit.",
+            )
 
     raw = bytes(chunks)
     if not raw:
@@ -139,20 +201,26 @@ async def upload_post_image(
     if not _matches_image_magic(raw, ext):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded file bytes do not match a valid image format",
+            detail="Uploaded file bytes do not match a valid image format.",
         )
 
-    sanitized_bytes = await asyncio.to_thread(_sanitize_and_reencode_image, raw, ext)
+    sanitized_bytes, width, height = await asyncio.to_thread(
+        _sanitize_and_reencode_image,
+        raw,
+        ext,
+        min_dim=min_dim,
+        max_dim=max_dim,
+    )
 
     UPLOADS_DIR.mkdir(parents=True, exist_ok=True)
-    safe_name = f"u{current_user.id}_{uuid.uuid4().hex}{ext}"
+    safe_name = f"u{user_id}_{uuid.uuid4().hex}{ext}"
     target_path = UPLOADS_DIR / safe_name
     await asyncio.to_thread(target_path.write_bytes, sanitized_bytes)
 
     # Determine public URL using active storage provider if cloud storage is configured
     storage_config = await get_storage_config(db)
     provider = create_storage_provider(storage_config)
-    object_key = f"uploads/{safe_name}"
+    object_key = f"{key_prefix}/{safe_name}"
 
     public_url = None
     content_type = _EXT_TO_MIME.get(ext, "application/octet-stream")
@@ -177,10 +245,27 @@ async def upload_post_image(
     return {
         "url": public_url,
         "filename": safe_name,
+        "object_key": object_key,
+        "width": width,
+        "height": height,
         "size": len(sanitized_bytes),
         "content_type": content_type,
         "storage_provider": storage_config.get("provider", "local"),
     }
+
+
+@router.post(
+    "/images",
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(rate_limit_dependency("upload_media", limit=30, window_seconds=60))],
+)
+async def upload_post_image(
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+    file: UploadFile = File(...),
+):
+    """Upload an image attachment, persisting to configured storage provider (S3 / R2 / Local)."""
+    return await save_sanitized_image(db, user_id=current_user.id, file=file)
 
 
 @router.post(
@@ -221,7 +306,8 @@ async def upload_general_media(
         )
 
     if ext in ALLOWED_IMAGE_EXTENSIONS:
-        processed_bytes = await asyncio.to_thread(_sanitize_and_reencode_image, raw, ext)
+        sanitized_bytes, _, _ = await asyncio.to_thread(_sanitize_and_reencode_image, raw, ext)
+        processed_bytes = sanitized_bytes
     else:
         processed_bytes = raw
 
@@ -258,7 +344,7 @@ async def upload_general_media(
         "url": public_url,
         "filename": safe_name,
         "size": len(processed_bytes),
-        "content_type": file.content_type,
+        "content_type": content_type,
         "storage_provider": storage_config.get("provider", "local"),
     }
 
